@@ -118,15 +118,16 @@
     if (frameTime) frameTime.textContent = state.timestamp ? new Date(state.timestamp).toLocaleString() : 'Latest frame unavailable';
     if (play) { play.textContent = state.animationPlaying ? 'Pause Radar' : 'Play Radar'; play.disabled = !state.enabled || !state.supportsAnimation; }
     const status = state.enabled ? `${state.providerName || 'Radar'} · ${state.status || 'Connected'}${state.fallbackMessage ? ` · ${state.fallbackMessage}` : ''}` : 'Radar is off';
-    if (sourceStatus) sourceStatus.textContent = status;
+    if (sourceStatus) sourceStatus.textContent = `${status}${state.zoomStatus ? ` · ${state.zoomStatus}` : ''}`;
     const radarButton = document.getElementById('weather-layer-radar');
     if (radarButton) {
       radarButton.classList.toggle('active', Boolean(state.enabled));
       radarButton.setAttribute('aria-pressed', String(Boolean(state.enabled)));
     }
-    writeText('weather-radar-service-status', state.enabled ? (state.error ? 'Unavailable' : 'Connected') : 'Off');
+    writeText('weather-radar-service-status', state.enabled ? (state.error ? 'Unavailable' : state.tilesReady ? 'Connected' : 'Loading tiles') : 'Off');
     if (state.error) writeText('weather-map-status', 'Radar temporarily unavailable · basemap remains available.');
-    else if (state.enabled && Number(state.frameCount) > 0) writeText('weather-map-status', `${state.providerName || 'Weather radar'} ready · latest frame loaded.`);
+    else if (state.enabled && state.tilesReady) writeText('weather-map-status', `${state.providerName || 'Weather radar'} ready · radar tiles loaded.${state.zoomStatus ? ` ${state.zoomStatus}` : ''}`);
+    else if (state.enabled) writeText('weather-map-status', 'Radar tiles loading · basemap and other overlays remain available.');
   }
 
   function ensureRadar() {
@@ -135,7 +136,6 @@
       prefix: 'weather-radar',
       onStateChange: radarState,
       onFallback: () => setLocationStatus('Radar fallback active. Basemap and current weather remain available.'),
-      onAvailability: (available) => writeText('weather-radar-service-status', available ? 'Connected' : 'Unavailable'),
     });
     weatherRadar.setOpacity(document.getElementById('weather-radar-opacity')?.value || 0.58);
     return weatherRadar;
@@ -960,7 +960,19 @@
 
   function initializeWeatherPage() {
     if (!initialized) { bind(); initialized = true; }
-    const saved = readWeatherLocationState();
+    let saved = readWeatherLocationState();
+    // With an active incident, open on the incident location unless the user
+    // has deliberately chosen a different Weather location (manual or GPS).
+    const incident = window.HazMatIQ?.incidentCommandLegacy?.getActiveIncident?.();
+    const incidentLocation = validLocation({
+      lat: incident?.latitude,
+      lon: incident?.longitude,
+      displayAddress: [incident?.address, incident?.city, incident?.state].map((part) => String(part ?? '').trim()).filter((part, index, parts) => part && parts.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === index).join(', '),
+      source: 'Active incident location',
+    });
+    const incidentHasLocation = incidentLocation && !(incidentLocation.lat === 0 && incidentLocation.lon === 0)
+      && String(incident?.latitude ?? '').trim() !== '' && String(incident?.longitude ?? '').trim() !== '';
+    if (incidentHasLocation && (!saved || saved.source === 'Active incident location')) saved = incidentLocation;
     if (saved) { weatherLocation = saved; weatherLocationSource = saved.source; void refreshWeather({ locationOverride: saved }); }
     else { updateLocationDisplay(null); setLocationStatus('Enter a location or use Current GPS to begin.'); writeText('weather-map-status', 'Weather map awaits a location.'); writeText('weather-radar-service-status', 'Awaiting location'); }
   }

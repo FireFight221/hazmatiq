@@ -15,7 +15,7 @@ describe('Plume workspace initialization', () => {
   it('uses saved incident coordinates without requesting GPS or geocoding', async () => {
     const input = { value: '' };
     const gps = vi.fn();
-    const result = await runInNewContext(`${declaration('parseGpsCoordinate')}\n${declaration('getIncidentCoordinates')}\ngetIncidentCoordinates()`, {
+    const result = await runInNewContext(`${declaration('parseGpsCoordinate')}\n${declaration('joinLocationParts')}\n${declaration('getIncidentCoordinates')}\ngetIncidentCoordinates()`, {
       document: { getElementById: () => input },
       getActiveIncident: () => ({ latitude: 33.52, longitude: -86.8 }),
       getIncidentAddressValue: () => '', getCurrentGps: gps,
@@ -27,7 +27,8 @@ describe('Plume workspace initialization', () => {
 
   it('does not convert empty saved coordinates to a false location at zero, zero', async () => {
     const gps = vi.fn().mockResolvedValue({ lat: 34, lon: -87 });
-    const result = await runInNewContext(`${declaration('parseGpsCoordinate')}\n${declaration('getIncidentCoordinates')}\ngetIncidentCoordinates()`, {
+    const result = await runInNewContext(`${declaration('parseGpsCoordinate')}\n${declaration('joinLocationParts')}\n${declaration('getIncidentCoordinates')}\ngetIncidentCoordinates()`, {
+      window: { HazMatIQ: { preferences: { get: () => true } } },
       document: { getElementById: () => ({ value: '' }) },
       getActiveIncident: () => ({ latitude: '', longitude: '' }),
       getIncidentAddressValue: () => '', getCurrentGps: gps,
@@ -65,6 +66,7 @@ describe('Plume workspace initialization', () => {
       restoreSelectedChemical: vi.fn().mockResolvedValue(undefined),
       ensurePlumeMap: vi.fn().mockResolvedValue(undefined),
       getIncidentAddressValue: () => '', getActiveIncident: () => null,
+      isIncidentPlumeCurrent: () => false,
       getIncidentChemicalContext: () => ({ matchesGlobal: false, record: null }),
       getIncidentCoordinates: vi.fn(), setText: vi.fn(), activeChemical: null,
       fetchWeatherSources: vi.fn(() => new Promise(() => {})),
@@ -159,6 +161,9 @@ describe('Plume workspace initialization', () => {
       plumeSatelliteTileUrls: ['https://imagery.example/{z}/{y}/{x}'],
     };
     runInNewContext(`${declaration('syncPlumeBasemapLayer')}\nsyncPlumeBasemapLayer()`, syncContext);
+    expect(layerState.get('satellite')).toBe('visible');
+    syncContext.activePlumeMapView = 'street';
+    runInNewContext(`${declaration('hasPlumeVectorBasemap')}\n${declaration('syncPlumeBasemapLayer')}\nsyncPlumeBasemapLayer()`, syncContext);
     expect(layerState.get('satellite')).toBe('visible');
   });
 });
