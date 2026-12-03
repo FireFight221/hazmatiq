@@ -4,7 +4,7 @@ export const PLUME_FORMULA_REFERENCE =
   "Gaussian plume and puff equations: NOAA Technical Memorandum ERL ARL-205, equation 2.3 and following Gaussian puff equation (https://www.arl.noaa.gov/wp_arl/wp-content/uploads/2017/08/ARL-205.pdf)";
 export const PLUME_MODEL_LIMITATIONS = [
   "Screening model only: assumes an idealized point source, Gaussian dispersion, level terrain, and constant meteorology.",
-  "Does not model dense-gas behavior, terrain channeling, buildings, deposition, chemical reaction, fire, or thermodynamic source terms.",
+  "Does not model terrain channeling, buildings, deposition, chemical reaction, fire, or puddle evaporation.",
 ] as const;
 export const BASELINE_PLUME_MODEL_METADATA = {
   modelName: "HazMatIQ Baseline Plume Planning Model",

@@ -9,6 +9,7 @@ export type ReleaseKind = z.infer<typeof ReleaseKind>;
 export const PlumeInputs = z.object({
   chemicalId: z.string(),
   releaseKind: ReleaseKind,
+  releaseRateMode: z.enum(["fixed", "variable"]).optional(),
   containerType: z.string().optional(),
   totalMassKg: z.number().positive().optional(),
   releaseRateKgPerSec: z.number().positive().optional(),

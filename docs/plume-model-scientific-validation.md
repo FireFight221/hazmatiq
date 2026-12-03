@@ -18,11 +18,14 @@ do not count as passed.
 
 - Model: `HazMatIQ Baseline Plume Planning Model`
 - Implementation version: `0.1.1-plume-screening`
-- Continuous release: steady-state Gaussian point-source plume with ground reflection.
-- Instantaneous release: Gaussian puff evaluated at an explicit operator-supplied time.
-- Dispersion coefficients: separate lateral and vertical Pasquill-Gifford/Briggs rural
-  or urban parameterizations in `src/lib/model/briggs.ts`. Version 0.1.1 corrects an
-  earlier implementation that reused one lateral curve for both axes.
+- Continuous release: ALOHA-method Gaussian point-source plume with ground reflection
+  and a finite source duration.
+- Instantaneous release: ALOHA-method Gaussian puff with a one-minute source duration
+  evaluated at an explicit operator-supplied time.
+- Variable-rate release: ordered finite source segments are integrated against the
+  ALOHA concentration kernel.
+- Dispersion coefficients: ALOHA 5.4.4 Table 13 rural or urban parameterizations and
+  wind-profile treatment in `src/lib/model/alohaMethod.ts`.
 - Endpoint geometry: sampled concentration isopleths calculated from a selected,
   duration-specific EPA AEGL value.
 
@@ -65,9 +68,11 @@ The current calculation requires:
   stability class, and rural/urban surface roughness;
 - molecular weight from the linked canonical chemical record.
 
-Container type, phase, and pressure condition are retained as planning context but are
-not source-term calculations in the current formula. The operator-entered release rate
-or mass therefore remains a major uncertainty.
+Container type, phase, and pressure condition are retained as planning context in the
+plume request. Source terms are calculated separately by `/api/plume/release-rate`:
+EPA RMP OCA initial gas/liquid rate, variable rigid-tank gas blowdown, constant-area
+liquid drain-down, and ALOHA HNEM two-phase rate. The plume endpoint consumes the
+resulting entered rate/profile; it does not infer missing thermodynamic properties.
 
 ## Weather handling
 
@@ -95,8 +100,10 @@ endpoint does not validate the release estimate, weather, or dispersion result.
 ## Known limitations
 
 - Idealized point source, Gaussian dispersion, level terrain, and constant meteorology.
-- No dense-gas/slumping behavior, terrain channeling, building wakes, deposition,
-  chemical reaction, fire, or thermodynamic source-term model.
+- No terrain channeling, building wakes, deposition, chemical reaction, fire, or pool
+  evaporation source-term model. Heavy-gas runs require the vendored DEGADIS executable;
+  without it, the response reports a clearly labeled Gaussian fallback and dense-gas
+  screen rather than presenting Gaussian output as DEGADIS.
 - A fixed computational range can truncate reported extent. Crosswind widths remain
   sampled; non-truncated downwind threshold crossings are refined by bisection.
 - Surface roughness is a rural/urban selection; elevation is displayed but is not yet

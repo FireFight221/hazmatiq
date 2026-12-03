@@ -12,6 +12,7 @@ export async function offlineWorker(publicDirectory: string) {
     '/assets/emergenz-compass-tight.png?v=1',
     '/assets/emergenz-wordmark-tight.png?v=1',
     '/assets/page-nav-icons.svg',
+    '/assets/monitor-device.svg?gold=1',
     '/assets/home-action-incident-v2.png?v=1',
     '/assets/home-action-planning-v2.png?v=3',
     '/assets/home-action-reports-v2.png?v=3',

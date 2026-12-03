@@ -20,7 +20,7 @@
     <link rel="stylesheet" href="hazard-id-overrides.css?v=3" />
     <link rel="stylesheet" href="global-ui-overrides.css?v=22&gold=1" />
     <link rel="stylesheet" href="incident-overrides.css?v=6&gold=1" />
-    <link rel="stylesheet" href="command-worksheet.css?v=1&gold=1" />
+    <link rel="stylesheet" href="command-worksheet.css?v=ics-chart-2&gold=1" />
     <link rel="stylesheet" href="preplan-overrides.css?v=1" />
     <link rel="stylesheet" href="chemical-intel.css?v=hazard-profile-panel-31&gold=1" />
     <link rel="stylesheet" href="guided-response-overrides.css?v=3&gold=1" />
@@ -1100,6 +1100,38 @@
                       </div>
                       <input id="plume-release-height" type="number" min="0" step="0.1" inputmode="decimal" placeholder="0 — ground level" title="Release height in feet above ground level; defaults to zero" />
                     </div>
+                    <div class="plume-model-field plume-release-rate-mode-field">
+                      <div class="plume-field-label-row"><label for="plume-release-rate-mode">Source-rate workflow</label></div>
+                      <select id="plume-release-rate-mode" aria-describedby="plume-release-rate-mode-note">
+                        <option value="fixed">Fixed rate — entered source strength</option>
+                        <option value="variable">Variable rate — tank state changes</option>
+                      </select>
+                      <small id="plume-release-rate-mode-note">Fixed-rate dispersion uses the entered rate for the selected duration. Use the release-rate calculator for a tank profile.</small>
+                    </div>
+                    <details class="plume-release-calculator" id="plume-release-calculator">
+                      <summary>RELEASE-RATE CALCULATOR <small>Tank · hole · pressure</small></summary>
+                      <p class="plume-release-calc-note">Calculate a documented initial rate or variable tank profile. Two-phase inputs use the ALOHA Homogeneous Nonequilibrium Model and require thermodynamic property data.</p>
+                      <div class="plume-release-calc-grid">
+                        <label for="calc-release-mode">Workflow<select id="calc-release-mode"><option value="fixed">Fixed initial rate</option><option value="variable">Variable tank rate</option></select></label>
+                        <label for="calc-release-phase">Leak point<select id="calc-release-phase"><option value="gas">Vapor space — gas</option><option value="liquid">Below liquid level — liquid</option><option value="two-phase">Flashing / two-phase</option></select></label>
+                        <label for="calc-hole-diameter">Hole diameter (in)<input id="calc-hole-diameter" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 0.5" /></label>
+                        <label for="calc-tank-pressure">Tank pressure (psig)<input id="calc-tank-pressure" type="number" min="0" step="any" inputmode="decimal" placeholder="Gauge or vapor pressure" /></label>
+                        <label for="calc-tank-temp" data-calc-phase="gas">Product temp (°F)<input id="calc-tank-temp" type="number" step="any" inputmode="decimal" placeholder="Required for gas" /></label>
+                        <label for="calc-liquid-head" data-calc-phase="liquid">Liquid above hole (ft)<input id="calc-liquid-head" type="number" min="0" step="any" inputmode="decimal" placeholder="Required for liquid" /></label>
+                        <label for="calc-available-lb">Quantity available (lb)<input id="calc-available-lb" type="number" min="0" step="any" inputmode="decimal" placeholder="Optional" /></label>
+                        <label for="calc-tank-volume" data-calc-mode="variable" data-calc-phase="gas" hidden>Tank volume (m³)<input id="calc-tank-volume" type="number" min="0" step="any" inputmode="decimal" /></label>
+                        <label for="calc-tank-area" data-calc-mode="variable" data-calc-phase="liquid" hidden>Tank cross-section (m²)<input id="calc-tank-area" type="number" min="0" step="any" inputmode="decimal" /></label>
+                        <label for="calc-discharge-coefficient">Discharge coeff.<input id="calc-discharge-coefficient" type="number" min="0.1" max="1" step="0.01" inputmode="decimal" value="0.8" /></label>
+                        <label for="calc-latent-heat" data-calc-phase="two-phase" hidden>Latent heat (J/kg)<input id="calc-latent-heat" type="number" min="0" step="any" inputmode="decimal" /></label>
+                        <label for="calc-vapor-volume" data-calc-phase="two-phase" hidden>Vapor specific volume (m³/kg)<input id="calc-vapor-volume" type="number" min="0" step="any" inputmode="decimal" /></label>
+                        <label for="calc-liquid-volume" data-calc-phase="two-phase" hidden>Liquid specific volume (m³/kg)<input id="calc-liquid-volume" type="number" min="0" step="any" inputmode="decimal" /></label>
+                        <label for="calc-heat-capacity" data-calc-phase="two-phase" hidden>Heat capacity (J/kg·K)<input id="calc-heat-capacity" type="number" min="0" step="any" inputmode="decimal" /></label>
+                        <label for="calc-quality" data-calc-phase="two-phase" hidden>Vapor quality (0–1)<input id="calc-quality" type="number" min="0" max="1" step="any" inputmode="decimal" /></label>
+                      </div>
+                      <div class="plume-release-calc-actions"><button type="button" class="plume-release-calc-run" id="calc-release-run">Calculate</button><button type="button" class="plume-release-calc-apply" id="calc-release-apply" disabled>Use this rate</button></div>
+                      <output class="plume-release-calc-result" id="calc-release-result" aria-live="polite">Enter hole size and tank conditions.</output>
+                      <small class="plume-release-calc-basis">EPA RMP OCA is used for fixed gas/liquid initial-rate screening. ALOHA HNEM is used only for a supported predominantly-liquid two-phase input. Variable workflows retain the calculated rate profile and do not silently become fixed-rate dispersion.</small>
+                    </details>
                     <details class="container-profile" aria-label="Editable container planning profile">
                       <summary>CONTAINER DETAILS</summary>
                       <div class="container-bubble-grid">
@@ -2146,7 +2178,7 @@
     <script src="weather-workspace.js?v=7&gold=1"></script>
     <script src="settings-workspace.js?v=2"></script>
     <script src="incident-command.js"></script>
-    <script src="command-worksheet.js?v=1&gold=1"></script>
+    <script src="command-worksheet.js?v=ics-chart-2&gold=1"></script>
     <script src="hazard-profile.js?v=hazard-radiological-routing-1"></script>
     <script src="reports.js"></script>
     <script src="chem-compare.js?v=chemcompare-4"></script>

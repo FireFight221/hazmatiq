@@ -1,0 +1,41 @@
+--- a/server/public/script.js
++++ b/server/public/script.js
+@@ -2866,7 +2866,7 @@
+   const profileMatchesIncident = chemicalProfileMatchesIncident(chemicalProfile, existingIncident);
+   return {
+     incidentName: document.getElementById('incidentName')?.value.trim() || getActiveIncident()?.incidentName || 'New Incident',
+-    incidentNumber: document.getElementById('incident-number')?.value.trim() || '',
++    incidentNumber: document.getElementById('incident-number')?.value.trim() ?? existingIncident?.incidentNumber ?? '',
+     facilityName: document.getElementById('incident-facility-name')?.value.trim()
+       || (!document.getElementById('facility-inventory')?.hidden ? document.getElementById('facility-name')?.textContent.trim() : '')
+       || '',
+--- a/server/public/command-worksheet.js
++++ b/server/public/command-worksheet.js
+@@ -186,8 +186,8 @@
+     frame = 0; const ctx = context(); const incident = ctx.incident;
+     if (!incident) { destroyMap(); incidentId = ''; fields.forEach((input) => { input.value = ''; }); roles.forEach((input) => { input.value = ''; }); return; }
+     const changedIncident = incidentId !== incident.incidentId; incidentId = incident.incidentId;
+-    if (changedIncident) feedback.textContent = 'Entries save to this incident.';
+-    fields.forEach((input, key) => { if (changedIncident || (!input.dataset.dirty && document.activeElement !== input)) input.value = key === 'startedAt' ? (incident.startedAt ? new Date(incident.startedAt).toLocaleString() : '') : incident[key] ?? ''; });
++    if (changedIncident) { feedback.textContent = 'Entries save to this incident.'; fields.forEach((input) => delete input.dataset.dirty); roles.forEach((input) => delete input.dataset.dirty); }
++    fields.forEach((input, key) => { if (changedIncident || (!input.dataset.dirty && document.activeElement !== input)) input.value = key === 'containerSize' ? [incident.containerSize, incident.containerSizeUnit].filter(Boolean).join(' ') : key === 'operationalMode' ? (/offensive|defensive|non.intervention/i.test(incident.operationalMode || '') ? incident.operationalMode : 'Assessment / Not Selected') : key === 'startedAt' ? (incident.startedAt ? new Date(incident.startedAt).toLocaleString() : '') : incident[key] ?? ''; });
+     roles.forEach((input, role) => { if (changedIncident || (!input.dataset.dirty && document.activeElement !== input)) input.value = findRole(ctx.assignments, role)?.personnel || (role === 'Incident Commander' ? incident.commanderName || '' : ''); });
+     api().renderIncidentAssignmentEditor(incident, editor, changedIncident);
+     table(weatherBody, ['Time', 'Temp °F', 'From °', 'MPH', 'Precip'], (incident.weatherObservations?.length ? incident.weatherObservations : (incident.weatherSnapshot ? [incident.weatherSnapshot] : [])).map((weather) => [weather.observedAt ? new Date(weather.observedAt).toLocaleTimeString() : 'Not recorded', weather.temperatureF, weather.windDirDeg, weather.windSpeedMph, weather.precipitationIn]), 'No incident weather observation recorded.');
+--- a/test/command-worksheet-data.test.ts
++++ b/test/command-worksheet-data.test.ts
+@@ -19,5 +19,14 @@
+   context.weather.observedAt='2026-11-01T12:05:00Z';expect(runInNewContext(`${fn}\nmergeIncidentWeatherLog(incident,weather)`,context)).toHaveLength(2);
+   expect(runInNewContext(`${fn}\nmergeIncidentWeatherLog(incident,{})`,context)).toHaveLength(1);
+  });
++ it('autosaves a dirty worksheet entry and refuses a delayed save after switching incidents',()=>{
++  const worksheet=readFileSync(new URL('../server/public/command-worksheet.js',import.meta.url),'utf8');
++  const helper=worksheet.slice(worksheet.indexOf('  function autosave('),worksheet.indexOf('  function field('));
++  const handlers:Record<string,()=>void>={};let current='one';let flush=()=>{};const persist=vi.fn();
++  const input={dataset:{} as Record<string,string>,addEventListener:(type:string,handler:()=>void)=>{handlers[type]=handler;}};
++  runInNewContext(`${helper}\nautosave(input,persist);`,{input,persist,context:()=>({incident:{incidentId:current}}),window:{clearTimeout:()=>{},setTimeout:(callback:()=>void)=>{flush=callback;return 1;}}});
++  handlers.input();expect(input.dataset.dirty).toBe('true');flush();expect(persist).toHaveBeenCalledTimes(1);expect(input.dataset.dirty).toBeUndefined();
++  handlers.input();current='two';flush();expect(persist).toHaveBeenCalledTimes(1);
++ });
+ 
+ });

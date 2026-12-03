@@ -8,12 +8,12 @@
 isopleth polygons, threshold ordering, puff execution, and disclaimer presence. It does
 not compare HazMatIQ output with published ALOHA expected-distance cases.
 
-One official NOAA/EPA chlorine-cylinder comparison candidate is registered. It is not
-directly runnable: ALOHA treats the release as an instantaneous heavy-gas direct source,
-while the current Gaussian puff implementation requires an evaluation time that the
-published case does not supply. The published 60-minute AEGL averaging duration is not
-a cloud evaluation time and is not substituted for one. No compatible ammonia-railcar
-expected-distance case has been registered.
+One official NOAA/EPA chlorine-cylinder comparison candidate is registered. It remains
+skipped because its published source/model mapping does not provide a compatible puff
+evaluation time. The published 60-minute AEGL averaging duration is not substituted for
+that missing cloud evaluation time. The ALOHA-method calculation and source-rate
+workflows now have internal regression coverage, but that does not convert the skipped
+external comparison into independent validation.
 
 Additional plume-model complexity, including terrain correction, remains blocked until
 the flat-ground baseline has reproducible, model-compatible published comparison cases.
@@ -79,5 +79,5 @@ all cases pass within their configured tolerance.
 5. Have a second reviewer verify the transcription.
 6. Run the offline test suite and retain both passing and failing results.
 
-Until those steps are complete, treat `runPlume` as internally self-consistent but not
-independently validated against ALOHA.
+Until those steps are complete, treat `runPlume` and the release-rate workflows as
+internally tested planning calculations, not independently validated against ALOHA.

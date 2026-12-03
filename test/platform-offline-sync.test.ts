@@ -40,24 +40,33 @@ describe('durable incident outbox', () => {
 });
 
 describe('offline shell isolation', () => {
-  function workerFixture() {
+  function workerFixture(options: { cached?: Response; network?: Response } = {}) {
     const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
     const deleted: string[] = [];
     let activated = false;
-    const cached = { marker: 'cached application shell' };
-    const context = vm.createContext({ URL,
+    const cached = options.cached || new Response('cached application shell', { headers: { 'Content-Type': 'text/html' } });
+    const writes: Array<{ key: unknown; response: Response }> = [];
+    const evicted: unknown[] = [];
+    const requests: unknown[] = [];
+    const context = vm.createContext({ URL, Request,
       self: { location: { origin: 'https://emergenz.invalid' }, clients: { claim: () => Promise.resolve() },
         addEventListener: (name: string, callback: typeof handlers[string]) => { handlers[name] = callback; },
         skipWaiting: () => { activated = true; } },
-      caches: { open: async () => ({ match: async () => cached }),
+      caches: { open: async () => ({ match: async () => cached,
+        delete: async (key: unknown) => { evicted.push(key); return true; },
+        put: async (key: unknown, response: Response) => { writes.push({ key, response }); } }),
         keys: async () => ['emergenz-shell-old', 'emergenz-shell-test', 'unrelated-cache'],
         delete: async (name: string) => { deleted.push(name); } },
-      fetch: () => { throw new Error('Network unavailable'); },
+      fetch: async (request: unknown) => {
+        requests.push(request);
+        if (options.network) return options.network.clone();
+        throw new Error('Network unavailable');
+      },
     });
     const source = readFileSync(new URL('../server/public/offline-worker.js', import.meta.url), 'utf8')
-      .replace('__EMERGENZ_CACHE__', '"emergenz-shell-test"').replace('__EMERGENZ_CORE__', '["/","/platform.js?v=1"]');
+      .replace('__EMERGENZ_CACHE__', '"emergenz-shell-test"').replace('__EMERGENZ_CORE__', '["/","/platform.js?v=1","/assets/page-nav-icons.svg","/assets/emergenz-compass-tight.png?v=1"]');
     vm.runInContext(source, context);
-    return { handlers, deleted, cached, activated: () => activated };
+    return { handlers, deleted, cached, writes, evicted, requests, activated: () => activated };
   }
   it('opens the cached shell without a network connection', async () => {
     const fixture = workerFixture(); let result: unknown;
@@ -77,6 +86,33 @@ describe('offline shell isolation', () => {
       fixture.handlers.fetch({ request, respondWith: () => { intercepted = true; } });
       expect(intercepted).toBe(false);
     }
+  });
+  it('repairs cached sign-in HTML at logo and icon URLs using real images', async () => {
+    for (const [path, type] of [['/assets/emergenz-compass-tight.png?v=1', 'image/png'], ['/assets/page-nav-icons.svg', 'image/svg+xml']]) {
+      const fixture = workerFixture({ network: new Response('actual image', { headers: { 'Content-Type': type } }) });
+      const request = new Request(`https://emergenz.invalid${path}`);
+      let result!: Promise<Response>;
+      fixture.handlers.fetch({ request, respondWith: (value: Promise<Response>) => { result = value; } });
+      expect((await result).headers.get('Content-Type')).toBe(type);
+      expect(fixture.evicted).toEqual([request]);
+      expect(fixture.writes).toHaveLength(1);
+      expect(fixture.requests).toHaveLength(1);
+    }
+  });
+  it('rejects HTTP 200 sign-in HTML during shell installation before caching anything', async () => {
+    const fixture = workerFixture({ network: new Response('Sign in to Codespaces', { headers: { 'Content-Type': 'text/html' } }) });
+    let installation!: Promise<void>;
+    fixture.handlers.install({ waitUntil: (value: Promise<void>) => { installation = value; } });
+    await expect(installation).rejects.toThrow('Invalid offline asset:');
+    expect(fixture.writes).toHaveLength(0);
+    expect(fixture.deleted).toHaveLength(0);
+  });
+  it('does not replace a broken image cache entry with another HTTP 200 HTML response', async () => {
+    const fixture = workerFixture({ network: new Response('Sign in', { headers: { 'Content-Type': 'text/html' } }) });
+    let result!: Promise<Response>;
+    fixture.handlers.fetch({ request: new Request('https://emergenz.invalid/assets/page-nav-icons.svg'), respondWith: (value: Promise<Response>) => { result = value; } });
+    await expect(result).rejects.toThrow('Invalid offline asset:');
+    expect(fixture.writes).toHaveLength(0);
   });
   it('activates updates only on request and cleans only its own old caches', async () => {
     const fixture = workerFixture(); expect(fixture.activated()).toBe(false);

@@ -28,12 +28,6 @@
   };
   const findRole = (assignments, role) => (assignments || []).find((item) => roleKey(item.role) === roleKey(role));
   const organizationDefinition = (roleId) => organizationRoleDefinitions.find((definition) => definition.roleId === roleId);
-  const commandRoleTitle = (assignment, incident) => {
-    const activeCommandMode = [assignment?.role, incident?.commandMode, incident?.commandType, incident?.commandStructure]
-      .filter(Boolean)
-      .join(' ');
-    return /unified\s+command/i.test(activeCommandMode) ? 'Unified Command' : 'Incident Command';
-  };
   const organizationMetadata = (assignment) => {
     const explicitId = String(assignment?.organizationRoleId || assignment?.roleId || '').trim();
     const explicit = organizationDefinition(explicitId);
@@ -311,7 +305,7 @@
         assignment,
         cardId: definition.roleId,
         editable: true,
-        displayRole: definition.roleId === 'incident-command' ? commandRoleTitle(assignment, ctx.incident) : definition.role,
+        displayRole: definition.roleId === 'incident-command' ? 'Incident Command / Unified Command' : definition.role,
       };
     });
     const commandBand = node('div', 'worksheet-org-command-band');

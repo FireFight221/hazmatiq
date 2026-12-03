@@ -89,7 +89,7 @@ export function validateSourceStrength(input: SourceStrengthValidationInput): So
       ? "Direct operator-provided release rate; existing unit conversion only"
       : "Direct operator-provided total released mass; existing unit conversion only";
   const sourceStrengthLimitations = [
-    "HazMatIQ does not currently calculate a thermodynamic leak, flashing, jet, or pool-evaporation source term.",
+    "The plume endpoint uses the entered source strength; use the release-rate workflow to calculate explicit gas, liquid, tank-discharge, or ALOHA HNEM two-phase source terms before plotting.",
     sourceStrengthAvailable ? "Operator-entered source strength has not been independently verified." : "Source strength is unavailable and was not inferred.",
     ...missingInputs.map((field) => `Missing source/release input: ${field}.`),
   ];

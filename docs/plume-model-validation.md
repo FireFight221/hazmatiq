@@ -13,9 +13,15 @@ operator confirms the source. HazMatIQ does not recalculate imported output.
 
 ## Implemented model and geometry
 
-- Continuous release: steady-state Gaussian point source with ground reflection.
-- Puff release: Gaussian puff at an explicit evaluation time.
-- Dispersion coefficients: existing rural/urban Pasquill-Gifford/Briggs functions.
+- Continuous release: ALOHA-method Gaussian point source with ground reflection and
+  an entered finite release duration (60–3600 seconds).
+- Puff release: ALOHA-method Gaussian puff using the one-minute source duration and
+  an explicit evaluation time.
+- Variable-rate release: an ordered source-rate profile is integrated as finite ALOHA
+  source segments; a variable workflow without a profile is rejected rather than
+  silently converted to a fixed rate.
+- Dispersion coefficients: ALOHA 5.4.4 Table 13 rural/urban Pasquill-Gifford/Briggs
+  functions and wind-profile treatment.
 - Toxic endpoints: reviewed, duration-specific EPA final AEGL values linked by exact
   Chemical Companion master record and CAS number.
 - Modeled AEGL output: three nested contours, red AEGL-3, orange AEGL-2, yellow AEGL-1.
@@ -32,20 +38,25 @@ Not a Plume Model** and must never be presented as an AEGL concentration cone.
 
 ## Source-strength status
 
-The current solver accepts a direct operator-provided continuous release rate or puff
-mass. It does not derive thermodynamic leak rate, flashing fraction, pool evaporation,
-jet momentum, fire, or explosion source terms. Source-strength output records required,
-provided, and missing inputs, method, value/units, status, and limitations. Missing
-source strength blocks the dispersion calculation; incomplete context restricts it to a
-planning estimate.
+The fixed-rate workflow calculates an initial gas or liquid orifice rate using the EPA
+RMP OCA method. The variable tank workflow separately integrates rigid-tank adiabatic
+gas blowdown or constant-area liquid head drain-down. The two-phase workflow uses the
+ALOHA Homogeneous Nonequilibrium Model (HNEM) when the required thermodynamic
+properties are supplied. These are source-term planning estimates; they do not claim
+that a container, flashing regime, or field condition has been independently verified.
+Pool evaporation, jet momentum, fire, and explosion source terms remain unsupported.
+Source-strength output records required, provided, and missing inputs, method,
+value/units, status, and limitations.
 
 ## Model selection and chemical applicability
 
 The selector records Gaussian neutral gas, heavy/dense gas, continuous, puff, pool,
-jet, fire/explosion, ERG-only, or no-model status. Dense-gas chemicals are explicitly
-flagged because the current Gaussian equations do not model slumping or dense-gas
-behavior. Pool, jet, fire, and explosion source terms are unsupported and require
-review; no hidden fallback is treated as validated physics.
+jet, fire/explosion, ERG-only, or no-model status. Heavy-gas candidates are sent to
+the vendored EPA DEGADIS adapter when its executable is available. If it is not
+available, the response explicitly identifies the ALOHA-method Gaussian footprint as a
+fallback and includes a Britter–McQuaid dense-gas screening result; that fallback is
+not a heavy-gas result. Pool, jet, fire, and explosion source terms remain unsupported
+and require review.
 
 ## Weather validation
 
