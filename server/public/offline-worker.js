@@ -12,6 +12,9 @@ function validShellResponse(response, url) {
   if (pathname.endsWith('.webmanifest')) return /^(application\/manifest\+json|application\/json)$/.test(type);
   return type === 'text/html';
 }
+// Weak scene connectivity should not leave a responder waiting on a blank
+// screen: after this long the cached shell is used instead.
+const NETWORK_TIMEOUT_MS = 4000;
 self.addEventListener('install', (event) => {
   // A tunnel sign-in page can return HTTP 200 for an image URL. Validate every
   // response before writing any of the new shell, preserving the working cache.
@@ -32,6 +35,15 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'ACTIVATE_UPDATE') void self.skipWaiting();
 });
+function networkWithTimeout(request) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Network timeout')), NETWORK_TIMEOUT_MS);
+    Promise.resolve().then(() => fetch(request)).then((response) => {
+      clearTimeout(timer);
+      if (response && response.ok) resolve(response); else reject(new Error('Network response not usable'));
+    }, (error) => { clearTimeout(timer); reject(error); });
+  });
+}
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   // Never cache API responses, credentials, incidents, private imports, live feeds,
@@ -41,13 +53,20 @@ self.addEventListener('fetch', (event) => {
   const asset = CORE.includes(`${url.pathname}${url.search}`);
   if (!navigation && !asset) return;
   event.respondWith(caches.open(CACHE).then(async (cache) => {
+    // Network-first: when the server is reachable every load gets the current
+    // deployed build, so a field device can never stay on a stale release. The
+    // cached shell is the offline / weak-signal fallback only.
     const key = navigation ? '/' : event.request;
     const cached = await cache.match(key);
-    if (validShellResponse(cached, navigation ? '/' : url.href)) return cached;
-    if (cached) await cache.delete(key);
-    const response = await fetch(new Request(event.request, { cache: 'reload' }));
-    if (!validShellResponse(response, navigation ? '/' : url.href)) throw new Error(`Invalid offline asset: ${url.pathname}`);
-    await cache.put(key, response.clone());
-    return response;
+    try {
+      const response = await networkWithTimeout(new Request(event.request, { cache: 'no-store' }));
+      if (!validShellResponse(response, navigation ? '/' : url.href)) throw new Error(`Invalid offline asset: ${url.pathname}`);
+      if (cached && !validShellResponse(cached, navigation ? '/' : url.href)) await cache.delete(key);
+      await cache.put(key, response.clone());
+      return response;
+    } catch {
+      if (validShellResponse(cached, navigation ? '/' : url.href)) return cached;
+      throw new Error(`Invalid offline asset: ${url.pathname}`);
+    }
   }));
 });

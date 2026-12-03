@@ -241,6 +241,8 @@ let notificationHistory = [];
 try {
   notificationHistory = JSON.parse(window.localStorage.getItem(notificationHistoryStorageKey) || '[]');
   if (!Array.isArray(notificationHistory)) notificationHistory = [];
+  // Drop transient status entries saved by earlier versions.
+  notificationHistory = notificationHistory.filter((entry) => !/^(?:loading|checking|refreshing|retrieving)\b/i.test(String(entry?.message || '').trim()));
 } catch {
   notificationHistory = [];
 }
@@ -249,7 +251,8 @@ function classifyNotification(message) {
   const text = String(message || '');
   if (/\b(critical|danger|evacuat|life safety|alarm)\b/i.test(text)) return 'critical';
   if (/\b(warning|alert|failed|failure|lost|disconnect|conflict|error)\b/i.test(text) && !/no alerts?/i.test(text)) return 'warning';
-  if (/\b(loading|awaiting|needed|stale|verify|unavailable)\b/i.test(text)) return 'advisory';
+  if (/^(?:loading|checking|refreshing|retrieving)\b/i.test(text)) return 'normal';
+  if (/\b(awaiting|needed|stale|verify|unavailable)\b/i.test(text)) return 'advisory';
   return 'normal';
 }
 
@@ -322,6 +325,9 @@ function renderNotificationStrip() {
 
 function recordNotification(sourceKey, message, metadata = {}) {
   const normalized = String(message || '').trim();
+  // Transient system status ("Loading live weather…") is not an alert and must
+  // not be logged to history or counted in the Alerts badge.
+  if (!normalized || /^(?:loading|checking|refreshing|retrieving)\b/i.test(normalized)) return;
   const source = notificationSources[sourceKey];
   const previous = metadata.type === 'WEATHER_BRIEF' ? null : notificationHistory.find((entry) => entry.source === source && !entry.resolved);
   if (previous?.message === normalized) return;
@@ -712,6 +718,9 @@ function activatePage(targetId, { preserveHazardState = false, skipPlumeInitiali
   const activationContext = plumeContext || pageContext;
   const targetView = [...views].find((view) => view.id === targetId);
   if (!targetView) return null;
+  if (targetId !== 'lookup' && typeof restoreIncidentChemicalAfterReferenceLookup === 'function') {
+    restoreIncidentChemicalAfterReferenceLookup();
+  }
   if (targetId !== 'plume' && plumeMapMaximized) setPlumeMapMaximized(false);
   if (targetId === 'plume' && !skipPlumeInitialization) {
     return openPlumeModel(activationContext);
@@ -1139,7 +1148,81 @@ document.getElementById('preplan-saved-close-btn')?.addEventListener('click', ()
 document.getElementById('preplan-type')?.addEventListener('change', syncPreplanEditorMode);
 document.getElementById('preplan-form')?.addEventListener('submit', (event) => { event.preventDefault(); const record = collectPreplan(); const records = readPreplans(); const index = records.findIndex((item) => item.id === record.id); if (index >= 0) { record.createdAt = records[index].createdAt; records[index] = record; } else records.unshift(record); if (!writePreplans(records)) return; currentPreplanDraft.id = record.id; const hiddenId = preplanEl('id'); if (hiddenId) hiddenId.value = record.id; setPreplanMessage(`Saved ${record.name || 'pre-plan'} locally. Attachments and site image are associated with this plan.`); });
 document.getElementById('preplan-print-btn')?.addEventListener('click', () => { setPreplanMessage('Print preview opened. Choose “Save to PDF” in the browser print dialog to generate a PDF.'); window.print(); });
-document.getElementById('preplan-send-incident-btn')?.addEventListener('click', () => setPreplanMessage('Pre-plan summary ready to attach when an active incident is selected.'));
+// Attach the pre-plan to the active incident: fill only empty incident fields
+// (never overwrite what command has already recorded), keep the full pre-plan
+// on the incident for the report/ICS 201, and log the attachment.
+function preplanIncidentSummary(record) {
+  const rows = [
+    ['Pre-plan', [record.name, record.type, record.status].filter(Boolean).join(' · ')],
+    ['Facility', record.facility], ['Address', record.address], ['Occupancy', record.occupancy],
+    ['Contacts', record.contacts], ['Access', record.access], ['Utilities / shutoffs', record.utilities],
+    ['Fire water', record['fire-water']], ['Hazards', record.hazards], ['Tactical considerations', record.tactical],
+    ['Map / zones', record['map-zones']], ['Resources', record.resources], ['Pipeline', record.pipelinePlanning], ['Notes', record.notes],
+  ];
+  return rows.filter(([, value]) => String(value || '').trim()).map(([label, value]) => `${label}: ${String(value).trim()}`).join('\n');
+}
+function sendPreplanToIncident() {
+  const record = collectPreplan();
+  if (!record.name && !record.facility && !record.address) {
+    setPreplanMessage('Add at least a pre-plan name, facility, or address before sending it to Incident Command.');
+    return null;
+  }
+  const active = getActiveIncident();
+  if (!active) {
+    setPreplanMessage('No active incident. Start or select an incident on the Command page, then send this pre-plan again.');
+    return null;
+  }
+  const incidents = readIncidents();
+  const index = incidents.findIndex((item) => item.incidentId === active.incidentId);
+  if (index < 0) return null;
+  const incident = incidents[index];
+  const now = new Date().toISOString();
+  const summary = preplanIncidentSummary(record);
+  const { attachments, siteImage, ...planFields } = record;
+  const filled = [];
+  const fillIfEmpty = (key, value) => {
+    if (!String(value || '').trim() || String(incident[key] || '').trim()) return {};
+    filled.push(key);
+    return { [key]: String(value).trim() };
+  };
+  const alreadyNoted = String(incident.notes || '').includes(`Pre-plan: ${record.name}`);
+  // Site image -> ICS 201 map/sketch fallback. Stored in IndexedDB (like plume
+  // snapshots) so a large image never overflows localStorage.
+  let preplanSiteImageRef = incident.preplanSiteImageRef || null;
+  if (siteImage?.dataUrl && /^data:image\/(png|jpeg);base64,/.test(siteImage.dataUrl)) {
+    preplanSiteImageRef = `preplan-site-${incident.incidentId}`;
+    persistIncidentMapSnapshot(preplanSiteImageRef, siteImage.dataUrl);
+    filled.push('siteImage');
+  }
+  incidents[index] = {
+    ...incident,
+    ...fillIfEmpty('facilityName', record.facility || record.name),
+    ...fillIfEmpty('address', record.address),
+    ...fillIfEmpty('stagingResources', record.resources),
+    notes: alreadyNoted ? incident.notes : [incident.notes, summary].filter((value) => String(value || '').trim()).join('\n\n'),
+    preplanSiteImageRef,
+    attachedPreplan: {
+      ...planFields,
+      attachmentNames: (Array.isArray(attachments) ? attachments : []).map((item) => item.fileName).filter(Boolean),
+      siteImageName: siteImage?.fileName || '',
+      attachedAt: now,
+    },
+    incidentTimeline: [...(Array.isArray(incident.incidentTimeline) ? incident.incidentTimeline : []), {
+      type: 'preplan-attached', changedAt: now, changedBy: incidentResponderIdentity(), source: 'planning',
+      label: `Pre-plan attached: ${record.name || record.facility || 'Untitled'}`,
+    }],
+    updatedAt: now,
+  };
+  writeIncidents(incidents);
+  renderIncidentLists();
+  window.dispatchEvent(new CustomEvent('hazmatiq:incident-command-updated', { detail: incidents[index] }));
+  setPreplanMessage(`${record.name || 'Pre-plan'} attached to ${incident.incidentName || 'the active incident'}.${filled.length ? ` Filled empty fields: ${filled.map((key) => ({ facilityName: 'facility', address: 'address', stagingResources: 'resources', siteImage: 'ICS 201 map/sketch (site image)' })[key]).join(', ')}.` : ' Existing incident fields were kept.'} Pre-plan details were added to incident notes.`);
+  return incidents[index];
+}
+document.getElementById('preplan-send-incident-btn')?.addEventListener('click', () => {
+  const updated = sendPreplanToIncident();
+  if (updated && window.confirm('Pre-plan attached. Open Incident Command now?')) showView('incident');
+});
 document.getElementById('preplan-import-btn')?.addEventListener('click', () => openPreplanAttachmentDialog());
 document.getElementById('preplan-import-editor-btn')?.addEventListener('click', () => openPreplanAttachmentDialog(currentPreplanDraft.id));
 
@@ -1378,9 +1461,11 @@ const icsFormCatalog = [
   ['208', 'ICS 208 Safety Message / Plan'],
   ['208HM', 'ICS 208HM Site Safety and Control Plan'],
   ['209', 'ICS 209 Incident Status Summary'],
+  ['213RR', 'ICS 213RR Resource Request Message'],
   ['214', 'ICS 214 Activity Log'],
   ['215', 'ICS 215 Operational Planning Worksheet'],
   ['215A', 'ICS 215A IAP Safety Analysis'],
+  ['NOTES', 'Command Notes'],
 ];
 let incidentTimerInterval = null;
 let incidentSyncTimer = null;
@@ -1391,6 +1476,21 @@ let incidentLocalSaveFailed = false;
 const incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage);
 let incidentConflicts = [];
 window.EMERGENZPendingIncidentCount = () => incidentOutbox.count();
+// Queue entries for incidents that were deleted on this device, or that no
+// longer exist locally, have nothing to send and would otherwise sit in the
+// unsynced count forever (and block app updates). Real records are kept.
+function pruneIncidentOutbox() {
+  const localIds = new Set(readIncidents().map((item) => item?.incidentId).filter(Boolean));
+  return incidentOutbox.prune((id) => localIds.has(id) && !isIncidentDeletionMarked(id));
+}
+window.EMERGENZSyncIncidentsNow = async () => {
+  pruneIncidentOutbox();
+  await restoreIncidentsFromBackend();
+  if (incidentOutbox.count()) await syncIncidentsToBackend();
+  window.EMERGENZPlatform?.status(incidentConflicts.length ? 'Saved on this device · sync conflict needs review'
+    : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · all changes synced', navigator.onLine ? undefined : false);
+  return { pending: incidentOutbox.count(), conflicts: incidentConflicts.length };
+};
 function showIncidentSyncStatus(message, connection) {
   window.EMERGENZPlatform?.status(message, connection);
 }
@@ -1543,11 +1643,51 @@ function compactIncidentForLocalStorage(incident) {
   };
 }
 
+// Audit H1 repair: records saved before the chemical-replacement fix can name
+// one chemical while still carrying another chemical's ERG guide, IDLH, NIOSH
+// link, or hazard text (e.g. "Sarin" with propane's ERG 115 / 2,100 ppm). The
+// identity captured at selection time (involvedChemicals) or the captured
+// profile header is authoritative; dependent fields that disagree are cleared,
+// never guessed, and the record is flagged for re-confirmation.
+function plainIdentifier(value) {
+  if (Array.isArray(value)) return value.map((item) => String(item ?? '').trim()).filter(Boolean).join(', ');
+  return value === null || value === undefined ? '' : String(value).trim();
+}
+function repairIncidentChemicalIdentity(incident) {
+  if (!incident || typeof incident !== 'object' || !incident.chemicalName) return incident;
+  const name = String(incident.chemicalName).trim().toLowerCase();
+  const involved = Array.isArray(incident.involvedChemicals) ? incident.involvedChemicals : [];
+  const header = incident.chemicalProfile?.header;
+  const identity = involved.find((item) => String(item?.chemicalName || item?.name || '').trim().toLowerCase() === name)
+    || (header && String(header.name || '').trim().toLowerCase() === name ? { ergGuide: header.ergGuide, cas: header.cas, un: header.un } : null);
+  const unNumber = plainIdentifier(incident.unNumber);
+  if (!identity) return unNumber === incident.unNumber ? incident : { ...incident, unNumber };
+  const differs = (a, b) => Boolean(plainIdentifier(a) && plainIdentifier(b) && plainIdentifier(a).toLowerCase() !== plainIdentifier(b).toLowerCase());
+  if (!differs(identity.ergGuide, incident.ergGuide) && !differs(identity.cas, incident.casNumber)) {
+    return unNumber === incident.unNumber ? incident : { ...incident, unNumber };
+  }
+  return {
+    ...incident,
+    ergGuide: plainIdentifier(identity.ergGuide),
+    casNumber: plainIdentifier(identity.cas) || plainIdentifier(incident.casNumber),
+    unNumber: plainIdentifier(identity.un) || unNumber,
+    idlh: '',
+    nioshSourceId: '',
+    nioshIdentityStatus: '',
+    primaryHazard: '',
+    chemicalIdentityRepair: {
+      repairedAt: new Date().toISOString(),
+      note: 'Fields left over from a previously selected chemical were cleared. Re-open the hazard profile to confirm ERG, IDLH and hazard data.',
+      previous: { ergGuide: incident.ergGuide || '', casNumber: incident.casNumber || '', idlh: incident.idlh || '', nioshSourceId: incident.nioshSourceId || '', primaryHazard: incident.primaryHazard || '' },
+    },
+  };
+}
+
 function readIncidents() {
-  if (volatileIncidentRecords) return volatileIncidentRecords.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId));
+  if (volatileIncidentRecords) return volatileIncidentRecords.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)).map(repairIncidentChemicalIdentity);
   try {
     const incidents = JSON.parse(window.localStorage.getItem(incidentsStorageKey) || '[]');
-    return Array.isArray(incidents) ? incidents.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)) : [];
+    return Array.isArray(incidents) ? incidents.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)).map(repairIncidentChemicalIdentity) : [];
   } catch {
     return [];
   }
@@ -1583,6 +1723,7 @@ function writeIncidents(incidents, { sync = true } = {}) {
 
 async function syncIncidentsToBackend() {
   if (incidentSyncBusy || !navigator.onLine) return;
+  pruneIncidentOutbox();
   const batch = incidentOutbox.batch().filter((item) => !isIncidentDeletionMarked(item.id) && !incidentConflicts.some((conflict) => conflict.incidentId === item.id));
   if (!batch.length) return;
   incidentSyncBusy = true;
@@ -1618,6 +1759,7 @@ function incidentModifiedAt(incident) {
 async function restoreIncidentsFromBackend() {
   if (incidentRestoreBusy || incidentSyncBusy || !navigator.onLine) return;
   incidentRestoreBusy = true;
+  pruneIncidentOutbox();
   try {
     const response = await fetch('/api/incidents', { signal: AbortSignal.timeout(15000), cache: 'no-store' });
     if (!response.ok) throw new Error(`Incident restore unavailable (${response.status})`);
@@ -1645,6 +1787,7 @@ async function restoreIncidentsFromBackend() {
       if (pointer && !getActiveIncident()) clearActiveIncidentState();
       if (!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')) renderIncidentLists();
     }
+    pruneIncidentOutbox();
     showIncidentSyncStatus(incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · server records available', true);
     if (incidentOutbox.count()) void syncIncidentsToBackend();
   } catch (error) {
@@ -1736,6 +1879,9 @@ function readIncidentCommandStorage(key, fallback) {
   }
 }
 
+// Shown when an identified material has no IDLH in its source record (e.g. VX,
+// biological agents). Display text only - no IDLH value is created.
+const NO_IDLH_LISTED_TEXT = 'No IDLH listed in source data - use ERG protective action distances / AEGLs';
 function incidentCommandValue(value, fallback = noCurrentDataText) {
   if (Array.isArray(value)) {
     const values = value.map((item) => incidentCommandValue(item, '')).filter(Boolean);
@@ -1747,6 +1893,21 @@ function incidentCommandValue(value, fallback = noCurrentDataText) {
   }
   const text = String(value ?? '').trim();
   return text || fallback;
+}
+
+// ERG lists small- and large-spill isolation separately. Showing only the
+// first (small-spill) value under-isolates a large release, so whenever both
+// are published, present both, labelled, verbatim from the source record.
+function ergSpillSizeIsolation(isolationErg) {
+  if (!isolationErg || typeof isolationErg !== 'object') return '';
+  const usable = (value) => {
+    const text = String(value ?? '').trim();
+    return text && !/^(?:N\/?A|Not available|No Current Data Exists)$/i.test(text) ? text : '';
+  };
+  const small = usable(isolationErg.smallSpill);
+  const large = usable(isolationErg.largeSpill);
+  if (small && large && small !== large) return `Small spill ${small} · Large spill ${large}`;
+  return '';
 }
 
 function firstChemicalDataValue(...values) {
@@ -1802,7 +1963,7 @@ function selectedChemicalOperationalData({ record = activeChemicalRecord, chemic
       profile.header?.sources,
       incidentHasCanonicalIdentity ? incident?.chemicalSources : null,
     ),
-    initialIsolation: firstChemicalDataValue(profile.isolationErg?.initialIsolationDistance, record?.commandFacts?.initialIsolation),
+    initialIsolation: firstChemicalDataValue(ergSpillSizeIsolation(profile.isolationErg), profile.isolationErg?.initialIsolationDistance, record?.commandFacts?.initialIsolation, profile.identifiers?.ergProtectiveActionDistances),
     protectiveAction: firstChemicalDataValue(profile.isolationErg?.protectiveActionDistance, record?.commandFacts?.protectiveAction),
     profile,
   };
@@ -1930,6 +2091,9 @@ function canonicalIncidentChemicalFields(chemical, profileRecord = null) {
   return {
     selectedChemicalId: Number(selectedId),
     chemicalCompanionId: Number(selectedId),
+    // A ChemicalCompanion product replaces any prior CBRNE primary hazard.
+    cbrneCanonicalId: null,
+    canonicalHazardId: null,
     chemicalName,
     casNumber: firstChemicalDataValue(
       header.cas,
@@ -2283,7 +2447,7 @@ function incidentCommandMonitoringState(incident) {
 function buildIncidentCommandViewModel() {
   const incident = getActiveIncident();
   if (!incident) return { hasActiveIncident: false };
-  const location = [incident.facilityName, incident.address, incident.city, incident.state, incident.zip].filter(Boolean).join(', ');
+  const location = joinLocationParts([incident.facilityName, incident.address, incident.city, incident.state, incident.zip]);
   // Incident Command reads only the plume workflow persisted on this incident.
   // The latest overlay is a map/planning transport artifact, not an incident
   // summary source and may belong to another workspace.
@@ -2365,18 +2529,19 @@ function buildIncidentCommandViewModel() {
     incidentName: incidentCommandValue(incident.incidentName, 'Incident not named'),
     status: incidentCommandValue(incident.status, 'Active'),
     location: incidentCommandValue(location, 'Location not set'),
-    sceneLocation: incidentCommandValue([incident.address, incident.city, incident.state, incident.zip].filter(Boolean).join(', '), 'No Current Data Exists'),
+    sceneLocation: incidentCommandValue(joinLocationParts([incident.address, incident.city, incident.state, incident.zip]), 'No Current Data Exists'),
     facilityName: incidentCommandValue(incident.facilityName, 'Not specified'),
-    facilityAddress: incidentCommandValue([incident.address, incident.city, incident.state, incident.zip].filter(Boolean).join(', '), 'Not specified'),
+    facilityAddress: incidentCommandValue(joinLocationParts([incident.address, incident.city, incident.state, incident.zip]), 'Not specified'),
     facilityType: incidentCommandValue(incident.facilityType, 'Not specified'),
     facilityVerified,
     facilityVerificationStatus: facilityVerified ? 'Verified facility record' : incident.selectedFacility?.name ? 'Manual entry — not verified' : 'No facility selected',
     chemical: {
       name: incidentCommandValue(chemicalData.chemicalName),
+      casNumber: incidentCommandValue(chemicalData.casNumber),
       unNumber: incidentCommandValue(chemicalData.unNumber),
       ergGuide: incidentCommandValue(chemicalData.ergGuide),
       hazardClass: incidentCommandValue(chemicalData.hazardClass),
-      idlh: incidentCommandValue(chemicalData.idlh),
+      idlh: incidentCommandValue(chemicalData.idlh, chemicalData.chemicalName ? NO_IDLH_LISTED_TEXT : noCurrentDataText),
     },
     coordinates: Number.isFinite(Number(incident.latitude)) && Number.isFinite(Number(incident.longitude)) ? { lat: Number(incident.latitude), lon: Number(incident.longitude) } : null,
     startTime: incident.startedAt || [incident.startDate, incident.startTime].filter(Boolean).join(' '),
@@ -2384,7 +2549,7 @@ function buildIncidentCommandViewModel() {
     hazards,
     hazardClass: incidentCommandValue(hazardClass),
     primaryHazard: incidentCommandValue(chemicalData.primaryHazard, 'Hazard classification pending'),
-    idlh: incidentCommandValue(chemicalData.idlh, 'IDLH not established for this incident'),
+    idlh: incidentCommandValue(chemicalData.idlh, chemicalData.chemicalName ? NO_IDLH_LISTED_TEXT : 'IDLH not established for this incident'),
     nioshSourceId: incidentCommandValue(chemicalData.nioshSourceId, ''),
     nioshIdentityStatus: incidentCommandValue(chemicalData.nioshIdentityStatus, ''),
     operationalMode,
@@ -2488,7 +2653,7 @@ function renderIncidentCommandHeader(model) {
   const updatedAt = weather?.observedAt && Number.isFinite(Date.parse(weather.observedAt))
     ? new Date(weather.observedAt).toLocaleString()
     : unavailable;
-  const stability = document.getElementById('plume-stability-class')?.value.trim();
+  const stability = plumeStabilityDisplay();
   const description = weather?.description || (weather ? weather.conditions?.split(' · ')[1] : '') || 'Current observation unavailable';
   setText('ic-weather-condition', weather ? description : 'Current observation unavailable');
   setText('ic-weather-temperature', number(weather?.temperatureF, 1, ' °F'));
@@ -2530,6 +2695,7 @@ function renderIncidentCommandDashboard() {
   renderCommandWeatherBrief(model.incident);
   if (!model.hasActiveIncident) return;
   renderIncidentCommandOverview(model);
+  try { renderIncidentCommandFlow(); } catch (error) { console.error('Command Flow rendering failed.', error); }
 
   const incidentNameInput = document.getElementById('incidentName');
   if (incidentNameInput && document.activeElement !== incidentNameInput) incidentNameInput.value = model.incidentName === 'Incident not named' ? '' : model.incidentName;
@@ -2566,7 +2732,7 @@ function renderIncidentCommandDashboard() {
   [
     ['Incident Name', model.incidentName], ['Status', model.status], ['Location', model.location],
     ['Date / Time Started', model.startTime ? new Date(model.startTime).toLocaleString() : noCurrentDataText],
-    ['Elapsed Time', model.elapsedTime], ['Chemical(s) / Hazard(s)', incidentCommandValue(model.hazards)],
+    ['Elapsed Time', model.elapsedTime, false, 'elapsed'], ['Chemical(s) / Hazard(s)', incidentCommandValue(model.hazards)],
     ['IDLH', model.idlh, true, 'idlh'], ['Operational Strategy', model.operationalStrategy], ['Last Updated', model.lastUpdated],
   ].forEach(([labelText, value, lifeSafety, field]) => {
     const row = document.createElement('div');
@@ -2640,21 +2806,41 @@ function renderIncidentCommandDashboard() {
     recent?.append(row);
   });
 
-  setText('ic-detail-notes', model.notes.length ? model.notes.map((note) => `${new Date(note.createdAt).toLocaleString()} — ${note.text}`).join(' · ') : model.keyTacticalNotes);
-  setText('ic-detail-chemical', [
-    model.chemical.name,
-    `CAS ${model.chemical.casNumber}`,
-    `UN ${model.chemical.unNumber}`,
-    `ERG ${model.chemical.ergGuide}`,
-    `Hazard class ${model.chemical.hazardClass}`,
-    `IDLH ${model.chemical.idlh}`,
-    model.nioshSourceId ? `Source NIOSH · ${model.nioshSourceId}` : 'Source / review not available',
-  ].join(' · '));
-  setText('ic-detail-weather', model.weatherSnapshot);
-  setText('ic-detail-plume', model.plumeStatus);
-  setText('ic-detail-monitoring', model.monitoringStatus);
-  setText('ic-detail-protective', model.protectiveActionsSummary);
-  setText('ic-detail-safety', `PPE: ${model.entryTeamPpe} · Decon: ${model.deconTeamPpe} · Medical: ${model.medicalConcerns}`);
+  const opMissing = 'No Current Data Exists';
+  const opValue = (value) => {
+    const text = String(value ?? '').trim();
+    return !text || /^(undefined|null|n\/a)$/i.test(text) ? opMissing : text;
+  };
+  const notesEl = document.getElementById('ic-detail-notes');
+  notesEl?.classList.toggle('incident-op-stack', model.notes.length > 0);
+  setOperationalDetailFields('ic-detail-notes', model.notes.map((note) => [new Date(note.createdAt).toLocaleString([], { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }), note.text]), opValue(model.keyTacticalNotes));
+  const chem = model.chemical || {};
+  const chemName = opValue(chem.name);
+  setOperationalDetailFields('ic-detail-chemical', chemName === opMissing ? [] : [
+    ['Name', chemName],
+    ['CAS', opValue(chem.casNumber)],
+    ['UN/NA', opValue(chem.unNumber)],
+    ['ERG', opValue(chem.ergGuide)],
+    ['Class', opValue(chem.hazardClass)],
+    ['IDLH', opValue(chem.idlh)],
+    ['Source', model.nioshSourceId ? `NIOSH · ${model.nioshSourceId}` : 'Not available'],
+  ], opMissing);
+  const weatherParts = String(model.weatherSnapshot || '').split(' · ').map((part) => part.trim()).filter(Boolean);
+  const weatherFields = weatherParts.map((part) => {
+    const match = part.match(/^(Feels Like|RH|Wind|Gust|Pressure|Temp(?:erature)?)\s+(.+)$/i);
+    if (match) return [match[1], match[2]];
+    if (/^-?\d/.test(part)) return ['Temp', part];
+    return ['', part];
+  });
+  setOperationalDetailFields('ic-detail-weather', weatherFields.length > 1 ? weatherFields : [], opValue(model.weatherSnapshot));
+  setText('ic-detail-plume', opValue(model.plumeStatus));
+  setText('ic-detail-monitoring', opValue(model.monitoringStatus));
+  setText('ic-detail-protective', opValue(model.protectiveActionsSummary));
+  setOperationalDetailFields('ic-detail-safety', [
+    ['PPE', opValue(model.entryTeamPpe)],
+    ['Decon', opValue(model.deconTeamPpe)],
+    ['Medical', opValue(model.medicalConcerns)],
+  ], opMissing);
   setText('ic-detail-reports', model.completedReports.length ? `${model.completedReports.length} recent completed report${model.completedReports.length === 1 ? '' : 's'}` : 'No completed reports yet');
   if (!suppressIncidentCommandUpdateEvent) {
     window.dispatchEvent(new CustomEvent('hazmatiq:incident-command-updated', { detail: model.incident }));
@@ -2888,6 +3074,9 @@ function renderIncidentTimer() {
   const timer = document.getElementById('active-incident-timer');
   if (timer) timer.textContent = elapsed;
   setText('ic-summary-elapsed', elapsed);
+  // Keep the Incident Brief on the same one-second clock as the header timer.
+  const briefElapsed = document.querySelector('#ic-brief-list [data-field="elapsed"] dd');
+  if (briefElapsed) briefElapsed.textContent = elapsed;
 
   // The clock is a narrow, once-per-second update. Keep the tactical status
   // current without rebuilding the Command dashboard or recording a new
@@ -3088,7 +3277,7 @@ function renderIncidentCard(container, incident, activeId, { deletable = false }
   const name = document.createElement('strong');
   name.textContent = incident.incidentName || 'New Incident';
   const summary = document.createElement('small');
-  const place = [incident.facilityName, incident.address, incident.city, incident.state].filter(Boolean).join(', ');
+  const place = joinLocationParts([incident.facilityName, incident.address, incident.city, incident.state]);
   summary.textContent = [incident.startDate, incident.startTime, place].filter(Boolean).join(' · ');
   const status = document.createElement('span');
   status.className = 'status-pill';
@@ -3148,17 +3337,29 @@ function renderActiveIcsFormList() {
   const library = document.getElementById('ics-form-library-list');
   if (!container || !library) return;
   container.replaceChildren(); library.replaceChildren();
+  setText('report-library-count', `${icsFormCatalog.length} forms`);
   const incident = getActiveIncident();
   document.getElementById('open-current-incident-summary-btn')?.toggleAttribute('hidden', !incident);
   icsFormCatalog.forEach(([id, title]) => {
     const tile = document.createElement('a');
-    const formNumber = `ICS ${id}`;
-    const description = title.replace(/^ICS\s+\S+\s+/, '');
+    const isLocalSheet = id === 'NOTES';
+    const formNumber = isLocalSheet ? 'Command Notes' : `ICS ${id.replace(/^213RR$/, '213 RR')}`;
+    const description = isLocalSheet ? (incident ? 'Auto-filled Incident Notes' : 'Incident Notes Sheet') : title.replace(/^ICS\s+\S+\s+/, '');
     tile.className = 'report-form-tile';
     tile.href = `/api/ics-forms/${encodeURIComponent(id)}/original`;
     tile.target = '_blank';
     tile.rel = 'noopener';
-    tile.setAttribute('aria-label', `${formNumber} ${description} original government-issued PDF`);
+    if (isLocalSheet && incident) {
+      // With an active incident, Command Notes opens auto-filled with every
+      // note saved from Command > Add Incident Note.
+      tile.removeAttribute('target');
+      tile.dataset.autofill = 'incident';
+      tile.addEventListener('click', (event) => {
+        event.preventDefault();
+        void openIncidentIcsForm(incident.incidentId, id);
+      });
+    }
+    tile.setAttribute('aria-label', isLocalSheet ? (incident ? 'Command Notes auto-filled from incident notes' : 'Command Notes fillable PDF') : `${formNumber} ${description} original government-issued PDF`);
     const number = document.createElement('strong');
     number.className = 'report-form-number';
     number.textContent = formNumber;
@@ -3404,9 +3605,16 @@ function setIcsFormEditing(editing) {
   if (saveButton) saveButton.hidden = !editing;
 }
 
+function incidentClientTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; }
+}
+
 function incidentIcsRecord(incident) {
-  if (!incident || incident.status === 'Completed') return incident;
-  return { ...incident, operationalActionPlan: buildIncidentActionPlan(incident) };
+  if (!incident) return incident;
+  // Command Notes timestamps print in the responder's local time zone.
+  const clientTimeZone = incident.clientTimeZone || incidentClientTimeZone();
+  if (incident.status === 'Completed') return { ...incident, clientTimeZone };
+  return { ...incident, clientTimeZone, operationalActionPlan: buildIncidentActionPlan(incident) };
 }
 
 async function openIncidentIcsForm(incidentId, formId) {
@@ -3433,6 +3641,7 @@ async function openIncidentIcsForm(incidentId, formId) {
   fieldsContainer.replaceChildren();
   status.textContent = 'Preparing auto-filled worksheet…';
   document.getElementById('ics-original-download').href = `/api/ics-forms/${encodeURIComponent(formId)}/original`;
+  setText('ics-original-download', formId === 'NOTES' ? 'Blank Command Notes sheet' : 'Original FEMA form & instructions');
 
   try {
     const response = await fetch(`/api/ics-forms/${encodeURIComponent(formId)}/prepare`, {
@@ -3510,6 +3719,10 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   if (!isIncidentPlumeCurrent(payload.plumeModelResults, payload)) delete payload.plumeMapImage;
   if (!payload.plumeMapImage && payload.plumeMapImageRef && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
     payload.plumeMapImage = await readIncidentMapSnapshot(payload.plumeMapImageRef);
+  }
+  // Pre-plan site image is the ICS 201 map/sketch fallback when no current plume map exists.
+  if (!payload.plumeMapImage && payload.preplanSiteImageRef) {
+    payload.preplanSiteImage = await readIncidentMapSnapshot(payload.preplanSiteImageRef);
   }
   if (openIcsForm !== selection) return;
   const response = await fetch(`/api/ics-forms/${encodeURIComponent(selection.formId)}/pdf`, {
@@ -4230,6 +4443,7 @@ incidentCommandDashboard?.addEventListener('click', (event) => {
   } else if (action === 'complete') {
     document.getElementById('complete-incident-dialog')?.showModal();
   } else if (action === 'erg-review') {
+    markCommandFlowEvent('ergReviewed');
     void openErgReviewOverlay();
   } else if (action === 'chemical-profile') {
     window.HazMatIQ?.incidentCommand?.openChemicalProfile?.();
@@ -4310,10 +4524,13 @@ document.getElementById('save-incident-note-btn')?.addEventListener('click', () 
   incidents[index] = {
     ...incidents[index],
     incidentNotes: [...(Array.isArray(incidents[index].incidentNotes) ? incidents[index].incidentNotes : []), { text, createdAt }],
+    clientTimeZone: incidents[index].clientTimeZone || incidentClientTimeZone(),
     updatedAt: createdAt,
   };
   writeIncidents(incidents);
   renderIncidentLists();
+  renderActiveIcsFormList();
+  if (input) input.value = '';
   incidentNoteDialog?.close();
 });
 
@@ -4331,6 +4548,40 @@ async function fetchJson(url, { timeoutMs = 15000 } = {}) {
   } finally {
     if (timeout !== null) window.clearTimeout(timeout);
   }
+}
+
+// Hazard Profile responses are immutable for a session (source-backed
+// reference data). Cache the in-flight promise so a profile prefetched while
+// the user reads the suggestion list opens instantly on click. Failed or
+// error responses are evicted so a retry goes back to the network.
+const hazardProfileResponseCache = new Map();
+const HAZARD_PROFILE_CACHE_LIMIT = 40;
+const HAZARD_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000;
+function fetchHazardProfileCached(url) {
+  const cached = hazardProfileResponseCache.get(url);
+  // Callers receive their own copy so renderers can annotate a profile
+  // without altering the cached source record.
+  const copy = (response) => (response && typeof structuredClone === 'function' ? structuredClone(response) : response);
+  if (cached && Date.now() - cached.at < HAZARD_PROFILE_CACHE_TTL_MS) return cached.promise.then(copy);
+  const promise = fetchJson(url).then((response) => {
+    if (!response || response.error) hazardProfileResponseCache.delete(url);
+    return response;
+  });
+  hazardProfileResponseCache.set(url, { promise, at: Date.now() });
+  while (hazardProfileResponseCache.size > HAZARD_PROFILE_CACHE_LIMIT) {
+    hazardProfileResponseCache.delete(hazardProfileResponseCache.keys().next().value);
+  }
+  return promise.then(copy);
+}
+function chemicalProfileUrl(chemicalId) {
+  return `/api/chemicals/${encodeURIComponent(chemicalId)}/profile`;
+}
+function starterHazardProfileUrl(lane, id) {
+  return `/api/hazards/${encodeURIComponent(lane)}/${encodeURIComponent(id)}/profile`;
+}
+function prefetchHazardProfile(url) {
+  if (!url) return;
+  void fetchHazardProfileCached(url);
 }
 
 function parseJsonField(value, fallback) {
@@ -4768,6 +5019,37 @@ function chemicalEntryCautionValues(profile) {
   ], (item) => !sectionHeadings.test(item), 5);
 }
 
+// Product-specific vapor behavior. ERG guide text is shared by many products
+// ("Many gases are heavier than air"), so state what this product's vapor
+// density actually means instead of leaving responders to reconcile it.
+function chemicalVaporBehaviorNote(profile) {
+  const properties = profileObject(profile?.properties);
+  const raw = String(properties.vaporDensity ?? '').replace(/,/g, '');
+  const match = raw.match(/(?:^|[^\d.])(\d+(?:\.\d+)?)/);
+  const density = match ? Number(match[1]) : NaN;
+  if (!Number.isFinite(density) || density <= 0) return '';
+  const value = `Vapor density ${density} (air = 1)`;
+  if (density < 0.95) {
+    return `${value}: lighter than air at ambient temperature and will tend to rise and disperse. Cold releases from liquefied or refrigerated product (flashing liquid, fog, or aerosol) can still form a dense, ground-hugging cloud until the vapor warms.`;
+  }
+  if (density <= 1.05) {
+    return `${value}: close to the density of air. Expect the vapor to move with the wind; temperature and release conditions decide whether it rises or stays low.`;
+  }
+  return `${value}: heavier than air. Expect vapor to stay low, flow downhill, and collect in basements, sewers, ditches, and other low or confined areas.`;
+}
+
+function chemicalVaporBehaviorNote(profile) {
+  const properties = profileObject(profile?.properties);
+  const raw = String(properties.vaporDensity ?? '').replace(/,/g, '');
+  const match = raw.match(/(?:^|[^\d.])(\d+(?:\.\d+)?)/);
+  const density = match ? Number(match[1]) : NaN;
+  if (!Number.isFinite(density) || density <= 0) return '';
+  const value = `Vapor density ${density} (air = 1)`;
+  if (density < 0.95) return `${value}: lighter than air at ambient temperature and will tend to rise and disperse. Cold releases from liquefied or refrigerated product (flashing liquid, fog, or aerosol) can still form a dense, ground-hugging cloud until the vapor warms.`;
+  if (density <= 1.05) return `${value}: close to the density of air. Expect the vapor to move with the wind; temperature and release conditions decide whether it rises or stays low.`;
+  return `${value}: heavier than air. Expect vapor to stay low, flow downhill, and collect in basements, sewers, ditches, and other low or confined areas.`;
+}
+
 function chemicalFrontlineRows(profile) {
   const header = profileObject(profile?.header);
   const recommendation = profileObject(profile?.ppeRecommendation);
@@ -4800,6 +5082,7 @@ function chemicalFrontlineRows(profile) {
     ? fireConsiderations
     : 'No fire-specific information is available from current sources.');
 
+  add('Vapor behavior', chemicalVaporBehaviorNote(profile));
   add('Entry Cautions', chemicalEntryCautionValues(profile));
 
   add('Identity / verification', chemicalFrontlineValues([
@@ -4901,7 +5184,21 @@ function profileDisplayParts(value) {
     .map((item) => item.trim())
     .filter(hasAvailableProfileData);
   const normalized = chemicalProfileText.normalizeGuidanceItems(parts);
-  return normalized.filter(hasMeaningfulChemicalProfileData);
+  return uniqueProfileText(normalized.filter(hasMeaningfulChemicalProfileData));
+}
+
+// Several sources often report the identical value (e.g. "Liquid" from both
+// Chemical Companion and NIOSH). Show each distinct value once, keeping the
+// first spelling and the original order.
+function uniqueProfileText(items) {
+  const seen = new Set();
+  return items.filter((item) => {
+    if (typeof item !== 'string') return true;
+    const key = item.trim().replace(/[.\s]+$/, '').replace(/\s+/g, ' ').toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function shouldUseCompactColumns(items) {
@@ -4988,6 +5285,44 @@ function createHybridDeconLink() {
   return section;
 }
 
+// Long source sentences (mixing risk, explosion hazards) are shown as
+// bullets with nested sub-lists. Wording is unchanged; see
+// HazMatChemicalProfileText.structureHazardDetail for the safe split rules.
+const hazardDetailFields = new Set(['mixing-risk', 'explosion-hazards', 'firefighting-precautions']);
+
+function structuredHazardDetail(parts) {
+  if (typeof chemicalProfileText.structureHazardDetail !== 'function') return [];
+  return parts.flatMap((part) => chemicalProfileText.structureHazardDetail(part))
+    .filter((statement) => statement.text || statement.items.length);
+}
+
+function createHazardDetailList(statements) {
+  const list = document.createElement('ul');
+  list.className = 'chemical-profile-value-list hazard-detail-list';
+  statements.forEach((statement) => {
+    const item = document.createElement('li');
+    if (statement.text) {
+      const lead = document.createElement('span');
+      lead.className = 'hazard-detail-lead';
+      lead.textContent = statement.text;
+      item.append(lead);
+    }
+    if (statement.items.length) {
+      item.classList.add('has-sublist');
+      const sublist = document.createElement('ul');
+      sublist.className = 'hazard-detail-sublist';
+      statement.items.forEach((entry) => {
+        const sub = document.createElement('li');
+        sub.textContent = entry;
+        sublist.append(sub);
+      });
+      item.append(sublist);
+    }
+    list.append(item);
+  });
+  return list;
+}
+
 function createProfileSection(title, rows, list = false) {
   const section = document.createElement('section');
   section.className = 'chemical-profile-section';
@@ -5045,8 +5380,11 @@ function createProfileSection(title, rows, list = false) {
       const parts = profileDisplayParts(formatProfileMeasurement(entry.label, entry.value));
       const hasTreatmentGroups = row.dataset.field === 'treatment-notes'
         && parts.some((part) => /^(?:BLS|ALS)$/i.test(part));
+      const hazardDetail = hazardDetailFields.has(row.dataset.field) ? structuredHazardDetail(parts) : [];
       let value;
-      if (hasTreatmentGroups) {
+      if (hazardDetail.length > 1 || hazardDetail.some((statement) => statement.items.length)) {
+        value = createHazardDetailList(hazardDetail);
+      } else if (hasTreatmentGroups) {
         value = document.createElement('div');
         value.className = 'chemical-treatment-columns';
         const groups = { bls: [], als: [] };
@@ -5231,6 +5569,22 @@ function createChemicalProfileEmptyState() {
   return state;
 }
 
+// The same publication is labelled differently by different records
+// ("NIOSH" vs "NIOSH Pocket Guide", "ERG" vs "ERG 2024"). Collapse those
+// aliases to one display name so a source is listed once.
+const chemicalProfileSourceAliases = [
+  [/^NIOSH(?:\s+(?:NPG|Pocket Guide(?: to Chemical Hazards)?))?$/i, 'NIOSH Pocket Guide'],
+  [/^(?:PHMSA\s+)?ERG(?:\s+2024)?$|^Emergency Response Guidebook(?:\s+2024)?$/i, 'ERG 2024'],
+  [/^CAMEO(?:\s+Chemicals)?$/i, 'CAMEO Chemicals'],
+  [/^Chemical Companion(?:\s+Master)?$/i, 'Chemical Companion'],
+];
+
+function canonicalChemicalProfileSource(label) {
+  const text = String(label || '').trim();
+  const alias = chemicalProfileSourceAliases.find(([pattern]) => pattern.test(text));
+  return alias ? alias[1] : text;
+}
+
 function chemicalProfileSources(profile) {
   return [...new Set([
     ...profileArray(profile?.sourceLabels),
@@ -5240,6 +5594,7 @@ function chemicalProfileSources(profile) {
   ]
     .filter(Boolean)
     .map(chemicalProfileText.normalizeSourceLabel)
+    .map(canonicalChemicalProfileSource)
     .filter(hasMeaningfulChemicalProfileData))];
 }
 
@@ -5646,6 +6001,14 @@ function createReactivityProfileSection(profile) {
   return section;
 }
 
+// Shared Hazard Profile box colors (Chemical, CBRNE/CWA, Radiological).
+const hazardProfileFieldAccent = Object.freeze({
+  'un-na': 'un',
+  'erg-guide': 'erg-guide',
+  'hazard-class': 'hazard',
+  cas: 'cas',
+});
+
 function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = false } = {}) {
   profile = normalizeChemicalProfileForUi(profile);
   const content = document.getElementById('chemical-profile-content');
@@ -5940,9 +6303,10 @@ function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = 
     const item = document.createElement('span');
     item.className = 'chemical-profile-meta-item';
     item.dataset.field = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    item.dataset.accent = hazardProfileFieldAccent[item.dataset.field] || 'neutral';
     const title = document.createElement('strong');
     title.className = 'chemical-profile-meta-title';
-    title.textContent = label;
+    title.textContent = label === 'UN/NA' ? 'UN/NA Number' : label;
     const contentValue = document.createElement('span');
     contentValue.className = 'chemical-profile-meta-value';
     contentValue.textContent = value;
@@ -6569,7 +6933,7 @@ function createGuidedCommandCard(stage) {
     modeSelect.setAttribute('aria-describedby', 'guided-tactical-mode-help');
     const derivedOption = document.createElement('option');
     derivedOption.value = '';
-    derivedOption.textContent = `Use derived posture (${stage.action || 'Verify'})`;
+    derivedOption.textContent = 'Not selected · choose a mode';
     modeSelect.append(derivedOption);
     guidedTacticalModeOptions.forEach((mode) => {
       const option = document.createElement('option');
@@ -7479,7 +7843,7 @@ function validAssignmentCoordinatePair(latitude, longitude) {
 
 function savedIncidentLocation(incident) {
   const coordinates = validAssignmentCoordinatePair(incident?.latitude, incident?.longitude);
-  const label = [incident?.facilityName, incident?.address, incident?.city, incident?.state, incident?.zip].filter(Boolean).join(', ')
+  const label = joinLocationParts([incident?.facilityName, incident?.address, incident?.city, incident?.state, incident?.zip])
     || incident?.selectedFacility?.name || '';
   return coordinates ? { ...coordinates, label } : null;
 }
@@ -7514,7 +7878,7 @@ function resolveAssignmentLocation(incident, assignment) {
     incidentLocation?.label,
     incident?.facilityName,
     incident?.address,
-    [incident?.address, incident?.city, incident?.state, incident?.zip].filter(Boolean).join(', '),
+    joinLocationParts([incident?.address, incident?.city, incident?.state, incident?.zip]),
     incident?.selectedFacility?.name,
     incident?.selectedFacility?.address,
   ].map(normalize).filter(Boolean);
@@ -8612,8 +8976,9 @@ function createGuidedCommandFlow(model, context = {}) {
   notice.className = 'guided-command-flow-notice';
   notice.textContent = 'Plan updates feed the IAP drafts. Mark a goal accomplished when the work is complete.';
   const incident = getActiveIncident();
-  const profile = activeChemicalRecord?.profile || incident?.chemicalProfile || {};
-  const chemical = getIncidentChemicalContext(incident)?.chemical || activeChemical;
+  const incidentContext = getIncidentChemicalContext(incident);
+  const profile = (incident ? (Object.keys(incidentContext?.profile || {}).length ? incidentContext.profile : incident.chemicalProfile) : activeChemicalRecord?.profile) || {};
+  const chemical = incidentContext?.chemical || activeChemical;
   const phaseState = readGuidedResponsePhaseState(incident, chemical);
   const savedPlume = incident?.plumeModelResults?.plumeResult || incident?.plumeModelResults || readPlanningState().plumeModelResults || null;
   const scenarioSummary = guidedScenarioSummary(incident, profile, savedPlume);
@@ -8988,9 +9353,9 @@ const hazardLaneUi = Object.freeze({
     label: 'CBRNE & CWA',
     modeLabel: 'CBRNE / CWA Intelligence',
     title: 'Warfare Agents Identification',
-    description: 'Search nerve, blister, blood, choking, biological, or CBRNE agent records.',
-    placeholder: 'Search Sarin, VX, Mustard, Ricin...',
-    examples: ['Sarin', 'VX', 'Mustard', 'Ricin'],
+    description: 'Search nerve, blister, blood, and choking agents, biological agents and toxins, or an unknown substance / white powder (ERG 111).',
+    placeholder: 'Search Sarin, VX, Anthrax, Ricin, white powder...',
+    examples: ['Sarin', 'VX', 'Anthrax', 'Ricin', 'White Powder'],
     emblem: 'CB',
     tabs: [
       ['Overview', ['overviewFacts', 'hazardFacts']], ['Health / Exposure', ['hazardFacts', 'medicalFacts']],
@@ -9370,6 +9735,63 @@ function renderStarterHazardLoadState(message, { state = 'error' } = {}) {
   setHazardProfileMode('starter');
 }
 
+// Immediate Threat leads with the agent class in capitals followed by one
+// plain-language effect statement, e.g. "NERVE AGENT Exposure leads to
+// nervous-system disruption and may become fatal within minutes."
+function cbrnePrimaryThreatDisplay(profile) {
+  const threat = profileObject(profile?.primaryThreat);
+  const statement = String(threat.statement || '').trim();
+  if (!statement) return null;
+  const classLabel = String(threat.classLabel || profile?.category || '').replaceAll('_', ' ').trim().toLocaleUpperCase();
+  const node = document.createElement('p');
+  node.className = 'hazard-primary-threat-statement';
+  const lead = document.createElement('strong');
+  lead.className = 'hazard-primary-threat-class';
+  lead.textContent = classLabel;
+  const text = document.createElement('span');
+  text.textContent = ` ${statement}`;
+  node.append(lead, text);
+  let sourceNode = null;
+  if (threat.basis === 'CLASS_SUMMARY' || threat.sourceUrl) {
+    sourceNode = document.createElement('small');
+    sourceNode.className = 'hazard-primary-threat-source';
+    const label = threat.basis === 'CLASS_SUMMARY'
+      ? 'Class-level summary · Requires SME Review · '
+      : '';
+    sourceNode.append(document.createTextNode(label));
+    if (threat.sourceUrl) {
+      const link = document.createElement('a');
+      link.href = threat.sourceUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = threat.sourceName || 'Source';
+      sourceNode.append(link);
+    } else {
+      sourceNode.append(document.createTextNode(threat.sourceName || ''));
+    }
+  }
+  // Agent-specific imported source fact, shown verbatim (never rewritten).
+  const agentFact = profileObject(threat.agentSourceFact);
+  if (threat.basis === 'CLASS_SUMMARY' && agentFact.value) {
+    const factNode = document.createElement('p');
+    factNode.className = 'hazard-primary-threat-agent-fact';
+    const factLead = document.createElement('strong');
+    factLead.textContent = `${agentFact.fieldName || 'Agent source fact'}: `;
+    factNode.append(factLead, document.createTextNode(agentFact.value));
+    const wrapper = document.createElement('div');
+    wrapper.append(node, factNode);
+    const fact = profileFacts(profile?.hazardFacts).find((item) => item.id === agentFact.id);
+    const marker = fact ? createHazardSourceMarker(fact, 'Agent source fact') : null;
+    if (marker) wrapper.append(marker);
+    return { node: wrapper, sourceNode };
+  }
+  if (!sourceNode && threat.factId) {
+    const fact = profileFacts(profile?.hazardFacts).find((item) => item.id === threat.factId);
+    sourceNode = fact ? createHazardSourceMarker(fact, 'Immediate Threat source') : null;
+  }
+  return { node, sourceNode };
+}
+
 function renderOperationalHazardProfile(profile) {
   const columns = [
     ['hazard-profile-threat-content', [
@@ -9406,6 +9828,13 @@ function renderOperationalHazardProfile(profile) {
       card.className = `hazard-action-ribbon-item hazard-action-ribbon-${tone}`;
       const heading = document.createElement('h3');
       heading.textContent = title;
+      const primaryThreat = title === 'Immediate Threat' ? cbrnePrimaryThreatDisplay(profile) : null;
+      if (primaryThreat) {
+        card.classList.add('hazard-primary-threat');
+        card.append(heading, primaryThreat.node);
+        if (primaryThreat.sourceNode) card.append(primaryThreat.sourceNode);
+        return card;
+      }
       const value = document.createElement('p');
       const available = profileFacts(facts).filter(hazardFactHasValue);
       const lead = document.createElement('strong');
@@ -9414,11 +9843,40 @@ function renderOperationalHazardProfile(profile) {
       text.textContent = available[0] ? hazardProfileDisplayValue(available[0]) : 'Not available';
       value.append(lead, text);
       const source = available[0] && createHazardSourceMarker(available[0], `${title} source`);
-      card.append(heading, value);
+      card.append(heading);
+      // ERG 2024 CWA table distances (PHMSA) lead the isolation card so the
+      // responder sees a number first; the source-pack fact follows verbatim.
+      const ergDistances = title === 'Isolation / scene control'
+        ? profileArray(profile.identifiers?.ergProtectiveActionDistances).filter(Boolean)
+        : [];
+      if (ergDistances.length) {
+        const erg = document.createElement('p');
+        erg.className = 'hazard-erg-distance-lead';
+        const ergLead = document.createElement('strong');
+        ergLead.textContent = 'ERG 2024: ';
+        const ergLink = document.createElement('a');
+        ergLink.href = 'https://www.phmsa.dot.gov/hazmat/erg/emergency-response-guidebook-erg';
+        ergLink.target = '_blank';
+        ergLink.rel = 'noopener noreferrer';
+        ergLink.textContent = '[ref]';
+        erg.append(ergLead, document.createTextNode(`${ergDistances.join(' · ')} `), ergLink);
+        card.append(erg);
+      }
+      if (available[0] || !ergDistances.length) card.append(value);
       if (source) card.append(source);
       return card;
     }));
   }
+}
+
+// CBRNE/Rad profiles mirror the chemical profile: header card, section tabs,
+// then one pane. "overview" shows the operational priority cards; other tabs
+// show grouped source facts; "sources" also opens the provenance drawer.
+function setHazardProfilePane(pane = 'overview') {
+  if (!hazardProfileResults) return;
+  hazardProfileResults.dataset.profilePane = pane;
+  const sourceDrawer = hazardProfileResults.querySelector('.hazard-profile-source-drawer');
+  if (sourceDrawer && pane === 'sources') sourceDrawer.open = true;
 }
 
 function renderStarterHazardProfile(profile, { profileTab = 'overview' } = {}) {
@@ -9465,37 +9923,42 @@ function renderStarterHazardProfile(profile, { profileTab = 'overview' } = {}) {
   const identifiers = document.getElementById('hazard-profile-identifiers');
   if (identifiers) {
     identifiers.replaceChildren();
+    // [Title, value, accent]. Accent keys are shared with the Chemical profile
+    // boxes (see hazardProfileFieldAccent) so a field is the same color everywhere.
     const identifierEntries = profile.lane === 'RADIOLOGICAL'
       ? [
-        ['Symbol', profile.identifiers?.radionuclideSymbol],
-        ['Mass number', profile.identifiers?.isotopeMassNumber],
-        ['Alternate / common name', profile.identifiers?.aliases],
-        ['Hazard Class', category || noCurrentDataText],
+        ['Symbol', profile.identifiers?.radionuclideSymbol, 'designation'],
+        ['Mass Number', profile.identifiers?.isotopeMassNumber, 'designation'],
+        ['Alternate / Common Name', profile.identifiers?.aliases, 'name'],
+        ['Hazard Class', category || noCurrentDataText, 'hazard'],
       ]
       : [
-        ['UN/NA', profile.identifiers?.unNaNumbers],
-        ['Agent code', profile.identifiers?.agentCodes],
-        ['CAS', profile.identifiers?.cas],
-        ['Alternate / common name', profile.identifiers?.aliases],
-        ['Scientific name', profile.scientificName || profile.identifiers?.scientificName],
-        ['ERG Guide', profile.identifiers?.ergGuide],
-        ['CWC classification', profile.identifiers?.opcwSchedule],
-        ['Hazard Class', category || noCurrentDataText],
+        ['UN/NA Number', profile.identifiers?.unNaNumbers, 'un'],
+        ['Agent Code', profile.identifiers?.agentCodes, 'designation'],
+        ['CAS Number', profile.identifiers?.cas, 'cas'],
+        ['Alternate / Common Name', profile.identifiers?.aliases, 'name'],
+        ['Scientific Name', profile.scientificName || profile.identifiers?.scientificName, 'name'],
+        ['ERG Guide', profile.identifiers?.ergGuide, 'erg-guide'],
+        ['ERG Isolation / Protective Action', profile.identifiers?.ergProtectiveActionDistances, 'erg-isolation'],
+        ['CWC Classification', profile.identifiers?.opcwSchedule, 'treaty'],
+        ['Hazard Class', category || noCurrentDataText, 'hazard'],
       ];
     const availableEntries = identifierEntries.filter(([, rawValue]) => {
       const values = Array.isArray(rawValue) ? rawValue : rawValue === 0 ? [rawValue] : rawValue ? [rawValue] : [];
       return values.length > 0;
     });
-    (availableEntries.length ? availableEntries : [['Data status', 'Not available']]).forEach(([label, rawValue]) => {
+    (availableEntries.length ? availableEntries : [['Data Status', 'Not available', 'neutral']]).forEach(([label, rawValue, accent = 'neutral']) => {
       const values = Array.isArray(rawValue) ? rawValue : rawValue ? [rawValue] : [];
       const item = document.createElement('div');
       item.className = 'hazard-profile-fact-tile';
+      item.dataset.accent = accent;
       const itemLabel = document.createElement('span');
       itemLabel.className = 'hazard-profile-fact-label';
       itemLabel.textContent = label;
       const itemValue = document.createElement('strong');
       itemValue.className = 'hazard-profile-fact-value';
-      itemValue.textContent = values.length ? values.join(' · ') : 'Not available';
+      // Display only: allow a clean line break after "/" in long tokens.
+      itemValue.textContent = values.length ? values.join(' · ').replace(/\/(?=\S)/g, '/\u200b') : 'Not available';
       item.append(itemLabel, itemValue);
       identifiers.append(item);
     });
@@ -9522,11 +9985,13 @@ function renderStarterHazardProfile(profile, { profileTab = 'overview' } = {}) {
   const activeTabIndex = requestedTabIndex >= 0 ? requestedTabIndex : 0;
   if (tabs) {
     tabs.replaceChildren();
+    tabs.style.setProperty('--hazard-tab-count', String(config.tabs.length));
     config.tabs.forEach(([label, fieldNames], index) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `chemical-profile-tab${index === activeTabIndex ? ' active' : ''}`;
       button.dataset.profileFields = JSON.stringify(fieldNames);
+      button.dataset.profilePane = index === 0 ? 'overview' : /^sources$/i.test(label) ? 'sources' : 'detail';
       button.textContent = label;
       button.setAttribute('aria-selected', String(index === activeTabIndex));
       tabs.append(button);
@@ -9541,15 +10006,58 @@ function renderStarterHazardProfile(profile, { profileTab = 'overview' } = {}) {
   }
   renderOperationalHazardProfile(profile);
   renderRadiologicalProfile(profile);
+  setHazardProfilePane(activeTabIndex === 0 ? 'overview' : 'detail');
   const activeTabFields = config.tabs[activeTabIndex]?.[1] || ['overviewFacts', 'hazardFacts'];
   renderStarterHazardTab(profile, activeTabFields);
 }
+
+let cbrneReferenceLookup = null;
+
+function cbrneLookupWouldReplaceIncidentChemical(result) {
+  if (!hasActiveIncident()) return false;
+  const incident = getActiveIncident();
+  if (!incident || !hasCanonicalIncidentChemicalIdentity(incident)) return false;
+  const identity = incidentChemicalIdentity(incident);
+  const incidentName = String(identity?.name || incident.chemicalName || '').trim().toLowerCase();
+  const resultName = String(result?.displayName || '').trim().toLowerCase();
+  return Boolean(resultName) && incidentName !== resultName;
+}
+
+function setCbrneReferenceLookup(lookup) {
+  cbrneReferenceLookup = lookup || null;
+  const banner = document.getElementById('cbrne-reference-banner');
+  if (!banner) return;
+  if (!lookup) {
+    banner.hidden = true;
+    return;
+  }
+  const incident = getActiveIncident();
+  const incidentChemicalName = incidentChemicalIdentity(incident)?.name || incident?.chemicalName || 'its current chemical';
+  setText(
+    'cbrne-reference-text',
+    `Reference lookup only. ${lookup.result?.displayName || 'This agent'} has not been added to ${incident?.incidentName || 'the active incident'}. Command, Plot Plume, and Guided Response still use ${incidentChemicalName}.`,
+  );
+  banner.hidden = false;
+}
+
+document.getElementById('cbrne-reference-assign-btn')?.addEventListener('click', () => {
+  const lookup = cbrneReferenceLookup;
+  if (!lookup) return;
+  const incident = getActiveIncident();
+  const previousName = incidentChemicalIdentity(incident)?.name || incident?.chemicalName || 'the current chemical';
+  const nextName = lookup.result?.displayName || 'this agent';
+  const confirmed = window.confirm(`Add ${nextName} to ${incident?.incidentName || 'the active incident'} as the primary hazard?\n\nThis replaces ${previousName} as the incident's primary hazard.`);
+  if (!confirmed) return;
+  setCbrneReferenceLookup(null);
+  window.HazMatIQ?.incidentCommand?.propagateHazardToIncident?.(lookup.result, lookup.profile);
+  setChemicalSearchStatus(`${nextName} assigned to the active incident.`, 'success');
+});
 
 async function openStarterHazard(result, { profileTab = 'overview' } = {}) {
   const requestId = ++latestStarterHazardRequest;
   const lane = result?.lane || result?.routingLane || activeHazardSearchLane;
   renderStarterHazardLoadState(`Loading ${result?.displayName || 'hazard'} source-backed profile…`, { state: 'loading' });
-  const profile = await fetchJson(`/api/hazards/${encodeURIComponent(lane)}/${encodeURIComponent(result.id)}/profile`);
+  const profile = await fetchHazardProfileCached(starterHazardProfileUrl(lane, result.id));
   if (requestId !== latestStarterHazardRequest) return;
   if (!profile || profile.error) {
     renderStarterHazardLoadState(`Unable to load ${result?.displayName || 'hazard'} profile. ${profile?.error || 'The source lookup returned no record.'}`, { state: 'error' });
@@ -9557,7 +10065,14 @@ async function openStarterHazard(result, { profileTab = 'overview' } = {}) {
   }
   renderStarterHazardProfile(profile, { profileTab });
   window.HazMatIQ?.setActiveHazardState?.(result, { profile, status: 'ready' });
-  window.HazMatIQ?.incidentCommand?.propagateHazardToIncident?.(result, profile);
+  // Same rule as chemical lookups (C2): looking up a CBRNE agent during an
+  // incident that already has a chemical is a reference lookup. Only an
+  // explicit, confirmed Assign changes the incident.
+  if (cbrneLookupWouldReplaceIncidentChemical(result)) setCbrneReferenceLookup({ result, profile });
+  else {
+    setCbrneReferenceLookup(null);
+    window.HazMatIQ?.incidentCommand?.propagateHazardToIncident?.(result, profile);
+  }
   hazardProfileResults?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -9576,6 +10091,8 @@ function renderHazardLaneResults(lane, results) {
     setChemicalSearchStatus('No matching hazard records found.', 'error');
     return;
   }
+  // Warm the top matches so the Hazard Profile opens without a second wait.
+  results.slice(0, 3).forEach((result) => prefetchHazardProfile(starterHazardProfileUrl(lane, result.id)));
   results.forEach((result) => {
     const aliases = [...(result.aliases || []), ...(result.agentCodes || [])].filter((value, index, values) => values.indexOf(value) === index);
     const sourceSummary = [
@@ -10054,6 +10571,118 @@ function renderIncidentGuidance() {
   );
 }
 
+// Command Flow stepper: live status per step, auto-complete from incident
+// state, manual "Done" override, progress bar, and a highlighted next step.
+const commandFlowStorageKey = (incidentId) => `emergenz.commandFlow.${incidentId || 'none'}`;
+function readCommandFlowState(incidentId) {
+  try { return JSON.parse(window.localStorage.getItem(commandFlowStorageKey(incidentId)) || '{}') || {}; } catch { return {}; }
+}
+function writeCommandFlowState(incidentId, state) {
+  try { window.localStorage.setItem(commandFlowStorageKey(incidentId), JSON.stringify(state)); } catch { /* storage full or blocked */ }
+}
+function markCommandFlowEvent(eventName) {
+  const incident = getActiveIncident();
+  if (!incident) return;
+  const state = readCommandFlowState(incident.incidentId);
+  state.events = { ...(state.events || {}), [eventName]: new Date().toISOString() };
+  writeCommandFlowState(incident.incidentId, state);
+  renderIncidentCommandFlow();
+}
+function buildCommandFlowSteps(incident) {
+  const flowState = readCommandFlowState(incident?.incidentId);
+  const events = flowState.events || {};
+  let context = {};
+  let data = {};
+  try {
+    context = getIncidentChemicalContext(incident) || {};
+    if (context.record || context.profile) data = selectedChemicalOperationalData({ ...context, profile: context.profile }) || {};
+  } catch { /* chemical record still loading */ }
+  const chemicalName = context.chemical?.name || activeChemical?.name || incident?.chemicalName || '';
+  const idParts = [data.unNumber && `UN ${data.unNumber}`, data.ergGuide && `ERG ${data.ergGuide}`].filter((part) => part && !/undefined|null/i.test(part));
+  const phaseState = incident?.guidedResponsePhaseState || {};
+  const totalPhases = guidedPhaseDefinitions.length;
+  const donePhases = guidedPhaseDefinitions.filter((phase) => guidedPhaseIsAccomplished(phaseState[phase.id])).length;
+  const startedPhases = guidedPhaseDefinitions.filter((phase) => phaseState[phase.id]?.status && !/not started/i.test(phaseState[phase.id].status)).length;
+  const notes = Array.isArray(incident?.incidentNotes) ? incident.incidentNotes.length : 0;
+  const isolation = data.initialIsolation ? String(incidentCommandValue(data.initialIsolation)) : '';
+  // Same source of truth as the Plume Summary panel: the plume persisted on this incident.
+  const plumeCandidate = incident?.plumeModelResults || null;
+  let savedPlume = false;
+  try { savedPlume = Boolean(plumeCandidate && isIncidentPlumeCurrent(plumeCandidate, incident)); } catch { savedPlume = false; }
+  const savedPlumeStale = Boolean(plumeCandidate && !savedPlume);
+  return [
+    { key: 'size-up', title: 'Scene Size-Up', auto: Boolean(chemicalName),
+      live: chemicalName ? [chemicalName, ...idParts].join(' · ') : 'No hazard identified yet. Search the product, UN, or CAS.' },
+    { key: 'protection', title: 'Public Protection', auto: Boolean(events.ergReviewed),
+      live: isolation ? `Initial isolation: ${isolation}` : chemicalName ? 'Review ERG isolation and protective-action distances.' : 'Identify the hazard first to load ERG distances.' },
+    { key: 'plume', title: 'Plume Model', auto: Boolean(activePlumeCommand || savedPlume),
+      live: activePlumeCommand
+        ? (activePlumeCommand.title || activePlumeCommand.summary || 'Plume plotted')
+        : savedPlume
+          ? (incident.plumeUpdatedAt ? `Plume plotted ${new Date(incident.plumeUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Plume plotted')
+          : savedPlumeStale ? 'Saved plume needs recalculation.' : 'No plume plotted. Confirm release and weather inputs.' },
+    { key: 'tactical', title: 'Tactical Decision', auto: totalPhases > 0 && donePhases === totalPhases, partial: donePhases > 0 || startedPhases > 0,
+      live: `${donePhases} of ${totalPhases} Guided Response phases complete` },
+    { key: 'document', title: 'Document / Report', auto: false, partial: notes > 0,
+      live: notes ? `${notes} incident note${notes === 1 ? '' : 's'} logged` : 'No incident notes logged yet.' },
+  ].map((step) => {
+    const manual = Boolean(flowState.done?.[step.key]);
+    const live = manual && !step.auto && /^No |first/.test(step.live) ? 'Marked done by Command.' : step.live;
+    return { ...step, manual, live };
+  });
+}
+function renderIncidentCommandFlow() {
+  const section = document.querySelector('#incident .incident-command-flow');
+  if (!section) return;
+  const incident = getActiveIncident();
+  const steps = buildCommandFlowSteps(incident);
+  let nextKey = null;
+  let complete = 0;
+  steps.forEach((step) => {
+    const done = step.auto || step.manual;
+    if (done) complete += 1;
+    else if (!nextKey) nextKey = step.key;
+  });
+  steps.forEach((step) => {
+    const card = section.querySelector(`[data-flow-step="${step.key}"]`);
+    if (!card) return;
+    const done = step.auto || step.manual;
+    const state = done ? 'complete' : step.key === nextKey ? 'next' : step.partial ? 'in-progress' : 'pending';
+    card.dataset.flowState = state;
+    const label = card.querySelector('[data-flow-state-label]');
+    if (label) label.textContent = { complete: 'Complete', next: 'Next', 'in-progress': 'In Progress', pending: 'Pending' }[state];
+    const live = card.querySelector('[data-flow-live]');
+    if (live) { live.textContent = step.live; live.title = step.live; }
+    const box = card.querySelector('[data-flow-done]');
+    if (box) {
+      box.checked = done;
+      box.disabled = step.auto || !incident;
+      box.closest('label')?.setAttribute('title', step.auto ? 'Completed automatically from incident data' : 'Mark this step done');
+    }
+  });
+  setText('incident-flow-progress-text', `${complete} of ${steps.length} complete`);
+  const bar = document.getElementById('incident-flow-progress-bar');
+  if (bar) bar.style.width = `${Math.round((complete / steps.length) * 100)}%`;
+  const next = steps.find((step) => step.key === nextKey);
+  setText('incident-flow-next', next ? `Next: ${next.title}` : 'All steps complete');
+  const phaseState = incident?.guidedResponsePhaseState || {};
+  const donePhases = guidedPhaseDefinitions.filter((phase) => guidedPhaseIsAccomplished(phaseState[phase.id])).length;
+  const nextPhase = guidedPhaseDefinitions.find((phase) => !guidedPhaseIsAccomplished(phaseState[phase.id]));
+  setText('ic-guided-launch-status', `${donePhases} of ${guidedPhaseDefinitions.length} phases complete${nextPhase ? ` · Next: ${nextPhase.title}` : ' · All phases complete'}`);
+}
+document.addEventListener('change', (event) => {
+  const box = event.target.closest?.('[data-flow-done]');
+  if (!box) return;
+  const incident = getActiveIncident();
+  if (!incident) return;
+  const state = readCommandFlowState(incident.incidentId);
+  state.done = { ...(state.done || {}), [box.dataset.flowDone]: box.checked };
+  writeCommandFlowState(incident.incidentId, state);
+  renderIncidentCommandFlow();
+});
+window.HazMatIQ = window.HazMatIQ || {};
+window.HazMatIQ.renderIncidentCommandFlow = renderIncidentCommandFlow;
+
 function renderIncidentCommandSnapshot() {
   const activeIncident = getActiveIncident();
   renderIncidentInvolvedChemicals(activeIncident);
@@ -10115,6 +10744,7 @@ function renderIncidentCommandSnapshot() {
   renderCommandWeatherRows(activeWeatherCommand?.rows || []);
   replaceCommandList('command-weather-details', activeWeatherCommand?.details || [], 'No live weather data loaded.');
   renderIncidentGuidance();
+  try { renderIncidentCommandFlow(); } catch (error) { console.error('Command Flow rendering failed.', error); }
 }
 
 function updateIncidentPpeSelection(selection) {
@@ -10139,7 +10769,14 @@ function syncPlumeChemicalSelection() {
   updatePlumeInputSummaries();
 }
 
-function setActiveChemical(chemical, { persist = true, clearOverlay = true } = {}) {
+function setActiveChemical(chemical, { persist = true, clearOverlay = true, reference = false } = {}) {
+  // Reference lookups (Hazard ID research while an incident already has a
+  // different chemical) must never write to the incident, reset its plume, or
+  // overwrite its command form. Only an explicit assignment does that.
+  if (reference) {
+    persist = false;
+    clearOverlay = false;
+  }
   const nextSelectedChemicalId = normalizeChemicalSelectionId(
     chemical?.selectedChemicalId
       ?? chemical?.ChemicalID
@@ -10154,8 +10791,10 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true } = {
     || String(activeChemical?.un || '').trim() !== nextChemicalUn;
   if (changed) {
     activeChemicalRecord = null;
-    activePlumeCommand = null;
-    activePpeSelection = [];
+    if (!reference) {
+      activePlumeCommand = null;
+      activePpeSelection = [];
+    }
   }
   selectedChemicalId = nextSelectedChemicalId;
   activeChemical = chemical ? {
@@ -10166,7 +10805,7 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true } = {
   } : null;
   window.HazMatIQ?.setActiveHazardState?.(chemical, { status: activeChemical ? 'loading' : 'empty' });
   const incidentProductInput = document.getElementById('incident-product');
-  if (incidentProductInput) incidentProductInput.value = activeChemical?.name || '';
+  if (incidentProductInput && !reference) incidentProductInput.value = activeChemical?.name || '';
   if (persist) {
     try {
       if (hasActiveIncident()) {
@@ -10197,7 +10836,7 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true } = {
   } catch (error) {
     console.warn('[chemical-companion] optional plume selection sync failed', error);
   }
-  if (changed) {
+  if (changed && !reference) {
     try {
       applyChemicalContainerProfile();
     } catch (error) {
@@ -10209,7 +10848,7 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true } = {
   } catch (error) {
     console.warn('[chemical-companion] optional incident snapshot initialization failed', error);
   }
-  if (activeChemical) {
+  if (activeChemical && !reference) {
     try {
       if (persist && hasActiveIncident() && persistCanonicalIncidentChemicalSelection(chemical)) {
         // The canonical selection has already been persisted. Do not let the
@@ -10329,6 +10968,52 @@ function clearChemicalSuggestions() {
 
 renderHazardSearchMode('CHEMICAL');
 
+let hazardReferenceLookupChemical = null;
+
+function hazardLookupWouldReplaceIncidentChemical(chosenChemicalId) {
+  if (!hasActiveIncident()) return false;
+  const incident = getActiveIncident();
+  if (!incident || !hasCanonicalIncidentChemicalIdentity(incident)) return false;
+  const identity = incidentChemicalIdentity(incident);
+  return String(identity?.id ?? '') !== String(chosenChemicalId ?? '');
+}
+
+function setHazardReferenceLookup(chemical) {
+  hazardReferenceLookupChemical = chemical || null;
+  const banner = document.getElementById('hazard-reference-banner');
+  if (!banner) return;
+  if (!chemical) {
+    banner.hidden = true;
+    return;
+  }
+  const incident = getActiveIncident();
+  const incidentChemicalName = incidentChemicalIdentity(incident)?.name || 'its current chemical';
+  setText(
+    'hazard-reference-text',
+    `Reference lookup only. ${chemical.ChemicalName || chemical.name || 'This chemical'} has not been added to ${incident?.incidentName || 'the active incident'}. Plot Plume and Guided Response still use ${incidentChemicalName}.`,
+  );
+  banner.hidden = false;
+}
+
+function restoreIncidentChemicalAfterReferenceLookup() {
+  if (!hazardReferenceLookupChemical) return;
+  setHazardReferenceLookup(null);
+  void restoreSelectedChemical();
+}
+
+document.getElementById('hazard-reference-assign-btn')?.addEventListener('click', async () => {
+  const chemical = hazardReferenceLookupChemical;
+  if (!chemical) return;
+  const incident = getActiveIncident();
+  const previousName = incidentChemicalIdentity(incident)?.name || 'the current chemical';
+  const nextName = chemical.ChemicalName || chemical.name || 'this chemical';
+  const confirmed = window.confirm(`Make ${nextName} the primary chemical for ${incident?.incidentName || 'the active incident'}?\n\nThis replaces ${previousName}. Saved plume results and chemical-specific guidance for ${previousName} will be marked out of date.`);
+  if (!confirmed) return;
+  setHazardReferenceLookup(null);
+  await selectIncidentProduct(chemical);
+  setChemicalSearchStatus(`${nextName} assigned to the active incident.`, 'success');
+});
+
 async function openChemical(chemical, facilityName = '', { profileTab = 'overview' } = {}) {
   if (chemical.recordType === 'transportation-identifier' || chemical.guidanceEligible === false) {
     setChemicalSearchStatus(chemical.reviewWarning || 'This transport identifier has not been verified against a Chemical Companion master chemical record. Do not use it for IDLH, PPE, plume, decon, or medical guidance until reviewed.', 'error');
@@ -10341,7 +11026,15 @@ async function openChemical(chemical, facilityName = '', { profileTab = 'overvie
   const chosenChemicalId = normalizeChemicalSelectionId(chemical.selectedChemicalId ?? chemical.ChemicalID ?? chemical.id);
   const chosenChemicalName = chemical.ChemicalName || chemical.name;
   const profileRequestId = ++latestChemicalProfileRequest;
-  setActiveChemical({ ...chemical, selectedChemicalId: chosenChemicalId });
+  // Looking up a different chemical while an incident already has one is
+  // research, not an incident change. Keep the incident untouched until the
+  // user explicitly assigns the looked-up chemical.
+  const referenceOnly = typeof hazardLookupWouldReplaceIncidentChemical === 'function'
+    && hazardLookupWouldReplaceIncidentChemical(chosenChemicalId);
+  if (typeof setHazardReferenceLookup === 'function') {
+    setHazardReferenceLookup(referenceOnly ? { ...chemical, selectedChemicalId: chosenChemicalId } : null);
+  }
+  setActiveChemical({ ...chemical, selectedChemicalId: chosenChemicalId }, { reference: referenceOnly });
   console.info('[chemical-companion] selection', {
     selectedChemicalId: chosenChemicalId,
     ChemicalName: chosenChemicalName,
@@ -10349,7 +11042,10 @@ async function openChemical(chemical, facilityName = '', { profileTab = 'overvie
   latestChemicalSearch += 1;
   window.clearTimeout(chemicalSearchTimer);
   setChemicalSearchStatus(`Loading ${chemical.name || 'chemical'}…`, 'loading');
-  const profileUrl = `/api/chemicals/${encodeURIComponent(chosenChemicalId)}/profile`;
+  const profileUrl = chemicalProfileUrl(chosenChemicalId);
+  // Issue the primary profile request before optional enrichment so it is
+  // first in the browser's connection queue.
+  const profilePromise = fetchHazardProfileCached(profileUrl);
   // The Chemical Companion profile is the primary display contract. Start the
   // optional legacy enrichment in parallel, but never make the profile wait on
   // NPG, ERG, threshold, or guide-library requests.
@@ -10378,6 +11074,7 @@ async function openChemical(chemical, facilityName = '', { profileTab = 'overvie
       showProfileLoadError('Chemical information could not be displayed.');
       return;
     }
+    if (referenceOnly) return;
     try {
       applyChemicalContainerProfile();
       updateActiveIncidentRecord();
@@ -10389,7 +11086,7 @@ async function openChemical(chemical, facilityName = '', { profileTab = 'overvie
 
   let profileResponse;
   try {
-    profileResponse = await fetchJson(profileUrl);
+    profileResponse = await profilePromise;
   } catch (error) {
     console.error('[chemical-companion] profile request failed', error);
   }
@@ -10419,12 +11116,14 @@ async function openChemical(chemical, facilityName = '', { profileTab = 'overvie
     return;
   }
 
-  try {
-    applyChemicalContainerProfile();
-    updateActiveIncidentRecord();
-    renderIncidentCommandSnapshot();
-  } catch (error) {
-    console.warn('[chemical-companion] optional profile propagation failed', error);
+  if (!referenceOnly) {
+    try {
+      applyChemicalContainerProfile();
+      updateActiveIncidentRecord();
+      renderIncidentCommandSnapshot();
+    } catch (error) {
+      console.warn('[chemical-companion] optional profile propagation failed', error);
+    }
   }
 
   void recordPromise.then((record) => {
@@ -10432,6 +11131,7 @@ async function openChemical(chemical, facilityName = '', { profileTab = 'overvie
     try {
       activeChemicalRecord = { ...record, ...profileRecord };
       window.HazMatIQ?.setActiveHazardState?.(chemical, { profile: activeChemicalRecord.profile, record: activeChemicalRecord, status: 'ready' });
+      if (referenceOnly) return;
       applyChemicalContainerProfile();
       updateActiveIncidentRecord();
       renderIncidentCommandSnapshot();
@@ -11030,6 +11730,10 @@ async function searchChemicalId(value, { submit = false } = {}) {
 
   if (!chemicalSearchSuggestions) return;
   chemicalSearchSuggestions.replaceChildren();
+  masterChemicals.slice(0, 3).forEach((chemical) => {
+    const id = normalizeChemicalSelectionId(chemical.selectedChemicalId ?? chemical.ChemicalID ?? chemical.id);
+    if (typeof id === 'number') prefetchHazardProfile(chemicalProfileUrl(id));
+  });
   masterChemicals.slice(0, 5).forEach((chemical) => {
     chemicalSearchSuggestions.append(createSuggestion(
       chemical.resultType || (isUnreviewedTransportationRecord(chemical) ? 'Transportation Identifier — Requires Review' : 'Chemical'),
@@ -11384,7 +12088,7 @@ let plumeWeatherSources = { openMeteo: null, nws: null };
 const plumeHazardsCacheKey = 'hazmatiq_plume_hazards_cache';
 const plumeLayerState = { zones: true, centerline: true, distance: false, hazards: false };
 const plumeLayerIds = {
-  zones: ['hazmat-threat-zones-fill', 'hazmat-threat-zones-selection', 'hazmat-threat-zones-border', 'hazmat-threat-zones-outline'],
+  zones: ['hazmat-threat-zones-fill', 'hazmat-threat-zones-selection', 'hazmat-threat-zones-border', 'hazmat-threat-zones-outline', 'hazmat-wind-shift-lines', 'hazmat-dense-gas-arcs'],
   centerline: ['hazmat-threat-zone-centerline', 'hazmat-threat-zone-wind-arrow', 'hazmat-threat-zone-wind-label'],
   distance: ['hazmat-threat-zone-distance-line', 'hazmat-threat-zone-distance-ticks', 'hazmat-threat-zone-distance-points', 'hazmat-threat-zone-distance-labels'],
   hazards: ['hazmat-plume-hazards-points', 'hazmat-plume-hazards-labels'],
@@ -11729,7 +12433,64 @@ function updatePlumeCompass() {
   const bearing = plumeMap.getBearing();
   const arrow = document.getElementById('plume-compass-arrow');
   if (arrow) arrow.style.transform = `rotate(${-bearing}deg)`;
-  setText('plume-bearing-output', `${Math.round((bearing + 360) % 360)}° · ${Math.round(plumeMap.getPitch())}° tilt`);
+  const pitch = Math.round(plumeMap.getPitch());
+  const heading = Math.round((bearing + 360) % 360);
+  setText('plume-bearing-output', pitch > 0 ? `${heading}° · ${pitch}°` : `${heading}°`);
+  const tiltToggle = document.getElementById('plume-nav-tilt-toggle');
+  if (tiltToggle) {
+    tiltToggle.textContent = pitch > 0 ? '2D' : '3D';
+    tiltToggle.setAttribute('aria-pressed', String(pitch > 0));
+  }
+  control.classList.toggle('is-rotated', heading !== 0 || pitch > 0);
+}
+
+function togglePlumeMapTilt() {
+  if (!plumeMap?.getPitch || !plumeMap?.easeTo) return;
+  plumeMap.easeTo({ pitch: plumeMap.getPitch() > 0 ? 0 : 55, duration: 400 });
+}
+
+// Compass drag: horizontal = rotate, vertical = tilt (Google/Apple Maps style).
+function bindPlumeNavCompass() {
+  const compass = document.getElementById('plume-nav-compass');
+  if (!compass || compass.dataset.bound) return;
+  compass.dataset.bound = 'true';
+  let drag = null;
+  compass.addEventListener('pointerdown', (event) => {
+    if (!plumeMap?.getBearing) return;
+    drag = { x: event.clientX, y: event.clientY, bearing: plumeMap.getBearing(), pitch: plumeMap.getPitch(), moved: false };
+    compass.setPointerCapture?.(event.pointerId);
+  });
+  compass.addEventListener('pointermove', (event) => {
+    if (!drag || !plumeMap?.jumpTo) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    const maxPitch = plumeMap.getMaxPitch?.() || 85;
+    plumeMap.jumpTo({ bearing: drag.bearing + dx * 1.2, pitch: Math.max(0, Math.min(maxPitch, drag.pitch - dy * 0.8)) });
+  });
+  const end = (event) => {
+    if (drag?.moved) {
+      event.preventDefault();
+      compass.dataset.suppressClick = 'true';
+    }
+    drag = null;
+  };
+  compass.addEventListener('pointerup', end);
+  compass.addEventListener('pointercancel', end);
+  compass.addEventListener('click', (event) => {
+    if (compass.dataset.suppressClick) {
+      delete compass.dataset.suppressClick;
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  compass.addEventListener('keydown', (event) => {
+    const keys = { ArrowLeft: () => rotatePlumeMap(-15), ArrowRight: () => rotatePlumeMap(15), ArrowUp: () => tiltPlumeMap(10), ArrowDown: () => tiltPlumeMap(-10) };
+    if (keys[event.key]) {
+      event.preventDefault();
+      keys[event.key]();
+    }
+  });
 }
 
 function rotatePlumeMap(delta) {
@@ -11857,9 +12618,11 @@ async function fitPlumeToView() {
   if (currentErgIsolationGeoJson?.features?.length) {
     forEachCoordinate(currentErgIsolationGeoJson, (coordinate) => bounds.extend(coordinate));
   }
+  const releasePoint = plumeSourceMarker?.getLngLat?.();
+  if (!bounds.isEmpty() && releasePoint) bounds.extend([releasePoint.lng, releasePoint.lat]);
   if (!bounds.isEmpty()) {
     plumeMap.fitBounds(bounds, {
-      padding: 70,
+      padding: plumeMapFitPadding(),
       maxZoom: 15,
       pitch: plumeViewIsPlume() ? 60 : (plumeMap.getPitch?.() || 0),
       bearing: plumeMap.getBearing?.() || 0,
@@ -12144,6 +12907,7 @@ function restorePlumeMapOverlays() {
   if (ergIsolationVisible && currentErgIsolationGeoJson?.features?.length) addErgIsolationLayer();
   if (plumeLayerState.hazards && currentPlumeHazardsGeoJson) addPlumeHazardsLayers(currentPlumeHazardsGeoJson);
   Object.entries(plumeLayerState).forEach(([layerName, visible]) => setPlumeLayerVisibility(layerName, visible));
+  if (plumeInitialIsolationGeoJson) syncPlumeInitialIsolationVisibility();
 }
 
 function fallbackPlumeMapToSatellite(message = '3D Plume terrain is unavailable on this device. Satellite view restored.') {
@@ -12209,7 +12973,9 @@ function addErgIsolationLayer() {
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-isolation-label')) {
-    plumeMap.addLayer({
+    // Optional text label: skipped on styles without a glyph atlas (satellite)
+    // instead of raising a MapLibre style error over the map.
+    addOptionalPlumeGuideLayer({
       id: 'hazmat-erg-isolation-label',
       type: 'symbol',
       source: sourceId,
@@ -12249,7 +13015,7 @@ async function toggleErgIsolationOverlay() {
       chemicalId: String(activeChemical.selectedChemicalId ?? activeChemical.id),
       endpointDurationMinutes: document.getElementById('plume-endpoint-duration')?.value || '60',
       ergSpillSize: document.getElementById('plume-erg-spill-size')?.value || 'large',
-      ergPeriod: document.getElementById('plume-erg-period')?.value || 'night',
+      ergPeriod: resolveErgPeriod(),
       ergOnly: 'true',
     });
     const response = await fetch(`/api/plume/availability?${query}`);
@@ -12707,6 +13473,233 @@ function ergOverlayToGeoJson(result, origin) {
   return { type: 'FeatureCollection', features };
 }
 
+/*
+ * Initial isolation rings (ERG 2024). Shown on the Plume Model map and the
+ * Live Map whenever no plume has been run or none is needed, so responders
+ * always see the "isolate in all directions" distance around the incident.
+ * Ring radii come from the selected chemical's ERG Table 1 / Orange Guide
+ * data or, for CBRNE agents, the ERG 2024 chemical-warfare-agent table.
+ */
+const INITIAL_ISOLATION_SOURCE_ID = 'hazmat-initial-isolation';
+const INITIAL_ISOLATION_LAYER_IDS = Object.freeze({
+  fill: 'hazmat-initial-isolation-fill',
+  small: 'hazmat-initial-isolation-small',
+  large: 'hazmat-initial-isolation-large',
+  fire: 'hazmat-initial-isolation-fire',
+});
+const initialIsolationLabelMarkers = new WeakMap();
+
+function syncInitialIsolationLabelMarkers(map, geojson, visible) {
+  (initialIsolationLabelMarkers.get(map) || []).forEach((marker) => marker.remove());
+  initialIsolationLabelMarkers.set(map, []);
+  if (!visible || !window.maplibregl?.Marker) return;
+  const markers = (geojson?.features || [])
+    .filter((feature) => feature.properties?.featureType === 'label')
+    .map((feature) => {
+      const element = document.createElement('span');
+      element.className = `initial-isolation-label initial-isolation-label-${feature.properties.ringId}`;
+      element.textContent = feature.properties.label;
+      element.title = feature.properties.basis || '';
+      return new window.maplibregl.Marker({ element, anchor: 'top', offset: [0, 3] }).setLngLat(feature.geometry.coordinates).addTo(map);
+    });
+  initialIsolationLabelMarkers.set(map, markers);
+}
+const INITIAL_ISOLATION_RING_STYLE = Object.freeze({
+  small: { color: '#ff3b30', dash: null },
+  large: { color: '#ff9d00', dash: [3, 2] },
+  fire: { color: '#ffd60a', dash: [1, 1.6] },
+  agent: { color: '#ff3b30', dash: null },
+});
+
+function parseDistanceToMeters(value) {
+  const text = String(value ?? '').replace(/,/g, '').trim();
+  const match = text.match(/(\d+(?:\.\d+)?)\s*(km|kilomet(?:er|re)s?|m\b|met(?:er|re)s?|ft|feet|foot|mi\b|miles?)/i);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const unit = match[2].toLowerCase();
+  if (unit.startsWith('k')) return amount * 1000;
+  if (unit.startsWith('f')) return amount * 0.3048;
+  if (unit.startsWith('mi')) return amount * 1609.344;
+  return amount;
+}
+
+function formatIsolationDistance(meters, sourceFeet = null) {
+  // When the source value is in feet (ERG Table 1/3), show it exactly as published.
+  if (Number(sourceFeet) > 0) return `${Number(sourceFeet).toLocaleString()} ft (${Math.round(Number(meters)).toLocaleString()} m)`;
+  const m = Math.round(Number(meters));
+  const ft = Math.round((m / 0.3048) / 10) * 10;
+  return m >= 1000
+    ? `${(m / 1000).toFixed(m % 1000 === 0 ? 0 : 1)} km (${(m / 1609.344).toFixed(1)} mi)`
+    : `${m.toLocaleString()} m (${ft.toLocaleString()} ft)`;
+}
+
+// Accepts a raw Chemical Companion profile (isolationErg + response) or a
+// CBRNE hazard profile (identifiers.ergInitialIsolationM). Returns ring specs
+// sorted smallest first; never invents a distance.
+function initialIsolationRingsFromProfile(profile, { period = 'day' } = {}) {
+  const source = profile?.profile && typeof profile.profile === 'object' && !profile.isolationErg ? profile.profile : profile;
+  if (!source || typeof source !== 'object') return [];
+  const rings = [];
+  const agentM = Number(source.identifiers?.ergInitialIsolationM);
+  if (Number.isFinite(agentM) && agentM > 0) {
+    rings.push({ id: 'agent', radiusM: agentM, label: `ISOLATE ${formatIsolationDistance(agentM)} · all directions`, basis: `ERG 2024 CWA table${source.identifiers?.ergGuide ? ` · Guide ${source.identifiers.ergGuide}` : ''}` });
+    return rings;
+  }
+  const erg = source.isolationErg && typeof source.isolationErg === 'object' ? source.isolationErg : null;
+  if (!erg) return [];
+  const guide = erg.ergGuide ? ` · Guide ${erg.ergGuide}` : '';
+  const table1 = Array.isArray(erg.ergTable1) ? erg.ergTable1[0] : null;
+  if (table1) {
+    // ERG Table 1 publishes one initial isolation distance per spill size
+    // (day/night only changes the downwind protective action distance).
+    const smallFt = Number(table1.smallInitialDayFt);
+    const largeFt = Number(table1.largeInitialDayFt);
+    const smallM = smallFt > 0 ? smallFt * 0.3048 : parseDistanceToMeters(erg.smallSpill);
+    if (smallM) rings.push({ id: 'small', radiusM: smallM, label: `SMALL SPILL · ISOLATE ${formatIsolationDistance(smallM, smallFt > 0 ? smallFt : null)}`, basis: `ERG 2024 Table 1${guide}` });
+    // ERG 2024 sends the six Table 3 gases (chlorine, ammonia, ...) to Table 3
+    // for large spills. Use the most conservative container listed there.
+    const table3 = (Array.isArray(erg.ergTable3) ? erg.ergTable3 : [])
+      .map((row) => ({ container: row?.container, ft: Number(row?.initialIsolationFt) }))
+      .filter((row) => row.ft > 0)
+      .sort((a, b) => b.ft - a.ft)[0];
+    if (table3) {
+      const largeM = table3.ft * 0.3048;
+      if (!smallM || largeM > smallM) rings.push({ id: 'large', radiusM: largeM, label: `LARGE SPILL · ISOLATE ${formatIsolationDistance(largeM, table3.ft)} · ${String(table3.container || 'largest container').toLowerCase()}`, basis: `ERG 2024 Table 3${guide}` });
+    } else {
+      const largeM = largeFt > 0 ? largeFt * 0.3048 : parseDistanceToMeters(erg.largeSpill);
+      if (largeM && (!smallM || largeM > smallM)) rings.push({ id: 'large', radiusM: largeM, label: `LARGE SPILL · ISOLATE ${formatIsolationDistance(largeM, largeFt > 0 ? largeFt : null)}`, basis: `ERG 2024 Table 1${guide}` });
+    }
+  } else {
+    // Non-Table-1 materials: the Orange Guide "immediate precautionary
+    // measure" is the isolation ring. The large-spill value is a downwind
+    // evacuation distance, not an all-directions isolation, so it is not drawn.
+    const immediateM = parseDistanceToMeters(erg.initialIsolationDistance) || parseDistanceToMeters(erg.smallSpill);
+    if (immediateM) rings.push({ id: 'small', radiusM: immediateM, label: `IMMEDIATE ISOLATION · ${formatIsolationDistance(immediateM)}`, basis: `ERG 2024 Orange Guide${guide}` });
+  }
+  const fireText = profileArray(source.response?.evacuation).map(String).find((line) => /fire/i.test(line) && /isolate\s+for/i.test(line));
+  const fireMatch = fireText?.match(/isolate\s+for\s+([\d,.]+\s*(?:meters|metres|m|km|feet|ft))/i);
+  const fireM = fireMatch ? parseDistanceToMeters(fireMatch[1]) : null;
+  if (fireM && !rings.some((ring) => Math.abs(ring.radiusM - fireM) < 1)) {
+    rings.push({ id: 'fire', radiusM: fireM, label: `IF TANK IN FIRE · ISOLATE ${formatIsolationDistance(fireM)}`, basis: `ERG 2024 Orange Guide${guide} · Evacuation — Fire` });
+  }
+  return rings.sort((a, b) => a.radiusM - b.radiusM);
+}
+
+function initialIsolationGeoJson(center, rings) {
+  const origin = normalizePlumeLocation(center);
+  if (!origin || !Array.isArray(rings) || !rings.length) return { type: 'FeatureCollection', features: [] };
+  const features = [];
+  // Alternate labels between the south and north edges so rings with
+  // similar radii (e.g. fire 800 m vs. large spill 914 m) never stack labels.
+  const labelBearings = [0, 180];
+  rings.forEach((ring, ringIndex) => {
+    const style = INITIAL_ISOLATION_RING_STYLE[ring.id] || INITIAL_ISOLATION_RING_STYLE.small;
+    const coordinates = Array.from({ length: 97 }, (_, index) => {
+      const angle = (index / 96) * Math.PI * 2;
+      return localMetersToLngLat([Math.cos(angle) * ring.radiusM, Math.sin(angle) * ring.radiusM], origin, 0);
+    });
+    const properties = { ringId: ring.id, label: ring.label, basis: ring.basis, radiusM: Math.round(ring.radiusM), color: style.color };
+    features.push({ type: 'Feature', properties: { ...properties, featureType: 'ring' }, geometry: { type: 'Polygon', coordinates: [coordinates] } });
+    // Label at the south edge of each ring (windFrom 0 => +x points south) so
+    // it never hides under the map toolbar.
+    features.push({ type: 'Feature', properties: { ...properties, featureType: 'label' }, geometry: { type: 'Point', coordinates: localMetersToLngLat([ring.radiusM, 0], origin, labelBearings[ringIndex % labelBearings.length]) } });
+  });
+  return { type: 'FeatureCollection', features };
+}
+
+function applyInitialIsolationLayers(map, geojson, { visible = true } = {}) {
+  if (!map?.getStyle?.()) return false;
+  const data = geojson || { type: 'FeatureCollection', features: [] };
+  const source = map.getSource(INITIAL_ISOLATION_SOURCE_ID);
+  if (source) source.setData(data);
+  else map.addSource(INITIAL_ISOLATION_SOURCE_ID, { type: 'geojson', data });
+  const ids = INITIAL_ISOLATION_LAYER_IDS;
+  const ringFilter = (ringIds) => ['all', ['==', ['get', 'featureType'], 'ring'], ['in', ['get', 'ringId'], ['literal', ringIds]]];
+  if (!map.getLayer(ids.fill)) {
+    map.addLayer({ id: ids.fill, type: 'fill', source: INITIAL_ISOLATION_SOURCE_ID, filter: ['==', ['get', 'featureType'], 'ring'], paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.06 } });
+  }
+  [['small', ['small', 'agent'], null], ['large', ['large'], [3, 2]], ['fire', ['fire'], [1, 1.6]]].forEach(([key, ringIds, dash]) => {
+    if (map.getLayer(ids[key])) return;
+    map.addLayer({
+      id: ids[key],
+      type: 'line',
+      source: INITIAL_ISOLATION_SOURCE_ID,
+      filter: ringFilter(ringIds),
+      paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-opacity': 0.95, ...(dash ? { 'line-dasharray': dash } : {}) },
+    });
+  });
+  // Satellite and fallback styles have no glyph atlas, so ring labels are
+  // DOM markers rather than symbol layers. They render on every basemap.
+  syncInitialIsolationLabelMarkers(map, data, visible);
+  Object.values(ids).forEach((id) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none'));
+  return true;
+}
+
+function removeInitialIsolationLayers(map) {
+  syncInitialIsolationLabelMarkers(map, null, false);
+  if (!map?.getStyle?.()) return;
+  Object.values(INITIAL_ISOLATION_LAYER_IDS).forEach((id) => map.getLayer(id) && map.removeLayer(id));
+  if (map.getSource(INITIAL_ISOLATION_SOURCE_ID)) map.removeSource(INITIAL_ISOLATION_SOURCE_ID);
+}
+
+// Resolve isolation rings for the active incident's primary hazard. Uses the
+// cached Hazard Profile so map refreshes do not re-fetch.
+async function resolveIncidentInitialIsolation(incident = getActiveIncident()) {
+  if (!incident) return { rings: [], hazardName: '' };
+  const identity = incidentChemicalIdentity(incident);
+  const hazardName = identity?.name || incident.chemicalName || '';
+  const period = typeof resolveErgPeriod === 'function' ? resolveErgPeriod() : 'day';
+  let profile = null;
+  const cbrneId = incident.cbrneCanonicalId || (typeof identity?.id === 'string' && !/^\d+$/.test(identity.id) ? identity.id : '');
+  const chemicalId = normalizeChemicalSelectionId(incident.selectedChemicalId ?? incident.chemicalCompanionId);
+  if (typeof chemicalId === 'number') profile = await fetchHazardProfileCached(chemicalProfileUrl(chemicalId));
+  else if (cbrneId) {
+    const lane = incident.hazardRoutingLane && incident.hazardRoutingLane !== 'CHEMICAL' ? incident.hazardRoutingLane : 'CBRNE_CWA';
+    profile = await fetchHazardProfileCached(starterHazardProfileUrl(lane, cbrneId));
+  }
+  if (!profile || profile.error) return { rings: [], hazardName };
+  return { rings: initialIsolationRingsFromProfile(profile, { period }), hazardName };
+}
+
+let plumeInitialIsolationMode = 'auto';
+let plumeInitialIsolationGeoJson = null;
+let plumeInitialIsolationToken = 0;
+
+function plumeInitialIsolationShouldShow() {
+  if (plumeInitialIsolationMode === 'off') return false;
+  if (plumeInitialIsolationMode === 'on') return true;
+  return !currentThreatZoneGeoJson?.features?.length;
+}
+
+function syncPlumeInitialIsolationButton() {
+  const button = document.getElementById('plume-isolation-toggle');
+  if (!button) return;
+  const visible = Boolean(plumeInitialIsolationGeoJson?.features?.length) && plumeInitialIsolationShouldShow();
+  button.classList.toggle('active', visible);
+  button.setAttribute('aria-pressed', visible ? 'true' : 'false');
+}
+
+function syncPlumeInitialIsolationVisibility() {
+  if (plumeMap?.getStyle?.() && plumeInitialIsolationGeoJson) {
+    applyInitialIsolationLayers(plumeMap, plumeInitialIsolationGeoJson, { visible: plumeInitialIsolationShouldShow() });
+  }
+  syncPlumeInitialIsolationButton();
+}
+
+async function refreshPlumeInitialIsolation(location = null) {
+  const token = ++plumeInitialIsolationToken;
+  if (!plumeMap) return;
+  const center = normalizePlumeLocation(location) || await getIncidentCoordinates({ requestGps: false }).catch(() => null);
+  const { rings, hazardName } = await resolveIncidentInitialIsolation();
+  if (token !== plumeInitialIsolationToken || !plumeMap?.getStyle?.()) return;
+  plumeInitialIsolationGeoJson = center && rings.length ? initialIsolationGeoJson(center, rings) : { type: 'FeatureCollection', features: [] };
+  syncPlumeInitialIsolationVisibility();
+  if (rings.length && plumeInitialIsolationShouldShow() && !currentThreatZoneGeoJson?.features?.length) {
+    setText('plume-layers-status', `Initial isolation shown for ${hazardName || 'the incident hazard'} — ${rings.map((ring) => ring.label.toLowerCase()).join(' · ')}. No plume run yet.`);
+  }
+}
+
 function ergInitialIsolationDistanceText(erg) {
   if (erg?.initialIsolationDistance?.value && erg.initialIsolationDistance.units) {
     return `${Number(erg.initialIsolationDistance.value).toLocaleString()} ${erg.initialIsolationDistance.units}`;
@@ -12745,7 +13738,7 @@ async function renderErgOverlay(geojson, label) {
   if (ergIsolationVisible) addErgIsolationLayer();
   const bounds = new window.maplibregl.LngLatBounds();
   forEachCoordinate(geojson, (coordinate) => bounds.extend(coordinate));
-  if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: 70, maxZoom: 15, duration: 500 });
+  if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
   setText('plume-overlay-status', label);
   return Boolean(isolationFeatures.length || protectiveFeatures.length);
 }
@@ -13249,7 +14242,7 @@ async function renderThreatZones(geojson, label) {
   if (plumeViewIsPlume()) {
     updatePlume3dEnvelope();
     setPlumeGroundView();
-  } else if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: 70, maxZoom: 15, duration: 500 });
+  } else if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
   setText('plume-overlay-status', label);
   return true;
 }
@@ -13313,7 +14306,81 @@ function buildThreatZoneGuides() {
     },
     geometry: { type: 'Point', coordinates: localMetersToLngLat([maxDistance * 0.14, 0], origin, windFromDeg) },
   });
+  features.push(...windShiftAndDenseGasGuides(origin, windFromDeg, maxDistance));
   return { type: 'FeatureCollection', features };
+}
+
+// Wind-shift confidence lines (either side of the downwind axis) and
+// Britter-McQuaid dense-gas distance arcs from the latest backend result.
+function windShiftAndDenseGasGuides(origin, windFromDeg, maxDistance) {
+  const result = latestPlumeModelResult;
+  if (!result || result.mode === 'erg-protective-action' || !origin) return [];
+  const halfAngle = Number(result.windShift?.halfAngleDeg);
+  const denseLevels = result.denseGas?.applicable
+    ? (result.denseGas.levels || []).filter((level) => Number(level.distanceM) > 0)
+    : [];
+  const reach = Math.max(Number(maxDistance) || 0, ...denseLevels.map((level) => Number(level.distanceM)));
+  if (!Number.isFinite(halfAngle) || halfAngle <= 0 || !(reach > 0)) return [];
+  const radians = (halfAngle * Math.PI) / 180;
+  const start = [Number(origin.lng ?? origin.lon), Number(origin.lat)];
+  const ray = (sign, distance) => localMetersToLngLat([Math.cos(radians) * distance, sign * Math.sin(radians) * distance], origin, windFromDeg);
+  const features = [-1, 1].map((sign) => ({
+    type: 'Feature',
+    properties: { guideType: 'windShift', label: `Wind-shift ±${halfAngle}°` },
+    geometry: { type: 'LineString', coordinates: [start, ray(sign, reach * 1.05)] },
+  }));
+  denseLevels.forEach((level) => {
+    const distance = Number(level.distanceM);
+    const steps = 24;
+    const coordinates = Array.from({ length: steps + 1 }, (_, index) => {
+      const angle = -radians + (2 * radians * index) / steps;
+      return localMetersToLngLat([Math.cos(angle) * distance, Math.sin(angle) * distance], origin, windFromDeg);
+    });
+    features.push({
+      type: 'Feature',
+      properties: { guideType: 'denseGasArc', levelId: level.id, label: `${level.label} · ${formatIsolationDistance(distance)}` },
+      geometry: { type: 'LineString', coordinates },
+    });
+  });
+  // One combined label at the outermost arc keeps closely spaced arcs legible.
+  if (denseLevels.length) {
+    const outer = Math.max(...denseLevels.map((level) => Number(level.distanceM)));
+    const summary = [...denseLevels]
+      .sort((a, b) => Number(a.distanceM) - Number(b.distanceM))
+      .map((level) => `${level.label.replace(/\s*\(.*?\)|\s*dense-gas limit/gi, '')} ${formatIsolationDistance(level.distanceM).replace(/\s*\(.*\)$/, '')}`)
+      .join(' · ');
+    features.push({
+      type: 'Feature',
+      properties: { guideType: 'denseGasLabel', label: `DENSE GAS · ${summary}` },
+      geometry: { type: 'Point', coordinates: localMetersToLngLat([outer, 0], origin, windFromDeg) },
+    });
+  }
+  return features;
+}
+
+let denseGasLabelMarkers = [];
+function syncDenseGasLabelMarkers() {
+  denseGasLabelMarkers.forEach((marker) => marker.remove());
+  denseGasLabelMarkers = [];
+  if (!plumeMap || !window.maplibregl?.Marker || !plumeLayerState.zones) return;
+  (currentThreatZoneGuideGeoJson?.features || [])
+    .filter((feature) => feature.properties?.guideType === 'denseGasLabel')
+    .forEach((feature) => {
+      const element = document.createElement('span');
+      element.className = 'dense-gas-label';
+      element.textContent = feature.properties.label;
+      element.title = 'Britter–McQuaid dense-gas screening (planning estimate)';
+      denseGasLabelMarkers.push(new window.maplibregl.Marker({ element, anchor: 'top', offset: [0, 10] }).setLngLat(feature.geometry.coordinates).addTo(plumeMap));
+    });
+}
+
+function refreshWindShiftAndDenseGasGuides() {
+  if (!plumeMap || !currentThreatZoneGeoJson?.features?.length) return;
+  const guideSource = plumeMap.getSource('hazmat-threat-zone-guides');
+  if (!guideSource) return;
+  currentThreatZoneGuideGeoJson = buildThreatZoneGuides();
+  guideSource.setData(currentThreatZoneGuideGeoJson);
+  syncDenseGasLabelMarkers();
 }
 
 function addOptionalPlumeGuideLayer(layer) {
@@ -13890,6 +14957,7 @@ function setPlumeLayerVisibility(layerName, visible) {
     if (plumeMap?.getLayer(id)) plumeMap.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
   });
   if (layerName === 'distance') syncDistanceDomMarkers();
+  if (layerName === 'zones') syncDenseGasLabelMarkers();
 }
 
 function syncDistanceDomMarkers() {
@@ -13973,6 +15041,23 @@ function addThreatZoneLayers() {
   } else {
     plumeMap.addSource('hazmat-threat-zone-guides', { type: 'geojson', data: currentThreatZoneGuideGeoJson });
   }
+  addOptionalPlumeGuideLayer({
+    id: 'hazmat-wind-shift-lines',
+    type: 'line',
+    source: 'hazmat-threat-zone-guides',
+    filter: ['==', ['get', 'guideType'], 'windShift'],
+    layout: { visibility: plumeLayerState.zones ? 'visible' : 'none', 'line-cap': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': 2, 'line-opacity': 0.9, 'line-dasharray': [2, 2] },
+  });
+  addOptionalPlumeGuideLayer({
+    id: 'hazmat-dense-gas-arcs',
+    type: 'line',
+    source: 'hazmat-threat-zone-guides',
+    filter: ['==', ['get', 'guideType'], 'denseGasArc'],
+    layout: { visibility: plumeLayerState.zones ? 'visible' : 'none', 'line-cap': 'round' },
+    paint: { 'line-color': '#ff9d00', 'line-width': 3, 'line-opacity': 0.95 },
+  });
+  syncDenseGasLabelMarkers();
   addOptionalPlumeGuideLayer({
     id: 'hazmat-threat-zone-centerline',
     type: 'line',
@@ -14078,6 +15163,7 @@ function addThreatZoneLayers() {
     },
   });
   updatePlume3dEnvelope();
+  syncPlumeInitialIsolationVisibility();
 }
 
 function getPlumeHazardsBounds() {
@@ -14268,7 +15354,7 @@ async function setPlumeMapView(viewName) {
   if (!cameraBeforeSwitch && activeZones?.features?.length) {
     const bounds = new window.maplibregl.LngLatBounds();
     forEachCoordinate(activeZones, (coordinate) => bounds.extend(coordinate));
-    if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: 70, maxZoom: 15, pitch: view.pitch, bearing: cameraBearing, duration: 400 });
+    if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, pitch: view.pitch, bearing: cameraBearing, duration: 400 });
   } else {
     plumeMap.easeTo(camera);
   }
@@ -14287,6 +15373,8 @@ async function clearThreatZones(message = '') {
     if (source) source.setData({ type: 'FeatureCollection', features: [] });
     const guideSource = plumeMap.getSource('hazmat-threat-zone-guides');
     if (guideSource) guideSource.setData({ type: 'FeatureCollection', features: [] });
+    denseGasLabelMarkers.forEach((marker) => marker.remove());
+    denseGasLabelMarkers = [];
     const plume3dSource = plumeMap.getSource(plume3dEnvelopeSourceId);
     if (plume3dSource) plume3dSource.setData({ type: 'FeatureCollection', features: [] });
   }
@@ -14300,6 +15388,7 @@ async function clearThreatZones(message = '') {
   if (plume3dFacts) plume3dFacts.hidden = true;
   setPlumeMapResultVisible(false);
   syncDistanceDomMarkers();
+  syncPlumeInitialIsolationVisibility();
   activePlumeCommand = null;
   renderIncidentCommandSnapshot();
   resetThreatZoneImpactSummary();
@@ -14362,6 +15451,28 @@ function getCurrentGps() {
     }, { enableHighAccuracy: window.HazMatIQ.preferences?.get('highAccuracy') !== false, timeout: 10000, maximumAge: 30000 });
   }).finally(() => { pendingDeviceGpsRequest = null; });
   return pendingDeviceGpsRequest;
+}
+
+// Operational Details form: render label/value pairs inline, separated by
+// dividers, so each detail reads like a horizontal form row.
+function setOperationalDetailFields(id, fields, fallback) {
+  const element = document.getElementById(id);
+  if (!element) return;
+  const usable = (fields || []).filter((field) => field && String(field[1] ?? '').trim());
+  if (!usable.length) { element.textContent = String(fallback ?? ''); return; }
+  element.replaceChildren(...usable.map(([label, value]) => {
+    const field = document.createElement('span');
+    field.className = 'incident-op-field';
+    if (label) {
+      const key = document.createElement('b');
+      key.textContent = label;
+      field.append(key);
+    }
+    const val = document.createElement('span');
+    val.textContent = String(value);
+    field.append(val);
+    return field;
+  }));
 }
 
 function setText(id, value) {
@@ -14447,7 +15558,7 @@ async function getIncidentCoordinates({ requestGps = true, allowPlumeManual = fa
   if (entered) return useFallbackLocation({ ...entered, source: 'Incident Dashboard' });
   const incident = getActiveIncident();
   const address = getIncidentAddressValue();
-  const savedAddress = [incident?.address, incident?.city, incident?.state, incident?.zip].filter(Boolean).join(', ');
+  const savedAddress = joinLocationParts([incident?.address, incident?.city, incident?.state, incident?.zip]);
   const saved = incident?.latitude !== '' && incident?.longitude !== ''
     && incident?.latitude != null && incident?.longitude != null
     ? parseGpsCoordinate(`${incident.latitude}, ${incident.longitude}`) : null;
@@ -14744,7 +15855,7 @@ function formatOpenMeteo(data) {
     elevationFt,
     description: weatherCodeDescription(current.weather_code),
     weatherCode: Number(current.weather_code),
-    cloudCoverPct: Number(current.cloud_cover),
+    cloudCoverPct: current.cloud_cover === null || current.cloud_cover === undefined ? null : Number(current.cloud_cover),
     visibilityMiles: Number.isFinite(Number(current.visibility)) ? Number(current.visibility) / 1609.344 : null,
     dewPointF: Number.isFinite(Number(current.dew_point_2m)) ? Number(current.dew_point_2m) : null,
     conditions: `${current.temperature_2m}°F${feelsLike} · RH ${current.relative_humidity_2m}% · Wind ${current.wind_speed_10m} mph ${degreesToCompass(current.wind_direction_10m)} · Gust ${current.wind_gusts_10m} mph · Pressure ${pressureInHg.toFixed(2)} inHg`,
@@ -14809,7 +15920,7 @@ function formatNws(data) {
     rh: Number.isFinite(rh) ? rh : null,
     pressureInHg: Number.isFinite(pressurePa) ? pressurePa * 0.000295299830714 : null,
     elevationFt: Number.isFinite(elevationM) ? elevationM * 3.28084 : null,
-    cloudCoverPct: Number(observation.cloudCover?.value),
+    cloudCoverPct: observation.cloudCover?.value === null || observation.cloudCover?.value === undefined ? null : Number(observation.cloudCover.value),
     visibilityMiles: Number.isFinite(Number(observation.visibility?.value)) ? Number(observation.visibility.value) / 1609.344 : null,
     dewPointF: Number.isFinite(Number(observation.dewpoint?.value)) ? (Number(observation.dewpoint.value) * 9) / 5 + 32 : null,
     description: observation.textDescription || 'No description',
@@ -15122,6 +16233,11 @@ const containerProfiles = [
 ].map((profile) => {
   // Broad conditions guide responders without inventing an exact pressure.
   const pressureConditionByType = {
+    'rail-pressure': 'Liquefied compressed gas',
+    'rail-nonpressure': 'Low pressure / product transfer',
+    'tube-trailer': 'Compressed gas',
+    'portable-tank': 'Low pressure / product transfer',
+    'fixed-tank': 'Liquefied compressed gas',
     'dot-406': 'Low pressure / product transfer',
     'dot-407': 'Low pressure / product transfer',
     'dot-412': 'Low pressure / product transfer',
@@ -15329,6 +16445,28 @@ function restoreIncidentContainerData() {
   updateContainerControlSummaries();
 }
 
+let lastResolvedPlumeStability = null;
+
+function plumeStabilityDisplay() {
+  const value = document.getElementById('plume-stability-class')?.value?.trim() || '';
+  if (value !== 'auto') return value;
+  return lastResolvedPlumeStability?.stabilityClass ? `${lastResolvedPlumeStability.stabilityClass} (auto)` : 'Auto (wind, sun, cloud)';
+}
+
+function renderResolvedPlumeStability(result) {
+  const stability = result?.stability;
+  lastResolvedPlumeStability = stability?.mode === 'auto' ? stability : null;
+  const label = document.getElementById('plume-stability-resolved');
+  if (!label) return;
+  if (stability?.mode === 'auto') {
+    label.textContent = `→ Class ${stability.stabilityClass}`;
+    label.title = (stability.basis || []).join(' ');
+  } else {
+    label.textContent = '';
+    label.title = '';
+  }
+}
+
 function updatePlumeReleaseQuantityLabel() {
   const releaseKind = document.getElementById('plume-release-type')?.value;
   const puffDurationField = document.getElementById('plume-puff-duration-field');
@@ -15361,11 +16499,18 @@ function readPlumeModelInputs(location) {
   const temperatureF = Number(document.getElementById('plume-temperature')?.value);
   const weatherSourceMode = document.getElementById('plume-weather-source')?.value || '';
   const liveHumidity = ['auto-live', 'open-meteo'].includes(weatherSourceMode) ? latestPlumeWeather?.rh : null;
-  const enteredHumidity = Number(document.getElementById('columbia-humidity')?.value);
-  const relativeHumidity = Number.isFinite(Number(liveHumidity))
+  // Number(null) and Number('') are 0, so blank humidity must stay "not recorded".
+  const enteredHumidityRaw = String(document.getElementById('columbia-humidity')?.value ?? '').trim();
+  const enteredHumidity = enteredHumidityRaw === '' ? NaN : Number(enteredHumidityRaw);
+  const relativeHumidity = liveHumidity !== null && liveHumidity !== undefined && liveHumidity !== '' && Number.isFinite(Number(liveHumidity))
     ? Number(liveHumidity)
     : (Number.isFinite(enteredHumidity) && enteredHumidity >= 0 && enteredHumidity <= 100 ? enteredHumidity : null);
-  const stabilityClass = document.getElementById('plume-stability-class')?.value;
+  const stabilitySelection = document.getElementById('plume-stability-class')?.value || 'auto';
+  const stabilityAuto = stabilitySelection === 'auto';
+  const stabilityClass = stabilityAuto ? 'auto' : stabilitySelection;
+  const rawCloudCover = latestPlumeWeather?.cloudCoverPct;
+  // Number(null) is 0; a missing cloud report must stay missing, not become clear sky.
+  const cloudCoverPct = rawCloudCover === null || rawCloudCover === undefined || rawCloudCover === '' ? NaN : Number(rawCloudCover);
   const surfaceRoughness = document.getElementById('plume-surface-roughness')?.value;
   const releaseHeightFtValue = document.getElementById('plume-release-height')?.value;
   const releaseHeightFt = releaseHeightFtValue === '' ? 0 : Number(releaseHeightFtValue);
@@ -15385,10 +16530,6 @@ function readPlumeModelInputs(location) {
     chemicalId: String(chemical.selectedChemicalId ?? chemical.id),
     ...(chemical.un ? { unNumber: String(chemical.un) } : {}),
     releaseKind,
-    releaseRateMode: document.getElementById('plume-release-rate-mode')?.value === 'variable' ? 'variable' : 'fixed',
-    ...(document.getElementById('plume-release-rate-mode')?.value === 'variable' && Array.isArray(window.HazMatIQ?.latestReleaseRateProfile)
-      ? { releaseRateProfile: window.HazMatIQ.latestReleaseRateProfile }
-      : {}),
     ...(releaseKind === 'puff' ? {
       totalMassKg: releaseQuantityKg,
       durationSec: Number(document.getElementById('plume-puff-duration')?.value),
@@ -15396,6 +16537,8 @@ function readPlumeModelInputs(location) {
     windSpeedMps: windSpeedMph * 0.44704,
     windDirDeg,
     stabilityClass,
+    ...(stabilityAuto ? { stabilityMode: 'auto' } : {}),
+    ...(Number.isFinite(cloudCoverPct) ? { cloudCoverPct } : {}),
     surfaceRoughness,
     releaseHeightM: releaseHeightFt * 0.3048,
     tempC: (temperatureF - 32) * (5 / 9),
@@ -15406,17 +16549,21 @@ function readPlumeModelInputs(location) {
     releaseDurationSec: releaseKind === 'puff'
       ? Number(document.getElementById('plume-puff-duration')?.value)
       : (Number(document.getElementById('plume-release-duration')?.value) * 60) || null,
-    sourceType: controlValue('container-model-source', { selectedLabel: true }),
-    containerType: controlValue('plume-container-type', { selectedLabel: true }),
-    containerCapacity: controlValue('container-capacity', { selectedLabel: true }),
-    releasePhase: controlValue('container-release-phase', { selectedLabel: true }),
-    pressureCondition: controlValue('container-pressure-condition', { selectedLabel: true }),
+    releaseRateMode: document.getElementById('plume-release-rate-mode')?.value === 'variable' ? 'variable' : 'fixed',
+    ...(document.getElementById('plume-release-rate-mode')?.value === 'variable' && Array.isArray(window.HazMatIQ?.latestReleaseRateProfile)
+      ? { releaseRateProfile: window.HazMatIQ.latestReleaseRateProfile }
+      : {}),
+    sourceType: knownControlValue('container-model-source', { selectedLabel: true }),
+    containerType: knownControlValue('plume-container-type', { selectedLabel: true }),
+    containerCapacity: knownControlValue('container-capacity'),
+    releasePhase: knownControlValue('container-release-phase'),
+    pressureCondition: knownControlValue('container-pressure-condition'),
     weatherSourceMode,
     weatherSource: document.getElementById('plume-weather-source-name')?.textContent?.trim() || '',
     weatherObservationTime: getPlumeWeatherObservationTime(),
     terrainElevationM: Number(String(document.getElementById('plume-elevation')?.value || '').replace(/,/g, '')) * 0.3048 || null,
     ergSpillSize: document.getElementById('plume-erg-spill-size')?.value || 'large',
-    ergPeriod: document.getElementById('plume-erg-period')?.value || 'night',
+    ergPeriod: resolveErgPeriod(),
   };
 }
 
@@ -15444,6 +16591,7 @@ async function runBackendPlume(inputs) {
     // The model normalizes inputs and omits some source/weather fields. Retain
     // the submitted snapshot so completed-run displays never read live controls.
     if (result) result.submittedInputs = { ...inputs };
+    try { if (typeof renderResolvedPlumeStability === 'function') renderResolvedPlumeStability(result); } catch { /* display only */ }
     if (result?.mode === 'erg-protective-action' && result.ergOverlay) {
       const erg = result.ergOverlay;
       return {
@@ -15474,7 +16622,7 @@ async function getPlumeModeAvailability() {
     ...(chemical.un ? { unNumber: String(chemical.un) } : {}),
     endpointDurationMinutes: document.getElementById('plume-endpoint-duration')?.value || '60',
     ergSpillSize: document.getElementById('plume-erg-spill-size')?.value || 'large',
-    ergPeriod: document.getElementById('plume-erg-period')?.value || 'night',
+    ergPeriod: resolveErgPeriod(),
   });
   try {
     const response = await fetch(`/api/plume/availability?${query}`);
@@ -15508,7 +16656,7 @@ async function getErgIsolationAvailability() {
     ...(chemical.un ? { unNumber: String(chemical.un) } : {}),
     endpointDurationMinutes: document.getElementById('plume-endpoint-duration')?.value || '60',
     ergSpillSize: document.getElementById('plume-erg-spill-size')?.value || 'large',
-    ergPeriod: document.getElementById('plume-erg-period')?.value || 'night',
+    ergPeriod: resolveErgPeriod(),
     ergOnly: 'true',
   });
   try {
@@ -15560,11 +16708,82 @@ async function capturePlumeMapImage() {
   }
 }
 
+// Fit padding that keeps the release point and zone edges clear of the
+// compass / zoom cluster drawn over the top-right of the plume map.
+function plumeMapFitPadding(base = 70) {
+  const padding = { top: base, bottom: base, left: base, right: base };
+  const control = document.getElementById('plume-compass-control');
+  const container = plumeMap?.getContainer?.();
+  if (!control || !container || control.offsetParent === null) return padding;
+  const controlRect = control.getBoundingClientRect();
+  const mapRect = container.getBoundingClientRect();
+  const intrusion = Math.max(0, mapRect.right - controlRect.left);
+  if (intrusion > 0 && intrusion < mapRect.width / 2) padding.right = Math.max(base, Math.round(intrusion + 60)); // clear the compass plus the release pin width
+  return padding;
+}
+
+// ERG 2024 "day" means sunrise to sunset. Resolve Auto from the sun's
+// elevation at the incident location; fall back to Night (the larger, more
+// protective distance) when location or time cannot be determined.
+function solarElevationDegrees(lat, lon, date = new Date()) {
+  const rad = Math.PI / 180;
+  const days = date.getTime() / 86400000 - 10957.5; // days since J2000.0
+  const meanLongitude = (280.46 + 0.9856474 * days) % 360;
+  const meanAnomaly = ((357.528 + 0.9856003 * days) % 360) * rad;
+  const eclipticLongitude = (meanLongitude + 1.915 * Math.sin(meanAnomaly) + 0.02 * Math.sin(2 * meanAnomaly)) * rad;
+  const obliquity = (23.439 - 0.0000004 * days) * rad;
+  const declination = Math.asin(Math.sin(obliquity) * Math.sin(eclipticLongitude));
+  const rightAscension = Math.atan2(Math.cos(obliquity) * Math.sin(eclipticLongitude), Math.cos(eclipticLongitude));
+  const siderealDegrees = (280.46061837 + 360.98564736629 * days + lon) % 360;
+  const hourAngle = siderealDegrees * rad - rightAscension;
+  const latitude = lat * rad;
+  return Math.asin(Math.sin(latitude) * Math.sin(declination) + Math.cos(latitude) * Math.cos(declination) * Math.cos(hourAngle)) / rad;
+}
+
+function resolveErgPeriod(date = new Date()) {
+  const selected = document.getElementById('plume-erg-period')?.value || 'auto';
+  if (selected === 'day' || selected === 'night') return selected;
+  const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null;
+  const lat = Number(incident?.latitude);
+  const lon = Number(incident?.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return 'night';
+  return solarElevationDegrees(lat, lon, date) > -0.833 ? 'day' : 'night';
+}
+
+// Join address parts without repeating a place already present, so an
+// incident saved with address "Alabaster" and city "Alabaster" reads
+// "Alabaster, AL" instead of "Alabaster, Alabaster, AL".
+function joinLocationParts(parts) {
+  const seen = new Set();
+  const output = [];
+  parts.forEach((part) => {
+    const value = String(part ?? '').trim();
+    if (!value) return;
+    const segments = value.split(',').map((segment) => segment.trim().toLowerCase()).filter(Boolean);
+    if (segments.every((segment) => seen.has(segment))) return;
+    segments.forEach((segment) => seen.add(segment));
+    output.push(value);
+  });
+  return output.join(', ');
+}
+
 function controlValue(id, { selectedLabel = false } = {}) {
   const control = document.getElementById(id);
   if (!control) return noCurrentDataText;
   const value = selectedLabel ? control.selectedOptions?.[0]?.textContent?.trim() : control.value?.trim();
   return value || noCurrentDataText;
+}
+
+// Model payload values: never send UI placeholder labels such as "Select" or
+// "Unknown / verify" as if the operator had entered them.
+function knownControlValue(id, { selectedLabel = false } = {}) {
+  const control = document.getElementById(id);
+  if (!control) return '';
+  const value = selectedLabel ? control.selectedOptions?.[0]?.textContent?.trim() : control.value?.trim();
+  const raw = control.value?.trim() || '';
+  if (!value || /^(?:select|unknown|unknown \/ verify|unknown \/ custom|auto-select)$/i.test(value)
+    || /^(?:unknown|unknown \/ verify|unknown \/ custom)$/i.test(raw)) return '';
+  return value;
 }
 
 function plumeSummaryValue(value) {
@@ -15611,6 +16830,7 @@ function updatePlumeEvidenceStatus(result = null) {
     return;
   }
   latestPlumeModelResult = result;
+  refreshWindShiftAndDenseGasGuides();
   if (result.mode === 'erg-protective-action') {
     setThreatIntelligence({ status: 'idle', modelRunId: null, generatedAt: null, zones: {}, affectedFacilities: [], sourceStatuses: [], errors: [] });
   } else {
@@ -15855,6 +17075,23 @@ function threatZonePanelData(result, intelligence = {}, features = []) {
     ['Computed', result?.computedAt || result?.generatedAt || 'Not recorded'],
     ['Chemical', identity.chemicalName || 'Not recorded'], ['CAS', identity.casNumber || 'Not recorded'],
     ['Model', [result?.modelName || result?.modelModeLabel, result?.modelVersion].filter(Boolean).join(' · ') || 'Not recorded'],
+    ['Model Selection', (() => {
+      const selection = result?.heavyGas?.selection;
+      if (!selection) return 'Not recorded';
+      const ri = selection.richardsonNumber === null || selection.richardsonNumber === undefined ? NaN : Number(selection.richardsonNumber);
+      const riText = selection.denserThanAir === false
+        ? 'lighter than air, so the heavy-gas test does not apply; '
+        : Number.isFinite(ri) ? `critical Richardson number ${ri >= 10 ? ri.toFixed(0) : ri.toFixed(2)}; ` : '';
+      const chosen = result.heavyGas.applied ? 'Heavy Gas (EPA DEGADIS 2.1)' : selection.model === 'heavy-gas' ? 'Heavy Gas indicated; Gaussian shown (heavy-gas run unavailable)' : 'Gaussian';
+      return `${chosen} · ${riText}vapor ${Number(selection.gasDensityKgM3).toFixed(3)} kg/m³ vs air ${Number(selection.airDensityKgM3).toFixed(3)} kg/m³ (ALOHA 4.4.1)`;
+    })()],
+    ...(result?.heavyGas?.applied ? [['Heavy-Gas Run', [
+      `friction velocity ${Number(result.heavyGas.frictionVelocityMps).toFixed(3)} m/s`,
+      Number.isFinite(Number(result.heavyGas.moninObukhovLengthM)) ? `Monin-Obukhov length ${Number(result.heavyGas.moninObukhovLengthM).toFixed(1)} m` : null,
+      Number.isFinite(Number(result.heavyGas.sourceBlanketRadiusM)) ? `source blanket radius ${Number(result.heavyGas.sourceBlanketRadiusM).toFixed(1)} m` : null,
+      `release modeled ${Math.round(Number(result.heavyGas.releaseDurationSec) / 60)} min`,
+      '5-minute averaging time',
+    ].filter(Boolean).join(' · ')]] : []),
     ['Release Type', inputs.releaseKind || result?.releaseScenario || 'Not recorded'],
     ['Container', inputs.containerType || submitted.containerType || 'Not recorded'],
     ['Release Phase', submitted.releasePhase || 'Not recorded'],
@@ -15866,7 +17103,10 @@ function threatZonePanelData(result, intelligence = {}, features = []) {
     ['Temperature', numeric(inputs.tempC, '°C')], ['Relative Humidity', numeric(inputs.rh, '%')],
     ['Weather Source', result?.weather?.source || submitted.weatherSource || 'Not recorded'],
     ['Weather Observation', result?.weather?.observationTime || submitted.weatherObservationTime || 'Not recorded'],
-    ['Stability Class', inputs.stabilityClass || 'Not recorded'], ['Surface Roughness', inputs.surfaceRoughness || 'Not recorded'],
+    ['Stability Class', inputs.stabilityClass || 'Not recorded'],
+    ['Stability Basis', result?.stability?.mode === 'auto' ? `${result.stability.method}: ${(result.stability.basis || []).join(' ')}` : (result?.stability?.method || 'Not recorded')],
+    ['Wind-Shift Confidence', Number.isFinite(Number(result?.windShift?.halfAngleDeg)) ? `±${result.windShift.halfAngleDeg}°${Number(result.windShift.lightWindHalfAngleDeg) > Number(result.windShift.documentedHalfAngleDeg) ? ' (light-wind widening; formula value ±' + result.windShift.documentedHalfAngleDeg + '°)' : ' (wind-direction formula)'}` : 'Not recorded'],
+    ['Surface Roughness', inputs.surfaceRoughness || 'Not recorded'],
     ['Molecular Weight', numeric(inputs.molecularWeight, 'g/mol')],
     ['AEGL Source', result?.endpoint?.endpointSource || 'Not recorded'],
     ['Exposure Duration', numeric(result?.endpoint?.selectedDurationMinutes, 'min')],
@@ -15972,8 +17212,59 @@ function updatePlumeRightRailZoneResults(result = null) {
   renderThreatZonePanels(result);
 }
 
+// Heavier-than-air products: ALOHA 4.4.1 selects the Heavy Gas (DEGADIS) model
+// when the critical Richardson number is at least 1. Say which model drew the
+// footprint where the operator reads the result, not only inside Model Details.
+function updatePlumeDenseGasWarning(result = null) {
+  const warning = document.getElementById('plume-dense-gas-warning');
+  if (!warning) return;
+  const chip = document.getElementById('plume-map-dense-gas-chip');
+  const modeled = result && result.mode !== 'erg-protective-action';
+  const heavy = modeled ? result.heavyGas : null;
+  const selection = heavy?.selection || null;
+  const family = String(result?.modelFamily || result?.model?.modelFamily || result?.modelMetadata?.modelFamily || '');
+  const denser = Boolean(modeled && (selection ? selection.denserThanAir : /dense|heavy/i.test(family)));
+  const shift = Number(result?.windShift?.halfAngleDeg);
+  const shiftText = Number.isFinite(shift) ? ` Dashed white lines show ±${shift}° wind-shift uncertainty.` : '';
+  const ri = selection?.richardsonNumber === null || selection?.richardsonNumber === undefined ? NaN : Number(selection.richardsonNumber);
+  const riText = Number.isFinite(ri) ? `critical Richardson number ${ri >= 10 ? ri.toFixed(0) : ri.toFixed(1)}` : '';
+  let chipText = '';
+  let text = '';
+  let tone = 'caution';
+  if (denser && heavy?.applied) {
+    tone = 'modeled';
+    const blanket = Number(heavy.sourceBlanketRadiusM);
+    const blanketText = Number.isFinite(blanket) && blanket > 1.5 ? ` The dense gas blanket spreads about ${formatIsolationDistance(blanket)} around the release, including upwind.` : '';
+    chipText = 'Heavy-gas model · EPA DEGADIS 2.1 · slumping and crosswind spread modeled';
+    text = `Heavier-than-air product (${riText}): threat zones use the EPA DEGADIS 2.1 heavy-gas model, as ALOHA does. Gravity slumping, the source gas blanket and crosswind spread are modeled.${blanketText} Modeled as a ground-level release at air temperature; cold or flashing releases, pooling in low areas and terrain channeling are not modeled.${shiftText} Confirm with air monitoring.`;
+  } else if (denser && selection && selection.model === 'gaussian') {
+    tone = 'modeled';
+    chipText = 'Heavier than air but passive at this release rate · Gaussian model';
+    text = `Heavier-than-air product, but the cloud is passive at this release rate and wind (${riText}, below 1). ALOHA uses the Gaussian model in this case; so does this footprint.${shiftText} Low areas can still collect vapor; confirm with air monitoring.`;
+  } else if (denser) {
+    const screen = result?.denseGas;
+    const screened = screen?.applicable
+      ? (screen.levels || []).filter((level) => Number(level.distanceM) > 0).map((level) => `${level.label} to ${formatIsolationDistance(level.distanceM)}`).join('; ')
+      : '';
+    const reason = heavy?.fallbackReason ? ` ${heavy.fallbackReason}` : '';
+    chipText = 'Heavier-than-air product · heavy-gas model unavailable · Gaussian footprint may underpredict near the source';
+    text = screened
+      ? `Heavier-than-air product.${reason} Dense-gas screen (Britter–McQuaid): ${screened}. Orange arcs mark these near-field distances. Slumping, pooling in low areas and terrain channeling are not modeled.${shiftText} Confirm with air monitoring.`
+      : `Heavier-than-air product: this footprint uses a neutral-gas Gaussian screen.${reason} Dense-gas slumping, upwind and crosswind spread, and pooling in low areas are NOT modeled. Expect a wider, more concentrated cloud near the source and in low terrain; confirm with air monitoring.${shiftText}`;
+  }
+  warning.hidden = !denser;
+  warning.dataset.tone = tone;
+  warning.textContent = text;
+  if (chip) {
+    chip.hidden = !denser;
+    chip.dataset.tone = tone;
+    chip.textContent = chipText;
+  }
+}
+
 function updatePlumeCommandPanel(result = null) {
   updatePlumeRightRailZoneResults(result);
+  updatePlumeDenseGasWarning(result);
   if (!result) {
     setText('plume-command-model-mode', 'Not Modeled');
     setText('plume-zone-meaning-summary', 'Not Modeled');
@@ -16210,8 +17501,8 @@ function buildPlumeWorkflowRecord({ location, inputs, modeled, command }) {
       releaseType: controlValue('plume-release-type', { selectedLabel: true }),
       quantity: controlValue('plume-release-quantity'),
       containerType: controlValue('plume-container-type', { selectedLabel: true }),
-      releasePhase: controlValue('container-release-phase', { selectedLabel: true }),
-      pressureCondition: controlValue('container-pressure-condition', { selectedLabel: true }),
+      releasePhase: knownControlValue('container-release-phase'),
+      pressureCondition: knownControlValue('container-pressure-condition'),
       releaseRate: inputs.releaseRateKgPerSec ?? null,
       duration: inputs.durationSec ?? null,
       sourceStatus: `${planningDefault} — operator-entered release inputs require verification.`,
@@ -16657,7 +17948,7 @@ async function plotPlumeFromControls(locationOverride = null) {
       const releaseType = document.getElementById('plume-release-type')?.selectedOptions?.[0]?.textContent;
       const windSpeed = document.getElementById('plume-wind-speed')?.value;
       const windDirection = document.getElementById('plume-wind-direction')?.value;
-      const stability = document.getElementById('plume-stability-class')?.value;
+      const stability = plumeStabilityDisplay();
       activePlumeCommand = {
         title: `${plotChemical?.name || activeChemical?.name || 'Selected chemical'} ERG protective-action overlay`,
         summary: ergFallbackReason ? `${ergFallbackReason} ${modeled.summary}` : modeled.summary,
@@ -16713,7 +18004,7 @@ async function plotPlumeFromControls(locationOverride = null) {
     const windSpeed = document.getElementById('plume-wind-speed')?.value;
     const windDirection = document.getElementById('plume-wind-direction')?.value;
     const temperature = document.getElementById('plume-temperature')?.value;
-    const stability = document.getElementById('plume-stability-class')?.value;
+    const stability = plumeStabilityDisplay();
     const surface = document.getElementById('plume-surface-roughness')?.selectedOptions?.[0]?.textContent;
     const thresholdKinds = [...new Set((modeled.result.thresholdsUsed || []).map((threshold) => threshold.kind))];
     activePlumeCommand = {
@@ -16965,6 +18256,7 @@ async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } 
   if (token !== plumeRefreshToken) return;
   await clearThreatZones('Enter release information to calculate a Planning Plume.');
   if (token !== plumeRefreshToken) return;
+  void refreshPlumeInitialIsolation(location);
   if (status) status.innerHTML = `Location and weather updated ${formatCentralZuluHtml()}.`;
   updatePlumeInputSummaries();
   scheduleAutomaticPlanningPlume();
@@ -17650,95 +18942,151 @@ document.addEventListener('keydown', (event) => {
   }
 });
 document.getElementById('plume-buildings-toggle')?.addEventListener('click', toggleConfiguredPlumeBuildings);
+// Release-rate calculator (Chemical Release panel). Physics runs server-side
+// in src/lib/model/releaseRate.ts so it is unit-tested and uses the unchanged
+// Chemical Companion molecular weight / liquid density.
 let latestReleaseRateCalculation = null;
-
-function syncReleaseCalculatorFields() {
+function syncReleaseCalculatorPhase() {
   const phase = document.getElementById('calc-release-phase')?.value || 'gas';
+  document.querySelectorAll('[data-calc-phase]').forEach((field) => { field.hidden = field.dataset.calcPhase !== phase; });
   const mode = document.getElementById('calc-release-mode')?.value || 'fixed';
-  document.querySelectorAll('[data-calc-phase]').forEach((field) => {
-    field.hidden = field.dataset.calcPhase !== phase && !(field.dataset.calcPhase === 'gas' && phase === 'two-phase' && field.id === 'calc-tank-temp');
-  });
   document.querySelectorAll('[data-calc-mode]').forEach((field) => { field.hidden = field.dataset.calcMode !== mode || field.dataset.calcPhase !== phase; });
 }
-
+function prefillReleaseCalculator() {
+  const pressure = document.getElementById('calc-tank-pressure');
+  const containerPsig = document.getElementById('container-pressure')?.value;
+  if (pressure && !pressure.value && containerPsig) pressure.value = containerPsig;
+  const phaseSelect = document.getElementById('calc-release-phase');
+  const containerPhase = document.getElementById('container-release-phase')?.value || '';
+  const location = document.getElementById('container-release-location')?.value || '';
+  if (phaseSelect && !phaseSelect.dataset.userSet) {
+    if (/liquid|two-phase/i.test(containerPhase) || /bottom/i.test(location)) phaseSelect.value = 'liquid';
+    else if (/gas|vapor/i.test(containerPhase) || /top|vent|relief/i.test(location)) phaseSelect.value = 'gas';
+  }
+  const temp = document.getElementById('calc-tank-temp');
+  const ambient = document.getElementById('plume-temperature')?.value;
+  if (temp && !temp.value && ambient) temp.placeholder = `Ambient ${ambient} °F if unknown`;
+  syncReleaseCalculatorPhase();
+}
 async function runReleaseRateCalculator() {
   const output = document.getElementById('calc-release-result');
   const apply = document.getElementById('calc-release-apply');
   latestReleaseRateCalculation = null;
   if (apply) apply.disabled = true;
   const chemical = getIncidentChemicalContext(getActiveIncident())?.chemical;
+  const chemicalId = chemical ? String(chemical.selectedChemicalId ?? chemical.id ?? '') : '';
   const value = (id) => document.getElementById(id)?.value ?? '';
   const phase = value('calc-release-phase') || 'gas';
   const mode = value('calc-release-mode') || 'fixed';
-  const number = (id) => value(id) === '' ? undefined : Number(value(id));
+  const tempEntered = value('calc-tank-temp');
   const body = {
-    chemicalId: String(chemical?.selectedChemicalId ?? chemical?.id ?? ''), phase, releaseRateMode: mode,
-    holeDiameterIn: number('calc-hole-diameter'), tankPressurePsig: number('calc-tank-pressure'),
-    tankTempF: number('calc-tank-temp'), molecularWeight: number('plume-molecular-weight'),
-    liquidHeadFt: number('calc-liquid-head'), availableQuantityLb: number('calc-available-lb'),
-    tankVolumeM3: number('calc-tank-volume'), tankCrossSectionM2: number('calc-tank-area'),
-    dischargeCoefficient: number('calc-discharge-coefficient'), latentHeatJPerKg: number('calc-latent-heat'),
-    vaporSpecificVolumeM3PerKg: number('calc-vapor-volume'), liquidSpecificVolumeM3PerKg: number('calc-liquid-volume'),
-    heatCapacityJPerKgK: number('calc-heat-capacity'), quality: number('calc-quality'),
+    chemicalId,
+    phase,
+    releaseRateMode: mode,
+    holeDiameterIn: Number(value('calc-hole-diameter')),
+    tankPressurePsig: Number(value('calc-tank-pressure')),
+    tankTempF: tempEntered === '' ? Number(value('plume-temperature')) : Number(tempEntered),
+    liquidHeadFt: Number(value('calc-liquid-head')) || 0,
+    dischargeCoefficient: Number(value('calc-discharge-coefficient')) || 0.8,
+    ...(value('calc-tank-volume') ? { tankVolumeM3: Number(value('calc-tank-volume')) } : {}),
+    ...(value('calc-tank-area') ? { tankCrossSectionM2: Number(value('calc-tank-area')) } : {}),
+    ...(value('calc-latent-heat') ? { latentHeatJPerKg: Number(value('calc-latent-heat')) } : {}),
+    ...(value('calc-vapor-volume') ? { vaporSpecificVolumeM3PerKg: Number(value('calc-vapor-volume')) } : {}),
+    ...(value('calc-liquid-volume') ? { liquidSpecificVolumeM3PerKg: Number(value('calc-liquid-volume')) } : {}),
+    ...(value('calc-heat-capacity') ? { heatCapacityJPerKgK: Number(value('calc-heat-capacity')) } : {}),
+    ...(value('calc-quality') ? { quality: Number(value('calc-quality')) } : {}),
+    ...(value('calc-available-lb') ? { availableQuantityLb: Number(value('calc-available-lb')) } : {}),
   };
   if (output) output.textContent = 'Calculating…';
   try {
     const response = await fetch('/api/plume/release-rate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const result = await response.json();
-    if (!response.ok || !result.ok) throw new Error(result.error || 'Unable to calculate release rate.');
+    if (!result.ok) {
+      if (output) output.textContent = result.error || 'Unable to calculate release rate.';
+      return;
+    }
     latestReleaseRateCalculation = result;
-    const rate = Number(result.kgPerSec ?? result.initialRateKgPerSec);
-    const duration = Number(result.durationMinutes ?? (Number(result.durationSec) / 60));
-    if (output) output.textContent = mode === 'variable'
-      ? `Variable profile: initial ${ (rate * 2.2046226218 * 60).toFixed(1) } lb/min; ${Number.isFinite(duration) ? duration.toFixed(1) : '—'} min simulated; ${result.samples?.length || 0} states.`
-      : `Initial ${Number(result.lbPerMin).toLocaleString()} lb/min (${Number(result.kgPerSec).toFixed(4)} kg/s) · ${result.flowRegime || 'source term'}.`;
-    if (apply) apply.disabled = !Number.isFinite(rate) || rate <= 0;
-  } catch (error) {
-    if (output) output.textContent = error instanceof Error ? error.message : 'Unable to calculate release rate.';
+    const regime = result.flowRegime === 'choked' ? 'choked gas flow' : result.flowRegime === 'subsonic' ? 'subsonic gas flow' : result.flowRegime === 'two-phase' ? 'ALOHA HNEM two-phase flow' : 'liquid flow';
+    const property = result.propertiesUsed?.molecularWeight
+      ? `MW ${result.propertiesUsed.molecularWeight}`
+      : result.propertiesUsed?.liquidDensityGcm3 ? `liquid density ${result.propertiesUsed.liquidDensityGcm3} g/cm³` : '';
+    const duration = Number.isFinite(Number(result.durationMinutes)) && result.durationMinutes !== null
+      ? ` · empties in ≥ ${result.durationMinutes} min` : '';
+    if (output) {
+      const strong = document.createElement('strong');
+      strong.textContent = `${Number(result.lbPerMin).toLocaleString()} lb/min`;
+      output.replaceChildren(strong, document.createTextNode(` (${result.lbPerSec} lb/s) · ${regime}${property ? ` · ${property}` : ''}${duration}`));
+    }
+    if (apply) apply.disabled = false;
+    if (mode === 'variable' && Array.isArray(result.samples)) {
+      window.HazMatIQ = window.HazMatIQ || {};
+      window.HazMatIQ.latestReleaseRateProfile = result.samples.map((sample, index, samples) => ({
+        timeSec: index === 0 ? 0 : Number(samples[index - 1].timeSec),
+        durationSec: index === 0 ? Number(sample.timeSec) : Number(sample.timeSec) - Number(samples[index - 1].timeSec),
+        releaseRateKgPerSec: Number(sample.rateKgPerSec),
+      })).filter((segment) => segment.durationSec > 0 && segment.releaseRateKgPerSec > 0);
+    }
+  } catch {
+    if (output) output.textContent = 'Release-rate service unavailable. Check the connection and retry.';
   }
 }
-
 function applyReleaseRateCalculation() {
   const result = latestReleaseRateCalculation;
-  if (!result) return;
-  const rateKgPerSec = Number(result.kgPerSec ?? result.initialRateKgPerSec);
-  const quantity = document.getElementById('plume-release-quantity');
-  const unit = document.getElementById('plume-release-unit');
-  if (!quantity || !Number.isFinite(rateKgPerSec) || rateKgPerSec <= 0) return;
-  quantity.value = String(rateKgPerSec * 60 * 2.2046226218);
-  if (unit) unit.value = 'lb-min';
-  const duration = document.getElementById('plume-release-duration');
-  if (duration && Number(result.durationSec) > 0) duration.value = String(Math.max(0.1, Number(result.durationSec) / 60));
-  const mode = document.getElementById('plume-release-rate-mode');
-  if (mode) mode.value = result.releaseRateMode === 'variable' ? 'variable' : 'fixed';
-  if (result.releaseRateMode === 'variable' && Array.isArray(result.samples)) {
-    const profile = [];
-    let previous = 0;
-    result.samples.forEach((sample) => {
-      const timeSec = Number(sample.timeSec);
-      const durationSec = timeSec - previous;
-      if (durationSec > 0 && Number(sample.rateKgPerSec) > 0) profile.push({ timeSec: previous, durationSec, releaseRateKgPerSec: Number(sample.rateKgPerSec) });
-      previous = timeSec;
-    });
-    window.HazMatIQ = window.HazMatIQ || {};
-    window.HazMatIQ.latestReleaseRateProfile = profile;
+  if (!result?.ok) return;
+  const type = document.getElementById('plume-release-type');
+  if (type && type.value !== 'plume') {
+    type.value = 'plume';
+    type.dispatchEvent(new Event('change', { bubbles: true }));
   }
-  quantity.dispatchEvent(new Event('input', { bubbles: true }));
-  quantity.dispatchEvent(new Event('change', { bubbles: true }));
-  setText('calc-release-result', 'Applied the calculated initial rate. Plot Plume to use the completed source workflow.');
+  const unit = document.getElementById('plume-release-unit');
+  if (unit) {
+    unit.value = 'lb-min';
+    unit.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const quantity = document.getElementById('plume-release-quantity');
+  if (quantity) {
+    quantity.value = String(result.lbPerMin);
+    quantity.dispatchEvent(new Event('input', { bubbles: true }));
+    quantity.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const duration = document.getElementById('plume-release-duration');
+  if (duration && !duration.value && Number(result.durationMinutes) > 0) {
+    duration.value = String(Math.max(1, Math.min(60, Math.round(result.durationMinutes))));
+    duration.dispatchEvent(new Event('input', { bubbles: true }));
+    duration.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const workflow = document.getElementById('plume-release-rate-mode');
+  if (workflow) workflow.value = result.releaseRateMode === 'variable' ? 'variable' : 'fixed';
+  setText('calc-release-result', `Applied ${Number(result.lbPerMin).toLocaleString()} lb/min to Release rate. Plot Plume to update the model.`);
 }
-
-document.getElementById('calc-release-phase')?.addEventListener('change', syncReleaseCalculatorFields);
-document.getElementById('calc-release-mode')?.addEventListener('change', syncReleaseCalculatorFields);
+document.getElementById('plume-release-calculator')?.addEventListener('toggle', (event) => { if (event.target.open) prefillReleaseCalculator(); });
+document.getElementById('calc-release-phase')?.addEventListener('change', (event) => { event.target.dataset.userSet = 'true'; syncReleaseCalculatorPhase(); });
+document.getElementById('calc-release-mode')?.addEventListener('change', syncReleaseCalculatorPhase);
 document.getElementById('calc-release-run')?.addEventListener('click', () => void runReleaseRateCalculator());
 document.getElementById('calc-release-apply')?.addEventListener('click', applyReleaseRateCalculation);
-syncReleaseCalculatorFields();
-
 document.getElementById('plume-fit-view-btn')?.addEventListener('click', () => void fitPlumeToView());
+document.getElementById('plume-isolation-toggle')?.addEventListener('click', async () => {
+  const visible = Boolean(plumeInitialIsolationGeoJson?.features?.length) && plumeInitialIsolationShouldShow();
+  if (visible) {
+    plumeInitialIsolationMode = 'off';
+    syncPlumeInitialIsolationVisibility();
+    setText('plume-layers-status', 'Initial isolation rings hidden.');
+    return;
+  }
+  plumeInitialIsolationMode = 'on';
+  if (!plumeInitialIsolationGeoJson?.features?.length) await refreshPlumeInitialIsolation();
+  syncPlumeInitialIsolationVisibility();
+  if (!plumeInitialIsolationGeoJson?.features?.length) {
+    setText('plume-layers-status', 'No ERG initial isolation distance exists for the incident hazard.');
+  } else {
+    setText('plume-layers-status', 'Initial isolation rings shown (ERG 2024).');
+  }
+});
 document.getElementById('plume-recenter-incident-btn')?.addEventListener('click', () => void recenterPlumeOnIncident());
 document.getElementById('plume-recenter-release-btn')?.addEventListener('click', recenterPlumeOnRelease);
 document.getElementById('plume-reset-view-btn')?.addEventListener('click', resetPlumeMapView);
 document.getElementById('plume-ground-view-btn')?.addEventListener('click', () => setPlumeGroundView());
+bindPlumeNavCompass();
 document.querySelectorAll('[data-plume-camera]').forEach((button) => {
   button.addEventListener('click', () => {
     const actions = {
@@ -17748,6 +19096,7 @@ document.querySelectorAll('[data-plume-camera]').forEach((button) => {
       'rotate-right': () => rotatePlumeMap(15),
       'tilt-up': () => tiltPlumeMap(10),
       'tilt-down': () => tiltPlumeMap(-10),
+      'tilt-toggle': togglePlumeMapTilt,
       'reset-north': resetPlumeMapNorth,
     };
     actions[button.dataset.plumeCamera]?.();
@@ -20014,6 +21363,19 @@ function readLatestPlumeOverlay() {
   }
 }
 
+let liveInitialIsolationToken = 0;
+async function showLiveInitialIsolation() {
+  const token = ++liveInitialIsolationToken;
+  const center = await getIncidentCoordinates({ requestGps: false }).catch(() => null);
+  const { rings, hazardName } = await resolveIncidentInitialIsolation();
+  if (token !== liveInitialIsolationToken || !liveMap?.getStyle?.()) return;
+  if (!liveMapState?.activeLayers?.plume || readLatestPlumeOverlay()?.plumeGeometry?.features?.length) return;
+  if (!center || !rings.length) return;
+  applyInitialIsolationLayers(liveMap, initialIsolationGeoJson(center, rings), { visible: true });
+  setText('live-plume-status', `Initial isolation shown${hazardName ? ` · ${hazardName}` : ''} — no plume run`);
+  syncLiveMapOperationalStatuses();
+}
+
 function updateLivePlumeOverlay() {
   if (!liveMap?.isStyleLoaded()) return;
   const enabled = Boolean(liveMapState?.activeLayers?.plume);
@@ -20021,6 +21383,7 @@ function updateLivePlumeOverlay() {
     if (liveMap.getLayer(livePlumeOutlineLayerId)) liveMap.removeLayer(livePlumeOutlineLayerId);
     if (liveMap.getLayer(livePlumeFillLayerId)) liveMap.removeLayer(livePlumeFillLayerId);
     if (liveMap.getSource(livePlumeSourceId)) liveMap.removeSource(livePlumeSourceId);
+    removeInitialIsolationLayers(liveMap);
     setText('live-plume-status', 'Overlay off');
     syncLiveMapOperationalStatuses();
     return;
@@ -20033,8 +21396,11 @@ function updateLivePlumeOverlay() {
     if (liveMap.getLayer(livePlumeOutlineLayerId)) liveMap.removeLayer(livePlumeOutlineLayerId);
     if (liveMap.getLayer(livePlumeFillLayerId)) liveMap.removeLayer(livePlumeFillLayerId);
     if (liveMap.getSource(livePlumeSourceId)) liveMap.removeSource(livePlumeSourceId);
+    if (getActiveIncident()) void showLiveInitialIsolation();
+    else removeInitialIsolationLayers(liveMap);
     return;
   }
+  removeInitialIsolationLayers(liveMap);
   setText('live-plume-status', 'Plume Overlay Active');
   syncLiveMapOperationalStatuses();
   if (liveMap.getSource(livePlumeSourceId)) {
@@ -20288,7 +21654,26 @@ function initializeLiveMap(context = {}) {
   }
   setText('live-map-incident-name', effectiveContext?.planningPlan?.name || incident?.incidentName || 'Planning Map');
   setText('live-map-mode', effectiveContext?.planningPlan ? (effectiveContext.responseLayout ? 'Response Layout' : 'Pre-Plan Location') : (incident ? 'Active Incident' : 'Planning Mode'));
+  const previousLiveMapIncidentId = liveMapState.incidentId || null;
   liveMapState.incidentId = incident?.incidentId || null;
+  // An active incident owns the map view: center on the incident location the
+  // first time the map is opened for it, and show its current plume overlay
+  // once per plume run (a responder can still turn the layer off afterwards).
+  const incidentLat = Number(incident?.latitude);
+  const incidentLon = Number(incident?.longitude);
+  const incidentHasLocation = Boolean(incident) && Number.isFinite(incidentLat) && Number.isFinite(incidentLon)
+    && !(incidentLat === 0 && incidentLon === 0);
+  const centerOnIncident = !planningCoordinates && incidentHasLocation
+    && previousLiveMapIncidentId !== liveMapState.incidentId;
+  if (centerOnIncident) {
+    liveMapState.mapCenter = [incidentLon, incidentLat];
+    liveMapState.zoom = 14;
+  }
+  const currentIncidentOverlay = incident ? readLatestPlumeOverlay() : null;
+  if (currentIncidentOverlay?.id && liveMapState.plumeAutoShownFor !== currentIncidentOverlay.id) {
+    liveMapState.activeLayers.plume = true;
+    liveMapState.plumeAutoShownFor = currentIncidentOverlay.id;
+  }
   const container = document.getElementById('live-gis-map');
   observeLiveMapContainer(container);
   if (!liveMap) {
@@ -20344,6 +21729,9 @@ function initializeLiveMap(context = {}) {
     liveMap.on('load', () => {
       document.querySelector('.live-map-stage')?.classList.add('map-ready');
       setText('live-map-status', 'Live Map ready.');
+      // style.load can fire before the style reports loaded; re-apply saved
+      // overlays (including the incident plume) once the map is fully ready.
+      restoreLiveMapOverlays();
     });
     liveMap.on('error', (event) => {
       if (liveRadarController?.ownsSource(event?.sourceId)) {
@@ -20395,6 +21783,9 @@ function initializeLiveMap(context = {}) {
   ['icp', 'entry', 'decon', 'staging', 'medical', 'trafficCams'].forEach((layer) => {
     if (layer !== 'monitors' && liveMapState.activeLayers[layer]) ensureLiveLayerMarker(layer);
   });
+  if (centerOnIncident && liveMap?.loaded?.()) {
+    liveMap.jumpTo({ center: liveMapState.mapCenter, zoom: liveMapState.zoom });
+  }
   updateLiveMapPanels();
   syncLiveMapOperationalStatuses();
   restoreLiveMapOverlays();
@@ -20425,10 +21816,12 @@ function initializeLiveMap(context = {}) {
     setLiveMapGpsStatus('loading');
     setText('live-map-status', 'Locating current GPS position…');
     getCurrentGps().then((gps) => {
-      liveMap.jumpTo({ center: [gps.lon, gps.lat], zoom: Math.max(liveMap.getZoom(), 15) });
+      // Keep an active incident's location in view; the responder GPS marker
+      // is still shown so position relative to the scene is visible.
+      if (!incidentHasLocation) liveMap.jumpTo({ center: [gps.lon, gps.lat], zoom: Math.max(liveMap.getZoom(), 15) });
       updateLiveMapGpsMarker(gps);
       setLiveMapGpsStatus('live');
-      saveLiveMapState('Map centered on current GPS position.');
+      saveLiveMapState(incidentHasLocation ? 'Map centered on the incident. Your GPS position is marked.' : 'Map centered on current GPS position.');
       void fetchWeatherSources(gps.lat, gps.lon).then(({ openMeteo, nws }) => {
         latestPlumeWeather = selectPlumeWeather(openMeteo, nws);
       }).catch(() => {});
@@ -20770,6 +22163,7 @@ window.HazMatIQ.hazardProfileLegacy = {
   openStarterHazard,
   renderChemicalProfile,
   renderStarterHazardTab,
+  setHazardProfilePane,
 };
 window.HazMatIQ.showChemicalSelectionPrompt = showChemicalSelectionPrompt;
 

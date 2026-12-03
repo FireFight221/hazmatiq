@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { offlineWorker } from './pwa.js';
+import { appVersion, offlineWorker, stampBuild } from './pwa.js';
 import { accessGuard, accessRoutes, accountForRequest } from './access.js';
 // Hono REST API for the Hazmat Response Support backend.
 //
@@ -22,18 +22,23 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { logger } from "hono/logger";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { compress } from "hono/compress";
 import { asc, eq, inArray, or, sql } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createIcsTemplate, fillIcsPdf } from './ics-pdf.js';
+import { commandNotesText, formatNoteTimestamp } from './command-notes.js';
 import { recordedIcsValue } from "./ics-prefill.js";
 import { PDFTextField } from "pdf-lib";
 import { getDb } from "./db.js";
 import * as schema from "./schema.js";
 import { NIOSH_IDENTITY_STATUS, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
 import { reviewedSourceLinksForMaster } from "./chemical-companion/reviewed-source-links.js";
-import { runPlume } from "../../src/lib/model/plume.js";
+import { plumeConfidenceHalfAngleDeg, runPlume } from "../../src/lib/model/plume.js";
+import { ALOHA_ROUGHNESS_PRESETS_M, ALOHA_TECH_DOC_REFERENCE, ALOHA_MIN_RELEASE_DURATION_SEC, alohaStabilityClass, clampReleaseDuration, type StabilityDetermination } from "../../src/lib/model/alohaMethod.js";
+import { selectHeavyGasModel } from "../../src/lib/model/heavyGasSelection.js";
+import { DEGADIS_MODEL_VERSION, DEGADIS_PRIMARY_SOURCE_RADIUS_M, DEGADIS_REFERENCE, DEGADIS_TOXIC_AVERAGING_TIME_SEC, degadisAvailable, runDegadis, type DegadisResult } from "./degadis.js";
 import { PlumeInputs } from "../../src/lib/schema/plume.js";
 import { aeglThresholdBands, selectVerifiedAeglEndpoint } from "../../src/lib/model/plume-endpoints.js";
 import { determinePlumeStatus } from "../../src/lib/model/plume-status.js";
@@ -41,14 +46,12 @@ import { PLUME_MODEL_MODES, plumeModelModeLabel } from "../../src/lib/model/plum
 import { selectPlumeModelFamily } from "../../src/lib/model/plumeModelSelector.js";
 import { validatePlumeWeather } from "../../src/lib/model/plumeWeatherValidation.js";
 import { validateSourceStrength } from "../../src/lib/model/sourceStrengthValidation.js";
-import { calculateReleaseRate, simulateTankDischarge, type ReleasePhase, type ReleaseRateMode } from "../../src/lib/model/releaseRate.js";
-import { ALOHA_MIN_RELEASE_DURATION_SEC, ALOHA_ROUGHNESS_PRESETS_M, clampReleaseDuration } from "../../src/lib/model/alohaMethod.js";
-import { selectHeavyGasModel } from "../../src/lib/model/heavyGasSelection.js";
-import { denseGasScreen } from "../../src/lib/model/denseGasBritterMcQuaid.js";
-import { DEGADIS_MODEL_VERSION, DEGADIS_PRIMARY_SOURCE_RADIUS_M, degadisAvailable, runDegadis, type DegadisResult } from "./degadis.js";
+import { calculateReleaseRate, RELEASE_RATE_REFERENCES, simulateTankDischarge, type ReleasePhase, type ReleaseRateMode } from "../../src/lib/model/releaseRate.js";
+import { denseGasScreen, windShiftHalfAngleDeg, type DenseGasLevel } from "../../src/lib/model/denseGasBritterMcQuaid.js";
 import { ERG_TABLE_1, getErgAdditionalTables, getErgContainerDistances, lookupErgGuideInitialIsolation } from "../../src/data/erg.js";
 import { molecularWeightOf } from "../../src/data/molecular-weight.js";
 import { searchStarterHazards } from "../../src/lib/hazard-id/hazardSearch.js";
+import { UNKNOWN_SUBSTANCE_ID, matchesUnknownSubstanceQuery, unknownSubstanceProfile, unknownSubstanceSearchResult } from "../../src/lib/hazard-id/unknownSubstanceProtocol.js";
 import { starterHazardProfile } from "../../src/lib/hazard-id/hazardProfileAdapter.js";
 import type { HazardIdLane } from "../../src/lib/hazard-id/hazardTypes.js";
 import { lookupCriticalInfrastructure, type ThreatZoneFeature } from "./critical-infrastructure.js";
@@ -212,16 +215,36 @@ function plumeBlockedFields(display = "Cannot Plot — Missing Required Data") {
 
 const app = new Hono();
 app.use(logger(safeRequestLogger));
+// Gzip text responses (JSON, JS, CSS, HTML). Incident lists and chemical
+// profiles are large JSON payloads; on small hosts compression is the
+// difference between sub-second and multi-second Hazard Profile loads.
+app.use(compress({ threshold: 1024 }));
+// Versioned static assets are safe to cache in the browser. Images are
+// revalidated daily; scripts/styles carry ?v= cache-busting query strings.
+app.use("/assets/*", async (c, next) => {
+  await next();
+  if (c.res.ok && !c.res.headers.has("Cache-Control")) c.header("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
+});
 app.use("/api/*", accessGuard);
 app.route("/api/auth", accessRoutes);
 app.use("/service-worker.js", async (c, next) => { c.header("Cache-Control", "no-cache"); await next(); });
 const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDirectory = path.join(serverDirectory, "public");
 const publicIndexPath = path.join(publicDirectory, "index.html");
-const serveHazardIdWorkspace = async (c: Context) =>
-  c.html(await readFile(publicIndexPath, "utf8"));
+const serveHazardIdWorkspace = async (c: Context) => {
+  const { build } = await appVersion(publicDirectory);
+  c.header("Cache-Control", "no-cache");
+  return c.html(stampBuild(await readFile(publicIndexPath, "utf8"), build));
+};
+app.get("/", serveHazardIdWorkspace);
+app.get("/index.html", serveHazardIdWorkspace);
 app.get("/hazard-id", serveHazardIdWorkspace);
 app.get("/chemical-id", serveHazardIdWorkspace);
+// Open tabs poll this to detect a new deploy; never cached.
+app.get("/app-version.json", async (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json(await appVersion(publicDirectory));
+});
 app.get("/service-worker.js", async (c) => {
   c.header("Content-Type", "text/javascript; charset=utf-8");
   return c.body(await offlineWorker(publicDirectory));
@@ -264,9 +287,12 @@ const icsForms = [
   ["208", "ICS 208 Safety Message / Plan", "ics-208.pdf"],
   ["208HM", "ICS 208HM Site Safety and Control Plan", "ics-208hm.pdf"],
   ["209", "ICS 209 Incident Status Summary", "ics-209.pdf"],
+  ["213RR", "ICS 213RR Resource Request Message", "ics-213rr.pdf"],
   ["214", "ICS 214 Activity Log", "ics-214.pdf"],
   ["215", "ICS 215 Operational Planning Worksheet", "ics-215.pdf"],
   ["215A", "ICS 215A IAP Safety Analysis", "ics-215a.pdf"],
+  // Local EMERGENZ sheet (not a FEMA form): incident header + one notes box.
+  ["NOTES", "Command Notes", "command-notes.pdf"],
 ] as const;
 
 function getIcsForm(formId: string) {
@@ -371,14 +397,28 @@ function chemicalSafetyForIcs(incident: Record<string, unknown>) {
   ].filter(Boolean).join("\n").slice(0, 1800);
 }
 
+function protectionLevelForIcs(incident: Record<string, unknown>, profile: Record<string, unknown>) {
+  const recommendation = profileSection(profile, "ppeRecommendation");
+  const fromProfile = typeof recommendation.displayLabel === "string" ? recommendation.displayLabel.trim() : "";
+  if (fromProfile) return fromProfile;
+  const summary = incident.ppeSummary && typeof incident.ppeSummary === "object" ? incident.ppeSummary as Record<string, unknown> : {};
+  const items = Array.isArray(summary.items) ? summary.items : [];
+  const first = items.find((item) => typeof item === "string" && /level\s+[abcd]\b/i.test(item));
+  return typeof first === "string" ? first.replace(/^Recommended protection level:\s*/i, "").trim() : "";
+}
+
 function chemicalMitigationsForIcs(incident: Record<string, unknown>) {
   const profile = incidentChemicalProfile(incident);
   const ppe = profileSection(profile, "ppeRespiratory");
   const decon = profileSection(profile, "decon");
   const medical = profileSection(profile, "medical");
+  const level = protectionLevelForIcs(incident, profile);
   return [
+    level && `Required protection level: ${level}`,
     profileText(ppe.bestMatch) && `PPE best match: ${profileText(ppe.bestMatch)}`,
-    profileText(ppe.respiratorRecommendations) && `Respiratory: ${profileText(ppe.respiratorRecommendations, 450)}`,
+    // Source product lists can include air-purifying cartridges; the
+    // protection level above governs whether any APR may be used.
+    profileText(ppe.respiratorRecommendations) && `Respirator products listed in source (use only as permitted by the protection level): ${profileText(ppe.respiratorRecommendations, 450)}`,
     profileText(decon.preferredMethod) && `Decon: ${profileText(decon.preferredMethod, 350)}`,
     profileText(decon.patientVictimDecon) && `Patient decon: ${profileText(decon.patientVictimDecon, 500)}`,
     profileText(decon.runoffContainment) && `Runoff: ${profileText(decon.runoffContainment, 300)}`,
@@ -436,6 +476,16 @@ function automaticIcsValue(fieldName: string, incident: Record<string, unknown>,
   const medical = profileSection(profile, "medical");
   if (/^(1)?incidentname\d*$/.test(normalized)) return textValue(incident.incidentName);
   if (/^(2)?incidentnumber\d*$/.test(normalized)) return textValue(incident.incidentNumber);
+  if (formId === "NOTES") {
+    if (normalized === "3datetimeprepared") return formatNoteTimestamp(Date.now(), incident.clientTimeZone || incident.timeZone);
+    if (normalized === "5primarymaterialsorhazards") {
+      // One line on this sheet: identity only (name, CAS, UN/NA, ERG guide).
+      const material = [chemicalIdentityForIcs(incident), incident.quantity].map(textValue).filter(Boolean).join(" · ");
+      return material.split(" · ").slice(0, 4).join(" · ");
+    }
+    if (normalized === "7incidentcommander") return textValue(incident.commanderName);
+    if (normalized === "9commandnotes") return commandNotesText(incident);
+  }
   if (normalized === "datefrom") return textValue(incident.startDate);
   if (normalized === "timefrom") return textValue(incident.startTime);
   if (normalized === "dateto") return textValue(incident.completedDate);
@@ -582,7 +632,11 @@ app.get("/api/hazards/search", (c) => {
   if (lane !== "CBRNE_CWA" && lane !== "RADIOLOGICAL") {
     return c.json({ error: "lane must be CBRNE_CWA or RADIOLOGICAL", results: [] }, 400);
   }
-  return c.json({ lane, results: searchStarterHazards(lane, query) });
+  const results = searchStarterHazards(lane, query);
+  // Unknown / white-powder protocol (ERG 111 + FBI-DHS-CDC guidance) is
+  // offered first in the CBRNE lane for unknown-material searches.
+  if (lane === "CBRNE_CWA" && matchesUnknownSubstanceQuery(query)) results.unshift(unknownSubstanceSearchResult(lane));
+  return c.json({ lane, results });
 });
 
 app.get("/api/hazards/:lane/:id/profile", (c) => {
@@ -590,6 +644,7 @@ app.get("/api/hazards/:lane/:id/profile", (c) => {
   if (lane !== "CBRNE_CWA" && lane !== "RADIOLOGICAL") {
     return c.json({ error: "Chemical profiles use the existing Chemical Companion endpoint" }, 400);
   }
+  if (lane === "CBRNE_CWA" && c.req.param("id") === UNKNOWN_SUBSTANCE_ID) return c.json(unknownSubstanceProfile());
   const profile = starterHazardProfile(lane, c.req.param("id"));
   return profile ? c.json(profile) : c.json({ error: "not found" }, 404);
 });
@@ -919,56 +974,111 @@ app.get("/api/plume/availability", async (c) => {
   });
 });
 
+// Lower explosive limit as a volume fraction, read from the Chemical Companion
+// "LEL / UEL" display value (e.g. "2.1 % / 10.8 %"). Null when not published.
+function lowerExplosiveFraction(lelUel: unknown): number | null {
+  const match = String(lelUel ?? "").match(/^\s*([\d.]+)\s*%/);
+  const percent = match ? Number(match[1]) : NaN;
+  return Number.isFinite(percent) && percent > 0 && percent < 100 ? percent / 100 : null;
+}
+
+function denseGasLevelsFor(lelUel: unknown): DenseGasLevel[] {
+  const levels: DenseGasLevel[] = [];
+  const lel = lowerExplosiveFraction(lelUel);
+  if (lel) {
+    levels.push({ id: "lel", label: `LEL ${(lel * 100).toFixed(1)}%`, volumeFraction: lel });
+    levels.push({ id: "half-lel", label: `50% LEL ${(lel * 50).toFixed(2)}%`, volumeFraction: lel / 2 });
+  }
+  levels.push({ id: "one-percent", label: "1% (10,000 ppm)", volumeFraction: 0.01 });
+  levels.push({ id: "dense-limit", label: "0.2% (2,000 ppm) dense-gas limit", volumeFraction: 0.002 });
+  const seen = new Set<number>();
+  return levels.filter((level) => (seen.has(level.volumeFraction) ? false : (seen.add(level.volumeFraction), true)));
+}
+
 app.post("/api/plume/release-rate", async (c) => {
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
-  const record = body || {};
-  const chemicalId = String(record.chemicalId ?? "");
+  if (!body) return c.json({ ok: false, error: "invalid request" }, 400);
+  const chemicalId = String(body.chemicalId ?? "");
   const profile = /^\d+$/.test(chemicalId) ? queryChemicalProfile(chemicalId) : null;
-  const phase: ReleasePhase = record.phase === "liquid" || record.phase === "two-phase" ? record.phase : "gas";
-  const releaseRateMode: ReleaseRateMode = record.releaseRateMode === "variable" ? "variable" : "fixed";
+  const molecularWeight = numericValue(body.molecularWeight) ?? numericValue(profile?.properties?.molecularWeight);
+  const liquidDensityGcm3 = numericValue(body.liquidDensityGcm3) ?? numericValue(profile?.properties?.liquidDensity);
+  const phase: ReleasePhase = body.phase === "liquid" || body.phase === "two-phase" ? body.phase : "gas";
+  const releaseRateMode: ReleaseRateMode = body.releaseRateMode === "variable" ? "variable" : "fixed";
   const shared = {
     phase,
-    holeDiameterIn: numericValue(record.holeDiameterIn) ?? 0,
-    tankPressurePsig: numericValue(record.tankPressurePsig) ?? -1,
-    tankTempF: numericValue(record.tankTempF) ?? undefined,
-    molecularWeight: numericValue(record.molecularWeight) ?? numericValue(profile?.properties?.molecularWeight) ?? undefined,
-    heatCapacityRatio: numericValue(record.heatCapacityRatio) ?? undefined,
-    liquidDensityGcm3: numericValue(record.liquidDensityGcm3) ?? numericValue(profile?.properties?.liquidDensity) ?? undefined,
-    liquidHeadFt: numericValue(record.liquidHeadFt) ?? undefined,
-    dischargeCoefficient: numericValue(record.dischargeCoefficient) ?? undefined,
-    availableQuantityLb: numericValue(record.availableQuantityLb) ?? undefined,
-    latentHeatJPerKg: numericValue(record.latentHeatJPerKg) ?? undefined,
-    vaporSpecificVolumeM3PerKg: numericValue(record.vaporSpecificVolumeM3PerKg) ?? undefined,
-    liquidSpecificVolumeM3PerKg: numericValue(record.liquidSpecificVolumeM3PerKg) ?? undefined,
-    heatCapacityJPerKgK: numericValue(record.heatCapacityJPerKgK) ?? undefined,
-    pipeLengthM: numericValue(record.pipeLengthM) ?? undefined,
-    quality: numericValue(record.quality) ?? undefined,
+    holeDiameterIn: Number(body.holeDiameterIn),
+    tankPressurePsig: Number(body.tankPressurePsig),
+    tankTempF: numericValue(body.tankTempF) ?? undefined,
+    molecularWeight: molecularWeight ?? undefined,
+    heatCapacityRatio: numericValue(body.heatCapacityRatio) ?? undefined,
+    liquidDensityGcm3: liquidDensityGcm3 ?? undefined,
+    liquidHeadFt: numericValue(body.liquidHeadFt) ?? undefined,
+    dischargeCoefficient: numericValue(body.dischargeCoefficient) ?? undefined,
+    availableQuantityLb: numericValue(body.availableQuantityLb) ?? undefined,
+    latentHeatJPerKg: numericValue(body.latentHeatJPerKg) ?? undefined,
+    vaporSpecificVolumeM3PerKg: numericValue(body.vaporSpecificVolumeM3PerKg) ?? undefined,
+    liquidSpecificVolumeM3PerKg: numericValue(body.liquidSpecificVolumeM3PerKg) ?? undefined,
+    heatCapacityJPerKgK: numericValue(body.heatCapacityJPerKgK) ?? undefined,
+    pipeLengthM: numericValue(body.pipeLengthM) ?? undefined,
+    quality: numericValue(body.quality) ?? undefined,
   };
   const result = releaseRateMode === "variable"
     ? simulateTankDischarge({
       ...shared,
       releaseRateMode,
-      availableQuantityKg: numericValue(record.availableQuantityKg) ?? undefined,
-      tankVolumeM3: numericValue(record.tankVolumeM3) ?? undefined,
-      tankCrossSectionM2: numericValue(record.tankCrossSectionM2) ?? undefined,
-      timeStepSec: numericValue(record.timeStepSec) ?? undefined,
-      maxDurationSec: numericValue(record.maxDurationSec) ?? undefined,
+      availableQuantityKg: numericValue(body.availableQuantityKg) ?? undefined,
+      tankVolumeM3: numericValue(body.tankVolumeM3) ?? undefined,
+      tankCrossSectionM2: numericValue(body.tankCrossSectionM2) ?? undefined,
+      timeStepSec: numericValue(body.timeStepSec) ?? undefined,
+      maxDurationSec: numericValue(body.maxDurationSec) ?? undefined,
     })
     : calculateReleaseRate(shared);
   return c.json({
     ...result,
     chemical: profile ? { id: chemicalId, name: profile.header.name } : null,
     propertiesUsed: {
-      molecularWeight: phase === "gas" || phase === "two-phase" ? shared.molecularWeight : null,
-      liquidDensityGcm3: phase === "liquid" ? shared.liquidDensityGcm3 : null,
-      source: profile ? "Chemical Companion master record" : "User entry",
+      molecularWeight: phase === "gas" || phase === "two-phase" ? molecularWeight : null,
+      liquidDensityGcm3: phase === "liquid" ? liquidDensityGcm3 : null,
+      source: profile ? "Chemical Companion master record (unchanged)" : "User entry",
     },
+    modelStatus: "Planning Estimate",
+    validationStatus: "Not independently validated",
+    references: RELEASE_RATE_REFERENCES,
   }, result.ok ? 200 : 422);
 });
 
 app.post("/api/plume/run", async (c) => {
   const db = getDb();
   const body = await c.req.json().catch(() => null);
+  // ALOHA 4.2.1: stability class from 10 m wind, location, time and cloud cover.
+  let stabilityDetermination: StabilityDetermination | null = null;
+  if (body && typeof body === "object") {
+    const record = body as Record<string, unknown>;
+    const autoRequested = record.stabilityMode === "auto" || record.stabilityClass === "auto";
+    if (autoRequested) {
+      const lat = Number(record.lat);
+      const lng = Number(record.lng);
+      const wind = Number(record.windSpeedMps);
+      const observed = typeof record.weatherObservationTime === "string" && Number.isFinite(Date.parse(record.weatherObservationTime))
+        ? new Date(record.weatherObservationTime)
+        : new Date();
+      if (Number.isFinite(lat) && Number.isFinite(lng) && Number.isFinite(wind) && wind > 0) {
+        const cloud = record.cloudCoverPct === null || record.cloudCoverPct === undefined || record.cloudCoverPct === ""
+          ? null
+          : Number(record.cloudCoverPct);
+        stabilityDetermination = alohaStabilityClass({
+          windSpeed10mMps: wind,
+          latDeg: lat,
+          lonDeg: lng,
+          observationTime: observed,
+          cloudCoverPct: Number.isFinite(cloud as number) ? cloud : null,
+        });
+        record.stabilityClass = stabilityDetermination.stabilityClass;
+      } else if (record.stabilityClass === "auto") {
+        record.stabilityClass = undefined;
+      }
+    }
+  }
   const parsed = PlumeInputs.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: "invalid plume inputs", issues: parsed.error.issues, ...plumeBlockedFields() }, 400);
@@ -1231,6 +1341,8 @@ app.post("/api/plume/run", async (c) => {
       releaseRateMode: bodyRecord.releaseRateMode === "variable" ? "variable" : inputs.releaseRateMode,
       releaseRateProfile,
     });
+    // ALOHA 4.4.1: choose Gaussian or Heavy Gas (DEGADIS) from the critical
+    // Richardson number. Gases not denser than air always use the Gaussian model.
     const isContinuous = inputs.releaseKind === "plume";
     const heavyGasDurationSec = isContinuous
       ? clampReleaseDuration(numericValue(bodyRecord.releaseDurationSec) ?? inputs.durationSec)
@@ -1252,7 +1364,7 @@ app.post("/api/plume/run", async (c) => {
     let heavyGasFallbackReason: string | null = null;
     if (heavyGasSelection.model === "heavy-gas") {
       if (!degadisAvailable()) {
-        heavyGasFallbackReason = "The EPA DEGADIS executable is not installed on this server; the ALOHA-method Gaussian footprint is shown instead and must not be interpreted as a heavy-gas result.";
+        heavyGasFallbackReason = "The DEGADIS heavy-gas executables are not installed on this server; the neutral-gas Gaussian footprint is shown instead.";
       } else {
         try {
           degadis = await runDegadis({
@@ -1269,7 +1381,7 @@ app.post("/api/plume/run", async (c) => {
             title: `${companionProfile.header.name} ${companionCas}`,
           });
         } catch (error) {
-          heavyGasFallbackReason = `The EPA DEGADIS run did not complete (${error instanceof Error ? error.message : "unknown error"}); the ALOHA-method Gaussian footprint is shown instead.`;
+          heavyGasFallbackReason = `The DEGADIS heavy-gas run did not complete (${error instanceof Error ? error.message : "unknown error"}); the neutral-gas Gaussian footprint is shown instead.`;
         }
       }
     }
@@ -1277,51 +1389,114 @@ app.post("/api/plume/run", async (c) => {
       const byKey = new Map(degadis.footprints.map((footprint) => [footprint.key, footprint]));
       result.isopleths = thresholds.map((band) => {
         const footprint = byKey.get(`${band.kind}-${band.level}`);
-        return footprint ? {
+        return {
           thresholdKind: band.kind,
           thresholdLevel: band.level,
-          polygon: footprint.polygon,
-          maxDownwindM: footprint.maxDownwindM,
-          maxCrosswindM: footprint.maxCrosswindM,
-          rangeTruncated: footprint.rangeTruncated,
-        } : { thresholdKind: band.kind, thresholdLevel: band.level, polygon: [], maxDownwindM: 0, maxCrosswindM: 0, rangeTruncated: false };
+          polygon: footprint?.polygon ?? [],
+          maxDownwindM: footprint?.maxDownwindM ?? 0,
+          maxCrosswindM: footprint?.maxCrosswindM ?? 0,
+          rangeTruncated: footprint?.rangeTruncated ?? false,
+        };
       });
       result.centerline = degadis.centerline;
       result.modelName = `${DEGADIS_MODEL_VERSION} heavy-gas dispersion (ALOHA 4.4 method)`;
-      result.limitations = [...new Set([
-        ...result.limitations.filter((item) => !/neutral|dense-gas/i.test(item)),
-        `DEGADIS heavy-gas output uses an isothermal ground-level source with a ${DEGADIS_PRIMARY_SOURCE_RADIUS_M} m primary source radius; cold, flashing, or aerosol releases require the two-phase source workflow and are not substituted here.`,
-      ])];
+      result.limitations = [
+        ...result.limitations.filter((item) => !/Neutrally buoyant gas only|Does not model dense-gas slumping|Threat zones use the maximum ground-level concentration over time/i.test(item)),
+        "Heavy-gas footprint from EPA DEGADIS 2.1: gravity slumping, the source gas blanket, upwind and crosswind spreading, and stable-layer entrainment are modeled.",
+        `The release is treated as an isothermal, ground-level area source at ambient temperature with a ${DEGADIS_PRIMARY_SOURCE_RADIUS_M} m primary radius; DEGADIS forms the gas blanket. Cold, flashing or aerosol releases (for example liquefied chlorine or ammonia) are colder and denser than modeled and can travel farther near the ground.`,
+        "Jet momentum, elevated releases, terrain, buildings, pooling in low areas and chemical reactions are not modeled by DEGADIS.",
+        `Threat zones use the maximum concentration over time from DEGADIS sorted transient output, with a ${DEGADIS_TOXIC_AVERAGING_TIME_SEC / 60}-minute averaging time for toxic levels (ALOHA 4.4.4).`,
+        ...(inputs.releaseHeightM > 0 ? [`Release height ${inputs.releaseHeightM} m was entered; DEGADIS treats every dense-gas release as ground level.`] : []),
+      ];
     }
-    const denseGas = !degadis && heavyGasSelection.model === "heavy-gas" && isContinuous
+    // ALOHA Technical Documentation 4.5.3 gives alpha = arctan(2 sigma-y / 300 U3).
+    // Read with Briggs sigma-y, that angle barely changes with wind speed, while
+    // the ALOHA User's Manual states the lines widen as wind drops and form a
+    // circle near 1 m/s. The wider of the two is used so light-wind uncertainty
+    // is never understated.
+    const documentedAngle = plumeConfidenceHalfAngleDeg(inputs);
+    const lightWindAngle = windShiftHalfAngleDeg(inputs.windSpeedMps);
+    const windShift = {
+      halfAngleDeg: Number(Math.max(documentedAngle, lightWindAngle).toFixed(1)),
+      documentedHalfAngleDeg: Number(documentedAngle.toFixed(1)),
+      lightWindHalfAngleDeg: lightWindAngle,
+      basis: "Wind-direction confidence lines (about 95%): the wider of alpha = arctan(2 sigma-y / 300 U3) (ALOHA 5.4.4 Technical Documentation 4.5.3) and a light-wind widening that reflects the ALOHA User's Manual (lines widen as wind drops and form a circle near 1 m/s).",
+      source: ALOHA_TECH_DOC_REFERENCE,
+    };
+    const stability = stabilityDetermination
+      ? { mode: "auto", method: "ALOHA 5.4.4 Technical Documentation 4.2.1, Table 10", ...stabilityDetermination }
+      : { mode: "manual", stabilityClass: inputs.stabilityClass, method: "Operator-selected stability class" };
+    const denseGas = !degadis && heavyGasSelection.model === "heavy-gas" && inputs.releaseKind === "plume" && inputs.releaseRateKgPerSec
       ? denseGasScreen({
-        releaseRateKgPerSec: heavyGasRate,
-        molecularWeight: Number(inputs.molecularWeight),
+        releaseRateKgPerSec: inputs.releaseRateKgPerSec,
+        molecularWeight: inputs.molecularWeight ?? numericValue(companionProfile.properties.molecularWeight) ?? 0,
         windSpeedMps: inputs.windSpeedMps,
         ambientTempC: inputs.tempC,
-        releaseDurationSec: heavyGasDurationSec,
-        levels: thresholds.map((band) => ({ id: `${band.kind}-${band.level}`, label: `${band.kind}-${band.level}`, volumeFraction: band.valuePpm * 1e-6 })),
+        releaseDurationSec: numericValue(bodyRecord.releaseDurationSec) ?? undefined,
+        levels: denseGasLevelsFor(companionProfile.properties.lelUel),
       })
       : null;
-    const effectiveModelFamily = degadis ? "Heavy gas / dense gas" : modelSelection.modelFamily;
-    const confidenceLevel = weather.status === "Requires Review" || modelSelection.status === "Requires Review"
+    const heavyGas = {
+      selection: heavyGasSelection,
+      applied: Boolean(degadis),
+      model: degadis ? DEGADIS_MODEL_VERSION : null,
+      reference: DEGADIS_REFERENCE,
+      fallbackReason: heavyGasFallbackReason,
+      sourceBlanketRadiusM: degadis?.sourceBlanketRadiusM ?? null,
+      frictionVelocityMps: degadis?.frictionVelocityMps ?? heavyGasSelection.frictionVelocityMps,
+      moninObukhovLengthM: degadis?.moninObukhovLengthM ?? null,
+      releaseDurationSec: heavyGasDurationSec,
+      inputsUsed: degadis?.inputsUsed ?? null,
+      buildValidation: "This DEGADIS build reproduces the EPA reference outputs for the Burro 9 LNG field trial (steady-state and transient) and the Enid, Oklahoma ammonia example (server/vendor/degadis/testcases).",
+    };
+    const effectiveSelection = degadis
+      ? {
+        ...modelSelection,
+        modelFamily: "Heavy gas / dense gas" as const,
+        calculationApproach: `Heavy-gas dispersion with ${DEGADIS_MODEL_VERSION} (critical Richardson number ${heavyGasSelection.richardsonNumber?.toFixed(1)}; ALOHA 4.4.1)`,
+        status: "Planning Estimate" as const,
+        supported: true,
+        assumptions: [
+          `Critical Richardson number ${heavyGasSelection.richardsonNumber?.toFixed(1)} (at least 1): the Heavy Gas model applies (ALOHA 4.4.1).`,
+          "Isothermal ground-level release at ambient temperature; DEGADIS computes the source gas blanket, slumping and dense-cloud dispersion.",
+        ],
+        limitations: [],
+      }
+      : heavyGasSelection.denserThanAir && heavyGasSelection.model === "gaussian"
+        ? {
+          ...modelSelection,
+          modelFamily: (inputs.releaseKind === "puff" ? "Instantaneous / puff release" : "Gaussian neutral gas") as typeof modelSelection.modelFamily,
+          calculationApproach: "Gaussian dispersion (ALOHA 4.3); the gas is heavier than air but passive at this release rate and wind",
+          status: "Planning Estimate" as const,
+          supported: true,
+          assumptions: [heavyGasSelection.reason],
+          limitations: [],
+        }
+        : !heavyGasSelection.denserThanAir
+          ? {
+            ...modelSelection,
+            modelFamily: (inputs.releaseKind === "puff" ? "Instantaneous / puff release" : "Gaussian neutral gas") as typeof modelSelection.modelFamily,
+            calculationApproach: "Gaussian dispersion (ALOHA 4.3); gas is not denser than air",
+            status: "Planning Estimate" as const,
+            supported: true,
+            assumptions: [heavyGasSelection.reason, "Buoyant plume rise is not modeled; ground-level concentrations from a lighter-than-air gas are conservative (ALOHA does the same)."],
+            limitations: [],
+          }
+          : modelSelection;
+    const confidenceLevel = weather.status === "Requires Review" || effectiveSelection.status === "Requires Review"
       ? "Requires Review"
       : "Planning Only";
     const assumptions = [...new Set([
-      ...modelSelection.assumptions,
+      ...effectiveSelection.assumptions,
       "Chemical identity and AEGL endpoint are linked by exact Chemical Companion master record and CAS number.",
       "Constant wind, stability, and roughness are applied across the displayed footprint.",
       "Terrain elevation, buildings, chemical reactions, deposition, and topographic channeling are not calculated.",
     ])];
     const limitations = [...new Set([
       ...result.limitations,
-      ...modelSelection.limitations.filter((item) => !degadis || !/dense gas|neutral-gas|not fully validated|not explicitly modeled/i.test(item)),
+      ...effectiveSelection.limitations,
       ...sourceStrength.sourceStrengthLimitations,
       ...weather.limitations,
-      ...(heavyGasSelection.model === "heavy-gas" ? [heavyGasSelection.reason] : []),
-      ...(heavyGasFallbackReason ? [heavyGasFallbackReason] : []),
-      ...(degadis ? ["Heavy-gas footprint is from the EPA DEGADIS 2.1 executable validated against the vendored EPA reference cases."] : []),
-      ...(bodyRecord.releaseRateMode === "variable" ? ["Variable-rate source state is not silently converted to a fixed rate; calculate the tank profile at /api/plume/release-rate before dispersion."] : []),
     ])];
     const fieldVerificationRequirements = [
       "Confirm chemical identity, CAS number, release phase, container, and source strength.",
@@ -1336,7 +1511,7 @@ app.post("/api/plume/run", async (c) => {
       mode: "aegl-plume",
       modelMode: planningModelMode,
       modelModeLabel: plumeModelModeLabel(planningModelMode),
-      modelFamily: effectiveModelFamily,
+      modelFamily: effectiveSelection.modelFamily,
       releaseScenario: sourceStrength.releaseScenario,
       chemical: {
         masterChemicalId,
@@ -1346,18 +1521,11 @@ app.post("/api/plume/run", async (c) => {
         identityStatus: "Verified Chemical Companion Master Record",
       },
       sourceStrength,
-      heavyGas: {
-        selection: heavyGasSelection,
-        applied: Boolean(degadis),
-        model: degadis ? DEGADIS_MODEL_VERSION : null,
-        fallbackReason: heavyGasFallbackReason,
-        sourceBlanketRadiusM: degadis?.sourceBlanketRadiusM ?? null,
-        frictionVelocityMps: degadis?.frictionVelocityMps ?? heavyGasSelection.frictionVelocityMps,
-        releaseDurationSec: heavyGasDurationSec,
-        inputsUsed: degadis?.inputsUsed ?? null,
-      },
-      denseGas,
       weather,
+      windShift,
+      stability,
+      denseGas,
+      heavyGas,
       terrain: {
         status: "Flat-ground assumption",
         elevationM: numericValue(bodyRecord.terrainElevationM),
@@ -1398,7 +1566,7 @@ app.post("/api/plume/run", async (c) => {
         sourceStatus: "Verified Chemical Companion Master Record",
       },
       endpoint,
-      textSummary: `${companionProfile.header.name} (${companionCas}) — ${sourceStrength.releaseScenario}; ${effectiveModelFamily}; EPA AEGL ${endpoint.selectedDurationMinutes}-minute endpoints. Output: ${plumeModelModeLabel(planningModelMode)} (${confidenceLevel}). Verify source strength and weather, and use field monitoring to establish actual boundaries.`,
+      textSummary: `${companionProfile.header.name} (${companionCas}) — ${sourceStrength.releaseScenario}; ${effectiveSelection.modelFamily}; EPA AEGL ${endpoint.selectedDurationMinutes}-minute endpoints. Output: ${plumeModelModeLabel(planningModelMode)} (${confidenceLevel}). Verify source strength and weather, and use field monitoring to establish actual boundaries.`,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "plume calculation blocked";
@@ -2223,7 +2391,7 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
       };
     });
   return c.json({ id: loaded.definition[0], title: loaded.definition[1], pages: loaded.pdf.getPageCount(),
-    format: 'Original FEMA fillable form', fields });
+    format: loaded.definition[0] === "NOTES" ? 'EMERGENZ fillable notes sheet' : 'Original FEMA fillable form', fields });
 });
 
 app.post("/api/ics-forms/:formId/pdf", async (c) => {
@@ -2375,3 +2543,4 @@ app.get("/api/sync/:clientId", async (c) => {
 app.get("/health", (c) => c.json({ ok: true, ts: new Date().toISOString() }));
 
 export default app;
+

@@ -27,7 +27,10 @@
 
   function normalizeIncidentState(incident = legacyApi()?.getActiveIncident?.()) {
     const source = incident && typeof incident === 'object' ? incident : {};
-    const location = [source.facilityName, source.address, source.city, source.state, source.zip].filter(Boolean).join(', ');
+    const location = [source.facilityName, source.address, source.city, source.state, source.zip]
+      .map((part) => String(part ?? '').trim())
+      .filter((part, index, parts) => part && parts.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === index)
+      .join(', ');
     const coordinates = Number.isFinite(Number(source.latitude)) && Number.isFinite(Number(source.longitude))
       ? { latitude: Number(source.latitude), longitude: Number(source.longitude) }
       : null;
@@ -134,6 +137,23 @@
     });
   }
 
+  // Structured operational values (PPE recommendation objects, lists of
+  // protective actions) must reach ICS 208 / 215A as readable text, never as
+  // "[object Object]".
+  function prefillText(value) {
+    if (value === null || value === undefined || value === false) return '';
+    if (Array.isArray(value)) return value.map(prefillText).filter(Boolean).join('; ');
+    if (typeof value === 'object') {
+      const preferred = ['displayLabel', 'summary', 'label', 'title', 'text', 'value', 'recommendation', 'description'];
+      const lead = preferred.map((key) => value[key]).find((item) => typeof item === 'string' && item.trim());
+      const detail = ['items', 'details', 'respiratoryProtection', 'skinProtection', 'eyeFaceProtection']
+        .map((key) => prefillText(value[key])).filter(Boolean).join('; ');
+      if (lead || detail) return [lead, detail].filter(Boolean).join(' — ');
+      return Object.values(value).filter((item) => typeof item === 'string' || typeof item === 'number').map(String).join('; ');
+    }
+    return String(value).trim();
+  }
+
   function buildIcsPrefill(incident = legacyApi()?.getActiveIncident?.()) {
     const state = incident?.raw ? incident : normalizeIncidentState(incident);
     const source = state.raw || {};
@@ -163,7 +183,7 @@
       state.operational.decon,
       tacticalMitigation.entryDecision || tacticalSupport.entryDecision,
       tacticalMitigation.requiredVerification || tacticalSupport.requiredVerification,
-    ].filter(Boolean).join('\n');
+    ].map(prefillText).filter(Boolean).join('\n');
     const tacticalDocumentation = [
       tactical.selectedTacticalMode && `Selected tactical mode: ${tactical.selectedTacticalMode}`,
       tacticalSupport.tacticalPostureSource && `Decision source: ${tacticalSupport.tacticalPostureSource}`,
@@ -191,7 +211,7 @@
     const recordedTimeline = state.reporting.timeline
       .map((event) => [event.changedAt || event.createdAt || event.timestamp, event.type, event.message || event.evidence].filter(Boolean).join(' · '))
       .filter(Boolean);
-    const monitoring = source.monitoringStatus || source.monitoringReadings || source.monitoringLog || '';
+    const monitoring = prefillText(source.monitoringStatus || source.monitoringReadings || source.monitoringLog || '');
     const plumeFacts = state.plume.result
       ? [
           source.plumeSummary,
@@ -390,6 +410,13 @@
     });
   }
 
+  // CBRNE source packs list identifiers as arrays (["2810"]); incident
+  // records, ICS forms and matching all expect a plain string.
+  function identifierText(value) {
+    if (Array.isArray(value)) return value.map((item) => String(item ?? '').trim()).filter(Boolean).join(', ');
+    return value === null || value === undefined ? '' : String(value).trim();
+  }
+
   function propagateHazardToIncident(result, profile) {
     const api = legacyApi();
     const incident = api?.getActiveIncident?.();
@@ -402,8 +429,8 @@
       chemicalCompanionId: normalized.chemicalCompanionId || null,
       cbrneCanonicalId: normalized.cbrneCanonicalId || normalized.canonicalId || null,
       chemicalName: normalized.displayName || '',
-      cas: normalized.cas || identifiers.cas || identifiers.casNumber || '',
-      un: normalized.un || identifiers.un || identifiers.unNaNumbers || '',
+      cas: identifierText(normalized.cas || identifiers.cas || identifiers.casNumber),
+      un: identifierText(normalized.un || identifiers.un || identifiers.unNaNumbers || normalized.unNaNumbers),
       ergGuide: normalized.erg || identifiers.erg || identifiers.ergGuide || '',
       source: 'Chemical / Hazard ID selection',
       identifiedAt: new Date().toISOString(),
@@ -427,23 +454,41 @@
       );
     };
     if (!involvedChemicals.some(sameChemical)) involvedChemicals.push(hazardIdentity);
+    // When the primary hazard changes, never carry the previous chemical's
+    // identifiers, ERG guide, or IDLH forward as fallbacks.
+    // A mismatched canonical id also counts as a replacement so a stale
+    // Chemical Companion id can never survive under a CBRNE agent name.
+    const incidentIds = [incident.selectedChemicalId, incident.chemicalCompanionId, incident.cbrneCanonicalId, incident.canonicalHazardId]
+      .filter((value) => value !== null && value !== undefined && String(value).trim())
+      .map(String);
+    const resultIds = [normalized.chemicalCompanionId, normalized.cbrneCanonicalId, normalized.canonicalId]
+      .filter((value) => value !== null && value !== undefined && String(value).trim())
+      .map(String);
+    const idMismatch = incidentIds.length > 0 && resultIds.length > 0 && !incidentIds.some((id) => resultIds.includes(id));
+    const replacing = idMismatch || Boolean(normalized.displayName && incident.chemicalName
+      && String(normalized.displayName).trim().toLowerCase() !== String(incident.chemicalName).trim().toLowerCase());
+    const prior = replacing ? {} : incident;
     const next = {
       ...incident,
       involvedChemicals,
       chemicalName: normalized.displayName || incident.chemicalName,
-      selectedChemicalId: normalized.chemicalCompanionId ?? incident.selectedChemicalId ?? null,
-      chemicalCompanionId: normalized.chemicalCompanionId ?? incident.chemicalCompanionId ?? null,
-      cbrneCanonicalId: normalized.cbrneCanonicalId || incident.cbrneCanonicalId || null,
-      canonicalHazardId: normalized.canonicalId || incident.canonicalHazardId || null,
+      selectedChemicalId: normalized.chemicalCompanionId ?? prior.selectedChemicalId ?? null,
+      chemicalCompanionId: normalized.chemicalCompanionId ?? prior.chemicalCompanionId ?? null,
+      cbrneCanonicalId: normalized.cbrneCanonicalId || prior.cbrneCanonicalId || null,
+      canonicalHazardId: normalized.canonicalId || prior.canonicalHazardId || null,
       hazardProfileType: normalized.profileType || 'hazard',
-      hazardRoutingLane: normalized.routingLane || result.lane || incident.hazardRoutingLane || '',
-      casNumber: normalized.cas || identifiers.cas || identifiers.casNumber || incident.casNumber || '',
-      unNumber: normalized.un || identifiers.un || identifiers.unNaNumbers || incident.unNumber || '',
-      ergGuide: normalized.erg || identifiers.erg || identifiers.ergGuide || incident.ergGuide || '',
-      idlh: normalized.idlh || identifiers.idlh || viewProfile.idlh || viewProfile.exposures?.idlh || incident.idlh || '',
-      nioshSourceId: normalized.nioshSourceId || viewProfile.niosh?.sourceRecordId || incident.nioshSourceId || '',
-      nioshIdentityStatus: normalized.nioshIdentityStatus || viewProfile.niosh?.status || incident.nioshIdentityStatus || '',
-      hazardClass: normalized.category || incident.hazardClass || '',
+      hazardRoutingLane: normalized.routingLane || result.lane || prior.hazardRoutingLane || '',
+      casNumber: identifierText(normalized.cas || identifiers.cas || identifiers.casNumber) || identifierText(prior.casNumber),
+      unNumber: identifierText(normalized.un || identifiers.un || identifiers.unNaNumbers || normalized.unNaNumbers) || identifierText(prior.unNumber),
+      ergGuide: normalized.erg || identifiers.erg || identifiers.ergGuide || prior.ergGuide || '',
+      idlh: normalized.idlh || identifiers.idlh || viewProfile.idlh || viewProfile.exposures?.idlh || prior.idlh || '',
+      nioshSourceId: normalized.nioshSourceId || viewProfile.niosh?.sourceRecordId || prior.nioshSourceId || '',
+      nioshIdentityStatus: normalized.nioshIdentityStatus || viewProfile.niosh?.status || prior.nioshIdentityStatus || '',
+      hazardClass: normalized.category || prior.hazardClass || '',
+      // The previous chemical's hazard description / sources must never ride
+      // along under a new agent name (audit H1: "Sarin" shown as flammable gas).
+      primaryHazard: viewProfile.header?.hazard || viewProfile.primaryHazard || normalized.category || prior.primaryHazard || '',
+      chemicalSources: replacing ? (viewProfile.sources || viewProfile.header?.sources || []) : incident.chemicalSources,
       chemicalProfile: viewProfile,
       chemicalProfileCapturedAt: new Date().toISOString(),
       sourceStatuses: { ...(incident.sourceStatuses || {}), chemical: normalized.sourceState || NO_DATA },

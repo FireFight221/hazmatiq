@@ -1,6 +1,6 @@
 # EMERGENZ local release review — November 17, 2026
 
-No push or deployment is authorized by this review. The original workspace is preserved.
+This report records verification completed before release authorization. The user subsequently authorized committing and pushing this reviewed candidate to the Render preview branch. The original workspace is preserved.
 
 ## Branch and scope audit
 
@@ -60,7 +60,7 @@ Browser regression checks cover cold contexts and contexts controlled by an inst
 - CMS nursing-home requests still return HTTP 403 here; that source is labeled unavailable. Residential/commercial/doctor-office inventory coverage is still missing, not zero occupancy.
 - No independent ALOHA validation, physical-model adjustment, or 3D change is claimed.
 - A source's HTTP success alone does not establish live radar accuracy or current occupancy.
-- No push has occurred during this review; the live Render SHA is not confirmed.
+- Live Render deployment verification is separate from branch and local-test verification.
 
 ## Final local verification
 
@@ -69,4 +69,4 @@ Browser regression checks cover cold contexts and contexts controlled by an inst
 - Full server run: 105 passed, one five-second Docker/Tier II startup timeout. The same test timed out on the unchanged clean Render baseline. Its complete two-test file passed in isolation with an explicit 15-second timeout (the import case completed in 3.4 seconds). Startup code and its tests were not changed to mask this timing failure.
 - Exact candidate browser on port 3001: Street/Satellite real tiles, native radar zoom at most 7, Radar/Fire/Alerts toggles, pin/geometry/camera preservation, and forced vector-source fallback passed without a worker and under an active worker. A separate controlled reload under the active worker passed too.
 - The representative saved replay passed at 1440 and 390 pixels, including rendered school placement and incident/input invalidation. The originally affected incident remains unidentified.
-- No release commit or push was made. The candidate remains an uncommitted, explicitly scoped diff in the isolated worktree; the user's original dirty workspace remains intact.
+- Release staging and commit occur only in the isolated worktree, using the explicitly reviewed paths. The user's original dirty workspace remains intact.

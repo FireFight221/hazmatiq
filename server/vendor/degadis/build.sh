@@ -34,3 +34,4 @@ link deg3  DEG3 DATTIM ESTRT3 GAMMA GETTS INCGAMMA LIMIT RKGST RUNNAME SERIES SO
 mkdir -p "$OUT"
 cp deg1 deg2s deg2 deg3 "$OUT"/
 echo "DEGADIS executables written to $OUT"
+

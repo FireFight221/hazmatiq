@@ -110,7 +110,6 @@ function variableAlohaMaxConcentration(
   return Math.max(0, ...candidateTimes.map((time) => sources.reduce((sum, { segment, source }) => sum
     + alohaConcentration(source, x, 0, 0, time - segment.timeSec), 0)));
 }
-
 export function runPlume(inputs: PlumeInputs, opts: RunPlumeOptions): PlumeResult {
   const computedAt = new Date().toISOString();
   const isPlume = inputs.releaseKind === "plume";
