@@ -7,7 +7,7 @@ Canonical repository: FireFight221/hazmatiq.
 | Branch | Purpose |
 | --- | --- |
 | development | Implementation, CSS work, fixes and saved checkpoints. |
-| current-hazscope-migration | Stable preview used by the existing Render app. |
+| current-hazscope-migration | Authoritative production deployment branch used by the existing Render app. |
 
 Keep the preview branch name to preserve the Render connection. Use development for all routine work; do not create frontend/backend, feature or recovery branches. Historical tips are preserved under archive/2026-10-26/ tags. The cmc2765 repository is a legacy source, not another development location.
 
@@ -20,7 +20,7 @@ Edit, checkpoint and push development. Stage reviewed paths, avoiding runtime da
 
 ## Preview promotion
 
-Open a pull request from development into current-hazscope-migration. Run checks and review affected screens on desktop and phone before merging. Leave failed or visually unverified changes on development. Do not edit preview directly or force push. Deploy the reviewed preview commit through the existing Render service. Code pushes do not migrate its persistent facility database.
+Open a pull request from development into current-hazscope-migration, or use an equivalent reviewed fast-forward/merge workflow when repository permissions require it. Run checks and review affected screens on desktop and phone before promotion. Leave failed or visually unverified changes on development. Do not edit the deployment branch directly or force push. After promotion, monitor the existing Render service until the exact commit is live and verify the application origin. Code pushes do not migrate its persistent facility database. The full release gate, cache policy, and separate marketing-domain verification are documented in [docs/release-synchronization.md](docs/release-synchronization.md).
 
 ## Implementation and validation
 

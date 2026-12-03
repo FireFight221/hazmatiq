@@ -1,6 +1,6 @@
 # Hazmat Response Support
 
-**Canonical repo:** FireFight221/hazmatiq. Work on development; promote tested changes to current-hazscope-migration, the existing Render preview branch. See CONTRIBUTING.md and docs/branch-consolidation-2026-10-26.md.
+**Canonical repo:** FireFight221/hazmatiq. Work on `development`; promote only validated releases to `current-hazscope-migration`, the authoritative branch for the existing Render `emergenz` service. See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/release-synchronization.md](docs/release-synchronization.md).
 
 An offline-capable hazmat response tool for fire departments: fast chemical lookup (ERG +
 CAMEO + NIOSH Pocket Guide), on-scene plume modeling, Tier II facility awareness, and a

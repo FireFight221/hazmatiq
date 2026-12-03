@@ -18,4 +18,4 @@ Work in the canonical FireFight221/hazmatiq repository on development. Verify or
 
 8. Validate behavior, not just source strings: change each status, reload, switch incidents, verify notes/assignment context and all four actions. Update affected regression tests meaningfully. Run root/server TypeScript, root lint and root/server tests. Check desktop, tablet and phone layouts with long incident and chemical names. Show real before/after screenshots when possible; report a blocked preview explicitly.
 
-9. Commit and push reviewed changes to development only. Report the starting/final SHAs, files changed, checks and remaining issues. Do not merge or push to current-hazscope-migration and do not deploy Render; preview promotion waits for review.
+9. Commit and push reviewed development work only when it is not release-approved. For an approved release, follow [docs/release-synchronization.md](release-synchronization.md) and promote the validated commit to `current-hazscope-migration`; do not force-push or deploy an unvalidated build.
