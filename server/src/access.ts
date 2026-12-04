@@ -58,7 +58,11 @@ function session(token: string | undefined) {
 
 export const accessGuard: MiddlewareHandler = async (c, next) => {
   c.header('Cache-Control', 'no-store');
-  if (!required() || c.req.path.startsWith('/api/auth/')) return next();
+  // These are intentionally public entry points. They have their own strict
+  // validation, rate limits, origin checks, and (for Resend) signature checks.
+  // Keeping them outside the operator sign-in gate lets the marketing site
+  // collect requests even when the field application is locked down.
+  if (!required() || c.req.path.startsWith('/api/auth/') || c.req.path === '/api/customer-requests' || c.req.path === '/api/webhooks/resend') return next();
   const account = session(getCookie(c, cookieName));
   if (!account) return c.json({ error: 'Sign in required', code: 'SIGN_IN_REQUIRED' }, 401);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.req.header('X-EMERGENZ-CSRF') !== account.csrf) {

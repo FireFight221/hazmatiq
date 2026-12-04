@@ -348,6 +348,66 @@ export const syncState = sqliteTable(
   },
 );
 
+// Public customer-interest submissions. Keep the request record separate from
+// the operational incident database so a marketing form can never mutate field
+// response data.
+export const customerRequests = sqliteTable(
+  "customer_requests",
+  {
+    id: text("id").primaryKey(),
+    requestType: text("request_type").notNull(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    organization: text("organization").notNull(),
+    phone: text("phone"),
+    message: text("message"),
+    source: text("source"),
+    idempotencyKey: text("idempotency_key").notNull(),
+    status: text("status").notNull().default("received"),
+    ipHash: text("ip_hash"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    emailIdx: index("idx_customer_requests_email").on(t.email),
+    createdIdx: index("idx_customer_requests_created").on(t.createdAt),
+    idempotencyIdx: uniqueIndex("uq_customer_requests_idempotency").on(t.idempotencyKey),
+  }),
+);
+
+export const emailDeliveries = sqliteTable(
+  "email_deliveries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    requestId: text("request_id").notNull(),
+    emailType: text("email_type").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    resendId: text("resend_id"),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    requestTypeIdx: uniqueIndex("uq_email_delivery_request_type").on(t.requestId, t.emailType),
+    idempotencyIdx: uniqueIndex("uq_email_delivery_idempotency").on(t.idempotencyKey),
+  }),
+);
+
+export const emailEvents = sqliteTable(
+  "email_events",
+  {
+    id: text("id").primaryKey(),
+    eventType: text("event_type").notNull(),
+    emailId: text("email_id"),
+    payload: text("payload").notNull(),
+    receivedAt: text("received_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    emailIdx: index("idx_email_events_email").on(t.emailId),
+    typeIdx: index("idx_email_events_type").on(t.eventType),
+  }),
+);
+
 // ─── Incident reports ───────────────────────────────────────────────────
 export const incidents = sqliteTable(
   "incidents",
@@ -376,4 +436,7 @@ export type FacilityRow = typeof facilities.$inferSelect;
 export type FacilityChemicalRow = typeof facilityChemicals.$inferSelect;
 export type DataSourceRow = typeof dataSources.$inferSelect;
 export type SyncStateRow = typeof syncState.$inferSelect;
+export type CustomerRequestRow = typeof customerRequests.$inferSelect;
+export type EmailDeliveryRow = typeof emailDeliveries.$inferSelect;
+export type EmailEventRow = typeof emailEvents.$inferSelect;
 export type IncidentRow = typeof incidents.$inferSelect;

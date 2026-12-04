@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appVersion, offlineWorker, stampBuild } from './pwa.js';
 import { accessGuard, accessRoutes, accountForRequest } from './access.js';
 // Hono REST API for the Hazmat Response Support backend.
@@ -62,6 +62,8 @@ import { queryHms } from "./wildfire/hms.js";
 import { queryWfigs } from "./wildfire/wfigs.js";
 import { parseMapBounds } from "./wildfire/types.js";
 import { getWeatherFloodHealth, normalizeNwpsStageflow, queryNwpsGauge, queryNwpsGaugeMetadata, queryNwpsHealth, queryNwpsStageflow, queryWeatherFlood, queryWeatherWind } from "./weather/providers.js";
+import { requestFingerprint, sendCustomerRequestEmails, webhookStatus, type CustomerRequestType } from "./email.js";
+import { Resend } from "resend";
 
 const planningModelMode = PLUME_MODEL_MODES.HAZMATIQ_PLANNING_ESTIMATE;
 const ergModelMode = PLUME_MODEL_MODES.ERG_ISOLATION_PROTECTIVE_ACTION_OVERLAY;
@@ -227,6 +229,110 @@ app.use("/assets/*", async (c, next) => {
 });
 app.use("/api/*", accessGuard);
 app.route("/api/auth", accessRoutes);
+
+// Public marketing-site intake. This route deliberately does not create an
+// operator account or grant trial access; it records a request and sends the
+// configured notification/confirmation pair.
+app.post("/api/customer-requests", async (c) => {
+  if (!customerRequestOriginAllowed(c)) return c.json({ error: "Origin is not allowed" }, 403);
+  const contentLength = Number(c.req.header("Content-Length") || 0);
+  if (contentLength > 16_384) return c.json({ error: "Request is too large" }, 413);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object") return c.json({ error: "A JSON request body is required" }, 400);
+  // Silent success prevents a simple form bot from learning that it reached a
+  // real endpoint, while the real form remains fully server-validated.
+  if (customerRequestValue(body.website, 200)) return c.json({ accepted: true }, 202);
+
+  const requestType = customerRequestValue(body.requestType, 20);
+  const name = customerRequestValue(body.name, 120);
+  const email = customerRequestValue(body.email, 254).toLowerCase();
+  const organization = customerRequestValue(body.organization, 160);
+  const phone = customerRequestValue(body.phone, 60);
+  const message = customerRequestValue(body.message, 2_000);
+  const source = customerRequestValue(body.source, 120);
+  if (!(["demo", "trial", "support"] as string[]).includes(requestType) || name.length < 2 || !validEmail(email) || organization.length < 2) {
+    return c.json({ error: "Provide a valid request type, name, work email, and organization." }, 400);
+  }
+
+  const now = Date.now();
+  for (const [key, attempt] of customerRequestAttempts) if (attempt.resetAt <= now) customerRequestAttempts.delete(key);
+  const addressHash = createHash("sha256").update(customerRequestAddress(c)).digest("hex");
+  const rateKey = `${addressHash}:${email}`;
+  const attempt = customerRequestAttempts.get(rateKey);
+  if (attempt && attempt.count >= customerRequestMaxAttempts && attempt.resetAt > now) {
+    return c.json({ error: "Too many requests. Please try again later." }, 429);
+  }
+  customerRequestAttempts.set(rateKey, { count: (attempt?.count || 0) + 1, resetAt: attempt?.resetAt || now + customerRequestWindowMs });
+
+  const request = {
+    id: randomUUID(),
+    requestType: requestType as CustomerRequestType,
+    name,
+    email,
+    organization,
+    phone,
+    message,
+    source,
+  };
+  const headerIdempotencyKey = c.req.header("Idempotency-Key")?.trim();
+  const idempotencyKey = headerIdempotencyKey && /^[A-Za-z0-9._:/-]{8,256}$/.test(headerIdempotencyKey)
+    ? headerIdempotencyKey
+    : requestFingerprint(request);
+  const db = getDb();
+  const prior = db.select().from(schema.customerRequests).where(eq(schema.customerRequests.idempotencyKey, idempotencyKey)).get();
+  if (prior) return c.json({ accepted: true, duplicate: true, requestId: prior.id }, 200);
+  db.insert(schema.customerRequests).values({
+    ...request,
+    idempotencyKey,
+    ipHash: addressHash,
+  }).run();
+
+  const delivery = await sendCustomerRequestEmails(request);
+  if (!delivery.configured) {
+    db.update(schema.customerRequests).set({ status: "email_not_configured" }).where(eq(schema.customerRequests.id, request.id)).run();
+    return c.json({ error: "Your request was recorded, but email delivery is not configured yet.", requestId: request.id }, 503);
+  }
+  if (delivery.errors.length) {
+    console.error(`[email] customer request delivery failed request=${request.id} errors=${delivery.errors.length}`);
+    db.update(schema.customerRequests).set({ status: "email_delivery_failed" }).where(eq(schema.customerRequests.id, request.id)).run();
+    return c.json({ error: "Your request was recorded, but notification delivery failed. Please try again later.", requestId: request.id }, 502);
+  }
+  db.update(schema.customerRequests).set({ status: "notified" }).where(eq(schema.customerRequests.id, request.id)).run();
+  return c.json({ accepted: true, requestId: request.id }, 202);
+});
+
+// Resend signs webhook requests with Svix headers. Always verify the raw body
+// before parsing it, then persist the event id so retries are harmless.
+app.post("/api/webhooks/resend", async (c) => {
+  const secret = backendEnvironment("RESEND_WEBHOOK_SECRET");
+  if (!secret) return c.json({ error: "Webhook is not configured" }, 503);
+  const rawBody = await c.req.text();
+  if (rawBody.length > 1_048_576) return c.json({ error: "Webhook is too large" }, 413);
+  const eventId = c.req.header("svix-id");
+  const timestamp = c.req.header("svix-timestamp");
+  const signature = c.req.header("svix-signature");
+  if (!eventId || !timestamp || !signature) return c.json({ error: "Missing webhook signature" }, 400);
+  let event: Record<string, unknown>;
+  try {
+    event = new Resend().webhooks.verify({
+      payload: rawBody,
+      headers: { id: eventId, timestamp, signature },
+      webhookSecret: secret,
+    }) as unknown as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid webhook signature" }, 400);
+  }
+  const eventType = typeof event.type === "string" ? event.type : "unknown";
+  const data = event.data && typeof event.data === "object" ? event.data as unknown as Record<string, unknown> : {};
+  const emailId = typeof data.email_id === "string" ? data.email_id : null;
+  const db = getDb();
+  db.insert(schema.emailEvents).values({ id: eventId, eventType, emailId, payload: rawBody }).onConflictDoNothing().run();
+  const status = webhookStatus(eventType);
+  if (status && emailId) {
+    db.update(schema.emailDeliveries).set({ status, updatedAt: sql`datetime('now')` }).where(eq(schema.emailDeliveries.resendId, emailId)).run();
+  }
+  return c.json({ received: true });
+});
 app.use("/service-worker.js", async (c, next) => { c.header("Cache-Control", "no-cache"); await next(); });
 const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDirectory = path.join(serverDirectory, "public");
@@ -270,6 +376,37 @@ function radarProviderConfiguration() {
   // require the official NOAA fallback only.
   const rainViewerEnabled = configured ? enabledEnvironment("ENABLE_RAINVIEWER_RADAR", "VITE_ENABLE_RAINVIEWER_RADAR") : true;
   return { rainViewerEnabled };
+}
+
+const customerRequestAttempts = new Map<string, { count: number; resetAt: number }>();
+const customerRequestWindowMs = 15 * 60 * 1000;
+const customerRequestMaxAttempts = 5;
+
+function customerRequestAddress(c: Context) {
+  return c.req.header("CF-Connecting-IP") || c.req.header("X-Real-IP") || c.req.header("X-Forwarded-For")?.split(",")[0]?.trim() || "unknown";
+}
+
+function customerRequestOriginAllowed(c: Context) {
+  const origin = c.req.header("Origin");
+  if (!origin) return true;
+  try {
+    const requestOrigin = new URL(origin).origin;
+    const allowed = new Set([
+      new URL(c.req.url).origin,
+      ...backendEnvironment("EMERGENZ_ALLOWED_FORM_ORIGINS").split(",").map((item) => item.trim()).filter(Boolean),
+    ]);
+    return allowed.has(requestOrigin);
+  } catch {
+    return false;
+  }
+}
+
+function customerRequestValue(value: unknown, maxLength: number) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function validEmail(value: string) {
+  return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 const icsFormDirectory = path.resolve(
