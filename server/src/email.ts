@@ -82,8 +82,8 @@ function text(value: string) {
   return value.trim() || "Not provided";
 }
 
-function shell(title: string, content: string, logoUrl: string, siteUrl: string) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title></head><body style="margin:0;background:#eef2f5;color:#102c40;font-family:Arial,Helvetica,sans-serif"><div style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #d5e0e7;border-radius:12px;overflow:hidden"><tr><td style="padding:24px 28px;background:#102c40"><a href="${escapeHtml(siteUrl)}"><img src="${escapeHtml(logoUrl)}" alt="EMERGENZ" width="190" style="display:block;max-width:100%;height:auto;border:0"></a></td></tr><tr><td style="padding:32px 28px">${content}</td></tr><tr><td style="padding:20px 28px;background:#f5f7f9;color:#506579;font-size:12px;line-height:1.6">EMERGENZ · Emergency response intelligence<br><a href="mailto:${DEFAULT_SUPPORT}" style="color:#0d628d">${DEFAULT_SUPPORT}</a> · <a href="${escapeHtml(siteUrl)}" style="color:#0d628d">${escapeHtml(siteUrl.replace(/^https?:\/\//, ""))}</a></td></tr></table></div></body></html>`;
+function shell(title: string, content: string, logoUrl: string, siteUrl: string, supportAddress: string) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title></head><body style="margin:0;background:#eef2f5;color:#102c40;font-family:Arial,Helvetica,sans-serif"><div style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #d5e0e7;border-radius:12px;overflow:hidden"><tr><td style="padding:24px 28px;background:#102c40"><a href="${escapeHtml(siteUrl)}"><img src="${escapeHtml(logoUrl)}" alt="EMERGENZ" width="190" style="display:block;max-width:100%;height:auto;border:0"></a></td></tr><tr><td style="padding:32px 28px">${content}</td></tr><tr><td style="padding:20px 28px;background:#f5f7f9;color:#506579;font-size:12px;line-height:1.6">EMERGENZ · Emergency response intelligence<br><a href="mailto:${escapeHtml(supportAddress)}" style="color:#0d628d">${escapeHtml(supportAddress)}</a> · <a href="${escapeHtml(siteUrl)}" style="color:#0d628d">${escapeHtml(siteUrl.replace(/^https?:\/\//, ""))}</a></td></tr></table></div></body></html>`;
 }
 
 function requestVariables(request: CustomerRequestInput, values: ReturnType<typeof config>) {
@@ -109,7 +109,7 @@ function customerEmail(request: CustomerRequestInput, values: ReturnType<typeof 
   const content = `<p style="margin:0 0 18px;font-size:18px;font-weight:700">Thanks, ${escapeHtml(request.name)}.</p><p style="margin:0 0 18px;line-height:1.7">Your ${requestLabel} is with the EMERGENZ team. We will review the details and follow up from <a href="mailto:${values.support}" style="color:#0d628d">${values.support}</a>.</p><p style="margin:0 0 24px;line-height:1.7">While you wait, learn more about the platform and field-ready response workflows.</p><a href="${escapeHtml(values.siteUrl)}" style="display:inline-block;padding:13px 18px;background:#d7a62a;color:#102c40;text-decoration:none;border-radius:6px;font-weight:700">Visit EMERGENZ</a>`;
   return {
     subject: `EMERGENZ — ${requestLabel} received`,
-    html: shell(title, content, values.logoUrl, values.siteUrl),
+    html: shell(title, content, values.logoUrl, values.siteUrl, values.support),
     text: `Thanks, ${request.name}.\n\nYour ${requestLabel} is with the EMERGENZ team. We will follow up from ${values.support}.\n\nVisit EMERGENZ: ${values.siteUrl}`,
   };
 }
@@ -120,7 +120,7 @@ function internalEmail(request: CustomerRequestInput, values: ReturnType<typeof 
   const content = `<p style="margin:0 0 20px;font-size:20px;font-weight:700">New ${requestLabel} request</p><table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;font-size:14px;line-height:1.7"><tr><td style="padding:7px 0;color:#506579;width:34%">Name</td><td style="padding:7px 0;font-weight:700">${escapeHtml(request.name)}</td></tr><tr><td style="padding:7px 0;color:#506579">Email</td><td style="padding:7px 0"><a href="mailto:${escapeHtml(request.email)}" style="color:#0d628d">${escapeHtml(request.email)}</a></td></tr><tr><td style="padding:7px 0;color:#506579">Organization</td><td style="padding:7px 0">${escapeHtml(request.organization)}</td></tr><tr><td style="padding:7px 0;color:#506579">Phone</td><td style="padding:7px 0">${escapeHtml(text(request.phone))}</td></tr><tr><td style="padding:7px 0;color:#506579;vertical-align:top">Message</td><td style="padding:7px 0;white-space:pre-wrap">${escapeHtml(text(request.message))}</td></tr></table><p style="margin:24px 0 0;color:#506579;font-size:12px">Request ID: ${escapeHtml(request.id)}</p>`;
   return {
     subject: `New EMERGENZ ${request.requestType} request — ${request.organization}`,
-    html: shell(title, content, values.logoUrl, values.siteUrl),
+    html: shell(title, content, values.logoUrl, values.siteUrl, values.support),
     text: `New EMERGENZ ${request.requestType} request\n\nName: ${request.name}\nEmail: ${request.email}\nOrganization: ${request.organization}\nPhone: ${text(request.phone)}\nMessage: ${text(request.message)}\n\nRequest ID: ${request.id}`,
   };
 }
@@ -221,7 +221,7 @@ export function requestFingerprint(request: Pick<CustomerRequestInput, "requestT
 
 export function webhookStatus(eventType: string) {
   if (eventType === "email.delivered") return "delivered";
-  if (eventType === "email.bounced" || eventType === "email.complained") return "failed";
+  if (eventType === "email.bounced" || eventType === "email.complained" || eventType === "email.failed" || eventType === "email.suppressed") return "failed";
   if (eventType === "email.delivery_delayed") return "delayed";
   return null;
 }

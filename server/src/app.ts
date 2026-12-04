@@ -21,6 +21,7 @@ import { accessGuard, accessRoutes, accountForRequest } from './access.js';
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { logger } from "hono/logger";
+import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { compress } from "hono/compress";
 import { asc, eq, inArray, or, sql } from "drizzle-orm";
@@ -229,6 +230,16 @@ app.use("/assets/*", async (c, next) => {
 });
 app.use("/api/*", accessGuard);
 app.route("/api/auth", accessRoutes);
+
+// The marketing site is hosted separately from the application. Allow only
+// the explicitly configured public origins to preflight and submit intake
+// requests; all other origins receive no CORS grant and remain origin-rejected.
+app.use("/api/customer-requests", cors({
+  origin: (origin, c) => customerRequestOriginAllowed(c) ? origin : undefined,
+  allowMethods: ["POST", "OPTIONS"],
+  allowHeaders: ["Content-Type", "Idempotency-Key"],
+  maxAge: 600,
+}));
 
 // Public marketing-site intake. This route deliberately does not create an
 // operator account or grant trial access; it records a request and sends the
