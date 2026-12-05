@@ -71,28 +71,6 @@ export function resendConfiguration() {
   };
 }
 
-export function resendCredentialDiagnostics() {
-  const raw = process.env.RESEND_API_KEY || "";
-  const trimmed = raw.trim();
-  const quoteWrapped = /^(["']).*\1$/.test(trimmed);
-  const apiKeyVariables = Object.keys(process.env)
-    .filter((name) => /^RESEND_.*API_KEY$/i.test(name))
-    .sort();
-  return {
-    present: Boolean(raw),
-    rawLength: raw.length,
-    trimmedLength: trimmed.length,
-    expectedPrefix: trimmed.startsWith("re_"),
-    quoteWrapped,
-    leadingWhitespace: raw !== raw.trimStart(),
-    trailingWhitespace: raw !== raw.trimEnd(),
-    internalWhitespace: /\s/.test(trimmed),
-    apiKeyVariables,
-    rawFingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16),
-    trimmedFingerprint: createHash("sha256").update(trimmed).digest("hex").slice(0, 16),
-  };
-}
-
 function escapeHtml(value: string) {
   return value.replace(/[&<>'"]/g, (character) => ({
     "&": "&amp;",

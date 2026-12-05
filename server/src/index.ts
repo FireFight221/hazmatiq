@@ -4,7 +4,6 @@
 import { serve } from "@hono/node-server";
 import app from "./app.js";
 import { getDb } from "./db.js";
-import { resendCredentialDiagnostics } from "./email.js";
 
 if (process.env.EMERGENZ_AUTH_MODE && !['pilot', 'required'].includes(process.env.EMERGENZ_AUTH_MODE)) {
   throw new Error('EMERGENZ_AUTH_MODE must be pilot or required.');
@@ -14,7 +13,6 @@ const hostname = process.env.HOST ?? "0.0.0.0";
 
 // Warm the DB connection so errors surface at startup.
 getDb();
-console.log(`[resend] credential diagnostics ${JSON.stringify(resendCredentialDiagnostics())}`);
 
 serve({ fetch: app.fetch, hostname, port }, (info) => {
   console.log(
