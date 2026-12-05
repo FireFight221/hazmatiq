@@ -146,8 +146,23 @@ function idempotencyKey(requestId: string, delivery: Delivery) {
 }
 
 function safeError(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/re_[A-Za-z0-9_-]+/g, "[redacted]").slice(0, 500);
+  const record = typeof error === "object" && error !== null ? error as Record<string, unknown> : {};
+  const statusCode = Number(record.statusCode);
+  const code = typeof record.name === "string" ? record.name : typeof record.code === "string" ? record.code : "";
+  const message = error instanceof Error ? error.message : typeof record.message === "string" ? record.message : String(error);
+  const details = [
+    Number.isFinite(statusCode) && statusCode > 0 ? `status=${statusCode}` : "",
+    code ? `code=${code}` : "",
+    message,
+  ].filter(Boolean).join(" ");
+  return details.replace(/re_[A-Za-z0-9_-]+/g, "[redacted]").slice(0, 500);
+}
+
+function templateClientError(error: unknown) {
+  const status = typeof error === "object" && error !== null && "statusCode" in error
+    ? Number((error as { statusCode?: unknown }).statusCode)
+    : null;
+  return status !== null && status >= 400 && status < 500;
 }
 
 function retryable(error: unknown) {
@@ -176,6 +191,8 @@ async function sendTracked(request: CustomerRequestInput, delivery: Delivery) {
   const variables = requestVariables(request, values);
   const resend = new Resend(values.apiKey);
   let lastError: unknown = new Error("Email delivery failed");
+  let useTemplate = Boolean(templateId);
+  let apiIdempotencyKey = key;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     db.update(schema.emailDeliveries).set({ attempts: attempt, status: "sending", updatedAt: sql`datetime('now')` }).where(eq(schema.emailDeliveries.idempotencyKey, key)).run();
     try {
@@ -184,20 +201,31 @@ async function sendTracked(request: CustomerRequestInput, delivery: Delivery) {
         to: recipientFor(request, delivery, values),
         replyTo: delivery === "internal_notification" ? request.email : values.support,
         subject: message.subject,
-        ...(templateId
+        ...(useTemplate
           ? { template: { id: templateId, variables } }
           : { html: message.html, text: message.text }),
-      }, { idempotencyKey: key });
+      }, { idempotencyKey: apiIdempotencyKey });
       if (result.error) throw result.error;
       const resendId = result.data?.id || "accepted";
       db.update(schema.emailDeliveries).set({ status: "sent", resendId, error: null, updatedAt: sql`datetime('now')` }).where(eq(schema.emailDeliveries.idempotencyKey, key)).run();
       return resendId;
     } catch (error) {
       lastError = error;
+      if (useTemplate && templateClientError(error)) {
+        // A template can be deleted, unpublished, or have an incompatible
+        // variable contract without affecting the branded inline fallback.
+        // Retry the same request with the fallback body using a fresh key so a
+        // failed template request cannot poison the fallback attempt.
+        useTemplate = false;
+        apiIdempotencyKey = `${key}/html`;
+        attempt = 0;
+        continue;
+      }
       if (!retryable(error) || attempt === 3) break;
       await wait(250 * 2 ** (attempt - 1));
     }
   }
+  console.error(`[email] ${delivery} failed: ${safeError(lastError)}`);
   db.update(schema.emailDeliveries).set({ status: "failed", error: safeError(lastError), updatedAt: sql`datetime('now')` }).where(eq(schema.emailDeliveries.idempotencyKey, key)).run();
   throw lastError;
 }
