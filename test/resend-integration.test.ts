@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import app from "../server/src/app.js";
-import { resendConfiguration, requestFingerprint, webhookStatus } from "../server/src/email.js";
+import { resendConfiguration, resendCredentialDiagnostics, requestFingerprint, webhookStatus } from "../server/src/email.js";
 
 describe("Resend customer request integration", () => {
   afterEach(() => {
@@ -92,6 +92,22 @@ describe("Resend customer request integration", () => {
       demo: "getemergenz@gmail.com",
     });
     expect(JSON.stringify(configuration)).not.toContain("re_sending_only_test_key");
+  });
+
+  it("detects credential formatting defects without exposing the credential", () => {
+    process.env.RESEND_API_KEY = '  "re_test_key"  ';
+    const diagnostics = resendCredentialDiagnostics();
+    expect(diagnostics).toMatchObject({
+      present: true,
+      rawLength: 17,
+      trimmedLength: 13,
+      expectedPrefix: false,
+      quoteWrapped: true,
+      leadingWhitespace: true,
+      trailingWhitespace: true,
+      internalWhitespace: false,
+    });
+    expect(JSON.stringify(diagnostics)).not.toContain("re_test_key");
   });
 
   it("uses the same deterministic fingerprint when a browser cannot supply an idempotency key", () => {
