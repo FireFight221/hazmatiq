@@ -83,8 +83,9 @@ Browser ──> Hono (Node 20) ──┬──> serves server/public/ (static UI
 | `NASA_FIRMS_MAP_KEY` | empty | Server-only NASA FIRMS key; empty means active fire detections report `NOT CONFIGURED` |
 | `RESEND_API_KEY` | empty | Server-only domain-restricted Resend sending key; empty disables customer-request email delivery |
 | `RESEND_FROM` | `EMERGENZ <hello@getemergenz.com>` | Verified sender identity |
-| `RESEND_INTERNAL_NOTIFICATION_TO` | `demo@getemergenz.com` | Recipient for new demo/trial notifications |
-| `RESEND_SUPPORT_ADDRESS` | `support@getemergenz.com` | Reply-to address for customer confirmations |
+| `RESEND_INTERNAL_NOTIFICATION_TO` | `getemergenz@gmail.com` | Monitored recipient for new demo/trial notifications; support notifications use `RESEND_SUPPORT_ADDRESS` |
+| `RESEND_SUPPORT_ADDRESS` | `getemergenz@gmail.com` | Monitored reply-to address for customer confirmations and support notifications |
+| `RESEND_DEMO_ADDRESS` | `getemergenz@gmail.com` | Compatibility recipient for demo intake configuration |
 | `RESEND_WEBHOOK_SECRET` | empty | Svix signing secret for the Resend webhook endpoint |
 | `EMERGENZ_ALLOWED_FORM_ORIGINS` | empty | Comma-separated marketing origins allowed to submit the public request form |
 

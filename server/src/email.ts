@@ -18,8 +18,8 @@ export interface CustomerRequestInput {
 }
 
 const DEFAULT_FROM = "EMERGENZ <hello@getemergenz.com>";
-const DEFAULT_SUPPORT = "support@getemergenz.com";
-const DEFAULT_DEMO = "demo@getemergenz.com";
+const DEFAULT_SUPPORT = "getemergenz@gmail.com";
+const DEFAULT_DEMO = "getemergenz@gmail.com";
 const DEFAULT_APP_URL = "https://app.getemergenz.com";
 const DEFAULT_SITE_URL = "https://getemergenz.com";
 const DEFAULT_DEMO_TEMPLATE = "emergenz-demo-confirmation";
@@ -51,10 +51,13 @@ function config() {
 export function resendConfiguration() {
   const values = config();
   return {
-    configured: Boolean(values.apiKey && values.internal),
+    configured: Boolean(values.apiKey && values.internal && values.support),
     hasApiKey: Boolean(values.apiKey),
     hasInternalRecipient: Boolean(values.internal),
+    hasSupportRecipient: Boolean(values.support),
+    hasDemoRecipient: Boolean(values.demo),
     from: values.from,
+    internal: values.internal,
     support: values.support,
     demo: values.demo,
     appUrl: values.appUrl,

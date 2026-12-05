@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import app from "../server/src/app.js";
-import { webhookStatus } from "../server/src/email.js";
+import { resendConfiguration, requestFingerprint, webhookStatus } from "../server/src/email.js";
 
 describe("Resend customer request integration", () => {
   afterEach(() => {
     delete process.env.RESEND_WEBHOOK_SECRET;
+    delete process.env.RESEND_API_KEY;
+    delete process.env.RESEND_INTERNAL_NOTIFICATION_TO;
+    delete process.env.RESEND_SUPPORT_ADDRESS;
+    delete process.env.RESEND_DEMO_ADDRESS;
     delete process.env.EMERGENZ_ALLOWED_FORM_ORIGINS;
   });
 
@@ -42,6 +46,58 @@ describe("Resend customer request integration", () => {
     expect(response.headers.get("access-control-allow-origin")).toBe("https://getemergenz.com");
     expect(response.headers.get("access-control-allow-methods")).toContain("POST");
     expect(response.headers.get("access-control-allow-headers")).toContain("Content-Type");
+  });
+
+  it("records a request once and returns the saved request on an idempotent retry", async () => {
+    process.env.EMERGENZ_ALLOWED_FORM_ORIGINS = "https://getemergenz.com";
+    const body = {
+      requestType: "trial",
+      name: "Trial Responder",
+      email: `trial-${Date.now()}@example.gov`,
+      organization: "Example Fire Department",
+      message: "Evaluate guided response.",
+      source: "marketing-trial",
+      website: "",
+    };
+    const idempotencyKey = `test-trial-${Date.now()}`;
+    const headers = {
+      "content-type": "application/json",
+      Origin: "https://getemergenz.com",
+      "Idempotency-Key": idempotencyKey,
+    };
+    const first = await app.request("/api/customer-requests", { method: "POST", headers, body: JSON.stringify(body) });
+    expect(first.status).toBe(503);
+    const firstBody = await first.json() as { requestId: string };
+    expect(firstBody.requestId).toMatch(/^[0-9a-f-]{36}$/);
+
+    const retry = await app.request("/api/customer-requests", { method: "POST", headers, body: JSON.stringify(body) });
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toMatchObject({ accepted: true, duplicate: true, requestId: firstBody.requestId });
+  });
+
+  it("keeps production recipient configuration observable without exposing secrets", () => {
+    process.env.RESEND_API_KEY = "re_sending_only_test_key";
+    process.env.RESEND_INTERNAL_NOTIFICATION_TO = "getemergenz@gmail.com";
+    process.env.RESEND_SUPPORT_ADDRESS = "getemergenz@gmail.com";
+    process.env.RESEND_DEMO_ADDRESS = "getemergenz@gmail.com";
+    const configuration = resendConfiguration();
+    expect(configuration).toMatchObject({
+      configured: true,
+      hasApiKey: true,
+      hasInternalRecipient: true,
+      hasSupportRecipient: true,
+      hasDemoRecipient: true,
+      internal: "getemergenz@gmail.com",
+      support: "getemergenz@gmail.com",
+      demo: "getemergenz@gmail.com",
+    });
+    expect(JSON.stringify(configuration)).not.toContain("re_sending_only_test_key");
+  });
+
+  it("uses the same deterministic fingerprint when a browser cannot supply an idempotency key", () => {
+    const request = { requestType: "support" as const, email: "captain@example.gov", organization: "Example Fire", message: "Help" };
+    expect(requestFingerprint(request)).toBe(requestFingerprint({ ...request }));
+    expect(requestFingerprint(request)).not.toBe(requestFingerprint({ ...request, message: "Different help" }));
   });
 
   it("rejects unsigned Resend webhook requests", async () => {
