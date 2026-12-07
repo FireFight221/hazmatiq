@@ -111,6 +111,15 @@ EMERGENZ pool-evaporation result.
    `software defect`. Only the last category is corrected in code; no arbitrary
    factor is introduced.
 
+## Automated result ingestion and review
+
+After Windows runs, populate the machine-readable package described in
+[`aloha-comparison-result-format.md`](aloha-comparison-result-format.md). Run
+the repository harness to verify artifact hashes, calculate ratios, classify
+discrepancies, and update the generated comparison block in the register. The
+independent reviewer procedure is in
+[`scientific-validation-reviewer-package.md`](scientific-validation-reviewer-package.md).
+
 ## Results worksheet
 
 Use [`aloha-results-worksheet.csv`](/workspaces/hazmat-response-support/docs/aloha-results-worksheet.csv).

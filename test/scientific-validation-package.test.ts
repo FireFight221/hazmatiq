@@ -27,6 +27,7 @@ describe("independent ALOHA validation package", () => {
         surface: expect.any(String),
       }));
       expect(scenario.alohaModelTarget).toEqual(expect.any(String));
+      expect(scenario.comparisonCriteria).toEqual(expect.objectContaining({ modelFamily: expect.any(String), scoreThreatZones: expect.any(Boolean) }));
       expect(scenario.emergenz).toEqual(expect.any(Object));
       expect(scenario.acceptance).toEqual(expect.any(String));
     }
@@ -48,6 +49,8 @@ describe("independent ALOHA validation package", () => {
     expect(protocol).toMatch(/Help → About/);
     expect(protocol).toMatch(/not-comparable/);
     expect(protocol).toMatch(/numerical convergence/);
+    expect(protocol).toMatch(/aloha-comparison-result-format/);
+    expect(protocol).toMatch(/scientific-validation-reviewer-package/);
     expect(worksheet.split("\n").length).toBeGreaterThan(10);
     expect(worksheet).toContain("artifact_sha256");
   });

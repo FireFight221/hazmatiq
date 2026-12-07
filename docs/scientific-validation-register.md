@@ -232,6 +232,38 @@ from dispersion. The benzene record uses an ALOHA-derived airborne source rate
 as an external replay input; liquid inventory, evaporation, airborne mass, and
 threat-zone results remain separate quantities.
 
+The execution assessment is recorded in
+[`docs/aloha-execution-assessment.md`](aloha-execution-assessment.md). No
+authorized ALOHA executable or Windows execution environment is available in
+the current Codespace, so automatic reference-model execution cannot be claimed.
+The result-ingestion harness, printable worksheet, and reviewer procedure are
+maintained in the linked comparison package. The register remains closed until
+the artifact package and independent review are complete.
+
+<!-- ALOHA-COMPARISON-REPORT:START -->
+### Automated comparison harness status
+
+No Windows ALOHA result package has been supplied. The harness is implemented
+but has no reference outputs to evaluate. The release gate remains closed.
+<!-- ALOHA-COMPARISON-REPORT:END -->
+
+### Disposition of the original eight comparison records
+
+| Original record | Disposition in the current package | Remaining limitation |
+| --- | --- | --- |
+| `ammonia-railcar-release` | Replaced for source-term coverage by `NH3-LIQUEFIED-HNEM-SOURCE-TERM`. | Not the same railcar geometry or failure history; the original railcar case remains unsupported until fully specified. |
+| `chlorine-cylinder-release` | Replaced for numerical model comparison by `CL2-DIRECT-HEAVY-CONTINUOUS-60M`. | The published instantaneous 450-lb case remains documentary only; it is not mapped to a finite puff. |
+| `published-neutral-gas-release` | Covered by `NH3-DIRECT-NEUTRAL-60M`. | Requires independent ALOHA output and compatible Gaussian selection. |
+| `published-dense-gas-release` | Covered by `CL2-DIRECT-HEAVY-CONTINUOUS-60M` and `SO2-DIRECT-DENSE-60M`. | Requires independent outputs and matching heavy-gas averaging observable. |
+| `published-low-wind-stable-case` | No replacement claimed. | ALOHA/EMERGENZ low-wind and stable-limit behavior still requires a separately specified case. |
+| `published-moderate-wind-neutral-case` | Covered by `NH3-DIRECT-NEUTRAL-60M`. | Requires independent ALOHA output. |
+| `published-urban-roughness-case` | No replacement claimed. | Urban/forest treatment remains not comparable without a documented mapping. |
+| `published-rural-roughness-case` | Covered by the rural scenarios in the package. | Requires independent ALOHA output. |
+
+This table prevents the five replacement scenarios from being presented as
+completion of all eight original cases. Replacement coverage is scoped; the
+three unclaimed cases remain limitations and keep the deployment gate closed.
+
 ## Six skipped server tests
 
 The six server skips are in `server/test/degadis.test.ts` and are guarded by

@@ -42,6 +42,7 @@
       },
       "meteorology": { "dateLocal": "2026-06-21", "timeLocal": "12:00", "windSpeedMps": 3, "windSpeedMph": 6.7108, "windFromDegTrue": 90, "windMeasurementHeightM": 10, "airTemperatureC": 20, "airTemperatureF": 68, "relativeHumidityPercent": 50, "cloudCover": "more than half (ALOHA level 7)", "lowLevelInversion": "none", "stabilityTarget": "D", "surface": "rural/open country" },
       "alohaModelTarget": "Gaussian / neutrally buoyant toxic dispersion",
+      "comparisonCriteria": { "modelFamily": "Gaussian", "sourceRateFractionMax": 0.01, "distanceRatio": { "acceptedMin": 0.8, "acceptedMax": 1.25, "reviewMax": 2 }, "requiresCommonAirborneHistory": true, "scoreThreatZones": true },
       "emergenz": {
         "chemicalId": "10",
         "releaseKind": "plume",
@@ -86,6 +87,7 @@
       },
       "meteorology": { "dateLocal": "2016-06-04", "timeLocal": "15:00", "windSpeedMps": 2.68224, "windSpeedMph": 6, "windFromDegTrue": 90, "windMeasurementHeightM": 3, "airTemperatureC": 22.2222, "airTemperatureF": 72, "relativeHumidityPercent": 80, "cloudCover": "one-third (ALOHA level 3)", "lowLevelInversion": "none", "stabilityTarget": "C", "surface": "rural/open country" },
       "alohaModelTarget": "Heavy Gas / DEGADIS toxic dispersion, 5-minute toxic averaging where ALOHA reports it",
+      "comparisonCriteria": { "modelFamily": "DEGADIS", "sourceRateFractionMax": 0.01, "distanceRatio": { "acceptedMin": 0.5, "acceptedMax": 2, "reviewMax": 2 }, "requiresCommonAirborneHistory": true, "scoreThreatZones": true },
       "emergenz": {
         "chemicalId": "22",
         "releaseKind": "plume",
@@ -130,6 +132,7 @@
       },
       "meteorology": { "dateLocal": "2026-06-21", "timeLocal": "12:00", "windSpeedMps": 5, "windSpeedMph": 11.1847, "windFromDegTrue": 180, "windMeasurementHeightM": 10, "airTemperatureC": 20, "airTemperatureF": 68, "relativeHumidityPercent": 50, "cloudCover": "more than half (ALOHA level 7)", "lowLevelInversion": "none", "stabilityTarget": "D", "surface": "rural/open country" },
       "alohaModelTarget": "Heavy Gas / DEGADIS toxic dispersion",
+      "comparisonCriteria": { "modelFamily": "DEGADIS", "sourceRateFractionMax": 0.01, "distanceRatio": { "acceptedMin": 0.5, "acceptedMax": 2, "reviewMax": 2 }, "requiresCommonAirborneHistory": true, "scoreThreatZones": true },
       "emergenz": {
         "chemicalId": "102",
         "releaseKind": "plume",
@@ -185,6 +188,7 @@
       },
       "meteorology": { "dateLocal": "2026-06-21", "timeLocal": "12:00", "windSpeedMps": 3, "windSpeedMph": 6.7108, "windFromDegTrue": 90, "windMeasurementHeightM": 10, "airTemperatureC": 20, "airTemperatureF": 68, "relativeHumidityPercent": 50, "cloudCover": "more than half (ALOHA level 7)", "lowLevelInversion": "none", "stabilityTarget": "D", "surface": "rural/open country" },
       "alohaModelTarget": "ALOHA HNEM source-strength calculation followed, if stable, by the reported heavy/neutral dispersion model",
+      "comparisonCriteria": { "modelFamily": "HNEM", "sourceTermFractionMax": 0.01, "requiredSourceTermComponents": ["total", "vapor", "liquid"], "requiresCommonAirborneHistory": true, "scoreThreatZones": false },
       "emergenz": {
         "sourceRateEndpoint": "/api/plume/release-rate",
         "chemicalId": "10",
@@ -230,6 +234,7 @@
       },
       "meteorology": { "dateLocal": "2016-06-20", "timeLocal": "22:30", "windSpeedMps": 3.12928, "windSpeedMph": 7, "windFromDegTrue": 225, "windMeasurementHeightM": 10, "airTemperatureC": 26.6667, "airTemperatureF": 80, "relativeHumidityPercent": 75, "cloudCover": "more than half (ALOHA level 7)", "lowLevelInversion": "none", "stabilityTarget": "D", "surface": "open country / very few buildings" },
       "alohaModelTarget": "ALOHA puddle evaporation + toxic dispersion; ERPG thresholds",
+      "comparisonCriteria": { "modelFamily": "Gaussian source replay", "sourceRateFractionMax": 0.01, "distanceRatio": { "acceptedMin": 0.8, "acceptedMax": 1.25, "reviewMax": 2 }, "requiresSourceSubstitutionDisclosure": true, "scoreThreatZones": true },
       "emergenz": {
         "chemicalId": "13",
         "releaseKind": "plume",

@@ -12,6 +12,7 @@
     "dev": "npm --prefix server start",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
+    "plume:aloha:compare": "npm --prefix server run plume:aloha:compare --",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
