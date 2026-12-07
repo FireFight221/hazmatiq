@@ -24,6 +24,11 @@ jobs:
         run: |
           npm ci
           npm --prefix server ci
+      - name: Build vendored DEGADIS adapter
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gfortran
+          sh server/vendor/degadis/build.sh
       - name: Syntax and TypeScript
         run: |
           node --check server/public/script.js
