@@ -1156,6 +1156,9 @@ app.post("/api/plume/release-rate", async (c) => {
   if (workflowCapabilities.primaryPhase === "unknown") {
     return c.json({ ok: false, error: "The selected chemical has no verified physical state; source-term calculation is blocked." }, 422);
   }
+  if (workflowCapabilities.mixtureOrSolutionDetected) {
+    return c.json({ ok: false, error: "Mixtures and aqueous solutions require a reviewed composition-specific source-term method; release-rate calculation is blocked." }, 422);
+  }
   const requestedPhase = body.phase === "liquid" || body.phase === "two-phase" ? body.phase : body.phase === "gas" ? "gas" : null;
   if (!requestedPhase) return c.json({ ok: false, error: "Select a verified gas, liquid, or two-phase release condition." }, 422);
   const phaseAllowed = requestedPhase === "gas"
@@ -1182,6 +1185,9 @@ app.post("/api/plume/release-rate", async (c) => {
   }
   if (requestedPhase === "two-phase" && liquidDensityGcm3 === null) {
     return c.json({ ok: false, error: "Verified liquid density is required for a two-phase source-term calculation." }, 422);
+  }
+  if ((requestedPhase === "liquid" || requestedPhase === "two-phase") && workflowCapabilities.liquidDensityBasis === "verified range midpoint") {
+    return c.json({ ok: false, error: "A single verified liquid density is required for liquid or two-phase source-term calculations; the published density range may only support inventory display." }, 422);
   }
   if (requestedPhase === "gas" && molecularWeight === null) {
     return c.json({ ok: false, error: "Verified molecular weight is required for a gas source-term calculation." }, 422);
@@ -1601,7 +1607,15 @@ app.post("/api/plume/run", async (c) => {
     let heavyGasFallbackReason: string | null = null;
     if (heavyGasSelection.model === "heavy-gas") {
       if (!degadisAvailable()) {
-        heavyGasFallbackReason = "The DEGADIS heavy-gas executables are not installed on this server; the neutral-gas Gaussian footprint is shown instead.";
+        heavyGasFallbackReason = "The DEGADIS heavy-gas executables are not installed on this server.";
+        return c.json({
+          error: "Dense-gas dispersion is blocked because the required DEGADIS solver is unavailable. Use the independent ERG isolation guidance and field monitoring until an approved heavy-gas model is available.",
+          display: "Model Blocked — Dense-Gas Solver Unavailable",
+          plumeCapabilities: workflowCapabilities,
+          heavyGas: { selection: heavyGasSelection, applied: false, fallbackReason: heavyGasFallbackReason },
+          ...plumeBlockedFields("Model Blocked — Dense-Gas Solver Unavailable"),
+          plumeStatus: "Not Independently Validated",
+        }, 422);
       } else {
         try {
           degadis = await runDegadis({
@@ -1618,7 +1632,15 @@ app.post("/api/plume/run", async (c) => {
             title: `${companionProfile.header.name} ${companionCas}`,
           });
         } catch (error) {
-          heavyGasFallbackReason = `The DEGADIS heavy-gas run did not complete (${error instanceof Error ? error.message : "unknown error"}); the neutral-gas Gaussian footprint is shown instead.`;
+          heavyGasFallbackReason = `The DEGADIS heavy-gas run did not complete (${error instanceof Error ? error.message : "unknown error"}).`;
+          return c.json({
+            error: "Dense-gas dispersion is blocked because the required DEGADIS solver did not complete. Use the independent ERG isolation guidance and field monitoring until an approved heavy-gas model is available.",
+            display: "Model Blocked — Dense-Gas Solver Unavailable",
+            plumeCapabilities: workflowCapabilities,
+            heavyGas: { selection: heavyGasSelection, applied: false, fallbackReason: heavyGasFallbackReason },
+            ...plumeBlockedFields("Model Blocked — Dense-Gas Solver Unavailable"),
+            plumeStatus: "Not Independently Validated",
+          }, 422);
         }
       }
     }

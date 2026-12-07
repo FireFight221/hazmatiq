@@ -73,10 +73,10 @@ describe("profile-driven plume workflow capabilities", () => {
     expect(result.modelCapabilities.gaussian).toBe(false);
   });
 
-  it("keeps a nonvolatile liquid in spill/ERG workflows and marks mixtures for review", () => {
+  it("keeps mixtures and aqueous solutions in spill/ERG workflows even when bulk vapor data is present", () => {
     const result = resolvePlumeWorkflowCapabilities({
       header: { name: "Aqueous solution" },
-      properties: { physicalState: "Liquid", molecularWeight: "40", liquidDensity: "1.1", formula: "40% water" },
+      properties: { physicalState: "Liquid", molecularWeight: "40", liquidDensity: "1.1", vaporPressure: "12", formula: "40% water" },
     });
     expect(result.releaseTypes).toEqual(["liquid-spill", "erg-isolation"]);
     expect(result.modelCapabilities.gaussian).toBe(false);
@@ -85,11 +85,14 @@ describe("profile-driven plume workflow capabilities", () => {
   });
 
   it("requires an explicit airborne phase for volatile and mixed liquid profiles", () => {
-    const gasoline = profile("Liquid", { molecularWeight: "100", liquidDensity: "0.75", vaporPressure: "100" });
+    const gasoline = { header: { name: "Gasoline" }, ...profile("Liquid", { molecularWeight: "100", liquidDensity: "0.75", vaporPressure: "100" }) };
     expect(validatePlumeWorkflowEligibility(gasoline, "plume").eligible).toBe(false);
-    expect(validatePlumeWorkflowEligibility(gasoline, "plume", "Gas / vapor").eligible).toBe(true);
+    expect(validatePlumeWorkflowEligibility(gasoline, "plume", "Gas / vapor").eligible).toBe(false);
     const chlorine = profile("Liquid, Gas", { molecularWeight: "70.91", liquidDensity: "1.563", vaporPressure: "5830", vaporDensity: "2.4" });
     expect(validatePlumeWorkflowEligibility(chlorine, "puff").eligible).toBe(false);
     expect(validatePlumeWorkflowEligibility(chlorine, "puff", "Two-phase").eligible).toBe(true);
+    const rangedDensity = profile("Liquid", { molecularWeight: "100", liquidDensity: "0.70-0.80", vaporPressure: "100" });
+    expect(validatePlumeWorkflowEligibility(rangedDensity, "plume", "Two-phase").eligible).toBe(false);
+    expect(validatePlumeWorkflowEligibility(rangedDensity, "plume", "Gas / vapor").eligible).toBe(true);
   });
 });

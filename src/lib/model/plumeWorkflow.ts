@@ -97,9 +97,13 @@ export function resolvePlumeWorkflowCapabilities(profile: unknown): PlumeWorkflo
   const mixtureOrSolutionDetected = /(?:solution|mixture|blend|aqueous|water|gasoline|petroleum)/i.test(
     [header.name, properties.formula, properties.physicalState].map((value) => String(value ?? "")).join(" "),
   ) || /\d+\s*[-%]/.test(String(properties.formula ?? ""));
-  const airbornePropertiesVerified = hasGasState || (
+  // A bulk mixture/solution profile does not establish composition-specific
+  // airborne behavior. Keep it in inventory/ERG workflows until a separately
+  // reviewed source-term path exists; do not let a single bulk vapor property
+  // authorize dispersion for the mixture as a whole.
+  const airbornePropertiesVerified = !mixtureOrSolutionDetected && (hasGasState || (
     hasLiquidState && molecularWeightGmol !== null && (vaporPressure !== null || vaporDensityAir !== null)
-  );
+  ));
   const releaseTypes: PlumeWorkflowReleaseType[] = ["erg-isolation"];
   if (hasLiquidState) releaseTypes.unshift("liquid-spill");
   if (airbornePropertiesVerified) releaseTypes.push("plume", "puff");
@@ -111,7 +115,7 @@ export function resolvePlumeWorkflowCapabilities(profile: unknown): PlumeWorkflo
   const limitations = [
     ...(hasLiquidState ? ["Liquid inventory is not assumed to be airborne; confirm the release phase and source term before selecting a dispersion model."] : []),
     ...(hasSolidState && !airbornePropertiesVerified ? ["Solid or powder dispersion is not calculated without a verified airborne source-term method."] : []),
-    ...(airbornePropertiesVerified ? ["Gaussian and puff paths use the existing validated application calculations; pool evaporation, flashing, aerosolization, and fire/explosion physics are not inferred from inventory alone."] : []),
+    ...(airbornePropertiesVerified ? ["Gaussian and puff paths use the existing application planning calculations; independent ALOHA comparison remains a separate open validation requirement. Pool evaporation, flashing, aerosolization, and fire/explosion physics are not inferred from inventory alone."] : []),
     ...(mixtureOrSolutionDetected ? ["Mixtures and aqueous solutions require verified composition and phase-specific source data; no composition or evaporation behavior is inferred from a bulk profile."] : []),
   ];
   const primaryPhase = phases.length > 1 ? "mixed" : phases[0];
@@ -166,11 +170,25 @@ export function validatePlumeWorkflowEligibility(
       capabilities,
     };
   }
+  if (capabilities.mixtureOrSolutionDetected) {
+    return {
+      eligible: false,
+      reason: "Mixtures and aqueous solutions remain in inventory/ERG workflows until composition-specific airborne source properties are independently verified.",
+      capabilities,
+    };
+  }
   const airbornePhaseConfirmed = /gas|vapor|vapour|aerosol|mist|two-phase/i.test(String(releasePhase ?? '').trim());
   if (capabilities.hasLiquidState && !airbornePhaseConfirmed) {
     return {
       eligible: false,
       reason: 'A liquid inventory or liquid discharge is not an airborne vapor source term. Confirm Gas / vapor, Aerosol / mist, or Two-phase release conditions before dispersion modeling.',
+      capabilities,
+    };
+  }
+  if (capabilities.liquidDensityBasis === "verified range midpoint" && /liquid|two-phase/i.test(String(releasePhase ?? ""))) {
+    return {
+      eligible: false,
+      reason: "A density range midpoint is suitable for liquid inventory display only; a single verified liquid density is required for a liquid or two-phase source-term calculation.",
       capabilities,
     };
   }

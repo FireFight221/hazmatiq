@@ -53,9 +53,8 @@ value/units, status, and limitations.
 The selector records Gaussian neutral gas, heavy/dense gas, continuous, puff, pool,
 jet, fire/explosion, ERG-only, or no-model status. Heavy-gas candidates are sent to
 the vendored EPA DEGADIS adapter when its executable is available. If it is not
-available, the response explicitly identifies the ALOHA-method Gaussian footprint as a
-fallback and includes a Britter–McQuaid dense-gas screening result; that fallback is
-not a heavy-gas result. Pool, jet, fire, and explosion source terms remain unsupported
+available or fails, the response blocks the dense-gas calculation rather than
+substituting a neutral-gas Gaussian footprint. Pool, jet, fire, and explosion source terms remain unsupported
 and require review.
 
 ## Weather validation

@@ -24,7 +24,7 @@ Physical state is shown in Hazard ID and in the Plume Model chemical-identificat
 
 ## Source-term and unit audit
 
-The implementation preserves the existing Gaussian, puff, DEGADIS selection/fallback, fixed-rate, variable-rate, tank-discharge, and supported two-phase calculation paths. The following distinctions are enforced:
+The implementation preserves the existing Gaussian, puff, fixed-rate, variable-rate, tank-discharge, and supported DEGADIS calculation paths. Dense-gas selection now fails closed when the required DEGADIS solver is unavailable or fails; it never falls back to a neutral-gas Gaussian footprint. The following distinctions are enforced:
 
 * Liquid gallons/liters are liquid inventory units. Verified density may convert that inventory to an estimated liquid mass for planning display only.
 * Liquid lb/kg are liquid inventory mass units. Liquid flow is labeled as liquid mass flow or liquid volume flow and is not presented as an airborne vapor release rate.
@@ -69,7 +69,7 @@ The [NIOSH Pocket Guide](https://www.cdc.gov/niosh/npg/default.html) is used as 
 * Independent scientific review is still required for like-for-like ALOHA/reference comparisons across the eight validation cases, including reviewer-approved acceptance criteria and resolution of any discrepancy. The permanent case-by-case record is `docs/scientific-validation-register.md`.
 * Independent legal/regulatory review is still required before making any compliance, certification, or operational assurance claim.
 
-Because the independent numerical comparison remains unresolved, deployment is intentionally blocked. Automated tests, browser checks, and Docker validation cannot by themselves clear that scientific gate.
+Because the independent numerical comparison remains unresolved, no independent plume-validation claim is permitted. The separately audited software-safety release may deploy only with the restrictions recorded in `docs/release-scope-audit-2026-12-07.md`; automated tests, browser checks, and Docker validation do not clear the scientific comparison gate.
 
 ## Final validation evidence for this change
 

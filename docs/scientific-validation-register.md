@@ -314,8 +314,27 @@ Its key safety findings remain active:
 - All six formerly skipped DEGADIS tests execute and pass in the Docker-built
   validation image; the hydrazine case uses the bounded documented numerical
   retry and remains integration/regression evidence.
-- No merge, push, Render deployment, or live-production claim is authorized by
-  this register while the scientific gate is closed.
+- No merge, push, or deployment may claim an independently validated plume model
+  while the scientific gate is closed. A separately audited software-safety
+  release may proceed only when it preserves this gate, keeps all calculated
+  output labeled as planning estimate/not independently validated, and blocks
+  unsupported source-term or model fallbacks. See
+  `docs/release-scope-audit-2026-12-07.md` for the evidence-based decision for
+  the 216e255 → 07115fd release scope.
+
+### 2026-12-07 — Software-safety partial-release decision
+
+- Standalone state correction, stale-selection protection, physical-state
+  display, liquid inventory units, verified property provenance, independent
+  ERG overlays, and backend eligibility checks are separable software changes.
+- Mixture/solution dispersion, density-range liquid/two-phase source terms, and
+  dense-gas neutral-Gaussian fallback are not releaseable calculation paths.
+  The first two remain blocked until their required properties/source methods
+  are reviewed; the last now fails closed when DEGADIS is unavailable or fails.
+- Existing Gaussian, puff, supported source-term, and DEGADIS calculations may
+  remain available only as explicitly labeled planning/regression paths. This
+  decision does not change the independent comparison cases, tolerances, or
+  reviewer requirements above.
 
 ### Review requirements
 

@@ -532,20 +532,22 @@ describe("API routes", () => {
           ...currentManualWeather(),
         }),
       });
-      expect(res.status).toBe(200);
-      return await res.json() as {
+      return { status: res.status, body: await res.json() as {
         modelFamily: string;
         modelName: string;
         denseGas: unknown;
         heavyGas: { applied: boolean; fallbackReason: string | null; selection: { model: string; denserThanAir: boolean; richardsonNumber: number | null } };
         isopleths: Array<{ thresholdLevel: number; maxDownwindM: number; maxCrosswindM: number; polygon: Array<[number, number]> }>;
-      };
+        error?: string;
+      }};
     };
-    const chlorine = await run("22", "F", 2);
-    expect(chlorine.heavyGas.selection.model).toBe("heavy-gas");
-    expect(chlorine.heavyGas.selection.richardsonNumber!).toBeGreaterThan(1);
+    const chlorineResponse = await run("22", "F", 2);
     const { degadisAvailable } = await import("../src/degadis.js");
     if (degadisAvailable()) {
+      expect(chlorineResponse.status).toBe(200);
+      const chlorine = chlorineResponse.body;
+      expect(chlorine.heavyGas.selection.model).toBe("heavy-gas");
+      expect(chlorine.heavyGas.selection.richardsonNumber!).toBeGreaterThan(1);
       expect(chlorine.heavyGas.applied).toBe(true);
       expect(chlorine.modelFamily).toBe("Heavy gas / dense gas");
       expect(chlorine.modelName).toMatch(/DEGADIS 2\.1/);
@@ -554,14 +556,43 @@ describe("API routes", () => {
       expect(aegl3.maxDownwindM).toBeGreaterThan(1000);
       expect(aegl3.polygon.some(([x]) => x < 0)).toBe(true); // upwind blanket
     } else {
-      expect(chlorine.heavyGas.applied).toBe(false);
-      expect(chlorine.heavyGas.fallbackReason).toMatch(/not installed/);
+      expect(chlorineResponse.status).toBe(422);
+      expect(chlorineResponse.body.error).toMatch(/dense-gas dispersion is blocked/i);
     }
     const ammonia = await run("10", "F", 2);
-    expect(ammonia.heavyGas.selection.denserThanAir).toBe(false);
-    expect(ammonia.heavyGas.applied).toBe(false);
-    expect(ammonia.modelFamily).toBe("Gaussian neutral gas");
+    expect(ammonia.status).toBe(200);
+    expect(ammonia.body.heavyGas.selection.denserThanAir).toBe(false);
+    expect(ammonia.body.heavyGas.applied).toBe(false);
+    expect(ammonia.body.modelFamily).toBe("Gaussian neutral gas");
   }, 60_000);
+
+  it("fails closed instead of falling back to Gaussian when the dense-gas solver is unavailable", async () => {
+    const previous = process.env.DEGADIS_BIN_DIR;
+    process.env.DEGADIS_BIN_DIR = path.join(tmpdir(), "missing-degadis-release-audit");
+    try {
+      const response = await app.request("/api/plume/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chemicalId: "22",
+          releaseKind: "plume",
+          releasePhase: "gas / vapor",
+          releaseRateKgPerSec: 1,
+          releaseDurationSec: 1800,
+          windSpeedMps: 2,
+          windDirDeg: 270,
+          stabilityClass: "F",
+          tempC: 10,
+          ...currentManualWeather(),
+        }),
+      });
+      expect(response.status).toBe(422);
+      expect((await response.json() as { error?: string }).error).toMatch(/dense-gas dispersion is blocked/i);
+    } finally {
+      if (previous === undefined) delete process.env.DEGADIS_BIN_DIR;
+      else process.env.DEGADIS_BIN_DIR = previous;
+    }
+  });
 
   it("POST /api/plume/run plots Hydrazine with its reviewed final EPA AEGL endpoint", async () => {
     const res = await app.request("/api/plume/run", {
@@ -687,7 +718,7 @@ describe("API routes", () => {
     });
   });
 
-  it("plots anhydrous hydrogen chloride with complete release and weather inputs", async () => {
+  it("fails closed for anhydrous hydrogen chloride when DEGADIS cannot complete", async () => {
     const res = await app.request("/api/plume/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -702,14 +733,11 @@ describe("API routes", () => {
         ...currentManualWeather(),
       }),
     });
-    expect(res.status).toBe(200);
-    const body = await res.json() as { mode: string; masterChemicalId: string; endpoint: object; isopleths: unknown[] };
-    expect(body).toMatchObject({
-      mode: "aegl-plume",
-      masterChemicalId: "56",
-      endpoint: { endpointSource: "EPA AEGL", aegl1: 1.8, aegl2: 22, aegl3: 100 },
-    });
-    expect(body.isopleths).toHaveLength(3);
+    expect(res.status).toBe(422);
+    const body = await res.json() as { error?: string; display?: string; plumeStatus?: string };
+    expect(body.error).toMatch(/dense-gas dispersion is blocked/i);
+    expect(body.display).toBe("Model Blocked — Dense-Gas Solver Unavailable");
+    expect(body.plumeStatus).toBe("Not Independently Validated");
   });
 
   it("uses the canonical molecular weight instead of a caller override", async () => {

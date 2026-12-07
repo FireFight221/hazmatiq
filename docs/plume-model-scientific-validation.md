@@ -102,8 +102,8 @@ endpoint does not validate the release estimate, weather, or dispersion result.
 - Idealized point source, Gaussian dispersion, level terrain, and constant meteorology.
 - No terrain channeling, building wakes, deposition, chemical reaction, fire, or pool
   evaporation source-term model. Heavy-gas runs require the vendored DEGADIS executable;
-  without it, the response reports a clearly labeled Gaussian fallback and dense-gas
-  screen rather than presenting Gaussian output as DEGADIS.
+  without it, the response blocks the dense-gas calculation rather than substituting a
+  neutral-Gaussian footprint.
 - A fixed computational range can truncate reported extent. Crosswind widths remain
   sampled; non-truncated downwind threshold crossings are refined by bisection.
 - Surface roughness is a rural/urban selection; elevation is displayed but is not yet
