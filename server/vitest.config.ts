@@ -8,9 +8,14 @@ export default defineConfig({
     },
   },
   test: {
-    // Server suites use process-wide SQLITE_PATH while creating isolated
-    // databases. Serial file execution prevents one suite from changing the
-    // database selected by another suite during module initialization.
-    fileParallelism: false,
+    // Server suites set process-wide SQLITE_PATH while creating isolated
+    // databases. Forked workers keep one suite's database selection and
+    // module cache out of another suite.
+    pool: "forks",
+    poolOptions: {
+      forks: {
+        singleFork: false,
+      },
+    },
   },
 });
