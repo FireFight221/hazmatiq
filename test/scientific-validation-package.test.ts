@@ -14,7 +14,18 @@ describe("independent ALOHA validation package", () => {
       expect(scenario.id).toEqual(expect.any(String));
       expect(scenario.chemical).toEqual(expect.objectContaining({ chemicalCompanionId: expect.any(Number), cas: expect.any(String), molecularWeightGmol: expect.any(Number) }));
       expect(scenario.release).toEqual(expect.objectContaining({ alohaSource: expect.any(String) }));
-      expect(scenario.meteorology).toEqual(expect.objectContaining({ windSpeedMps: expect.any(Number), airTemperatureC: expect.any(Number), surface: expect.any(String) }));
+      expect(scenario.meteorology).toEqual(expect.objectContaining({
+        dateLocal: expect.any(String),
+        timeLocal: expect.any(String),
+        windSpeedMps: expect.any(Number),
+        windMeasurementHeightM: expect.any(Number),
+        airTemperatureC: expect.any(Number),
+        relativeHumidityPercent: expect.any(Number),
+        cloudCover: expect.any(String),
+        lowLevelInversion: expect.any(String),
+        stabilityTarget: expect.any(String),
+        surface: expect.any(String),
+      }));
       expect(scenario.alohaModelTarget).toEqual(expect.any(String));
       expect(scenario.emergenz).toEqual(expect.any(Object));
       expect(scenario.acceptance).toEqual(expect.any(String));

@@ -37,18 +37,24 @@ For each scenario:
 1. Open ALOHA and select the chemical by CAS/name exactly as listed. Confirm
    the displayed molecular weight and physical state against the JSON. If the
    value differs, stop and record a property-provenance discrepancy.
-2. Enter the common Baton Rouge location, date/time, wind direction, wind speed,
-   measurement height, temperature, relative humidity, terrain/roughness,
-   cloud/inversion inputs, and source details from the scenario record.
+2. Enter the common Baton Rouge location plus the scenario-specific date/time,
+   wind direction, wind speed, measurement height, temperature, relative
+   humidity, terrain/roughness, cloud-cover level, no-inversion setting, and
+   source details. ALOHA derives the stability class from those atmospheric
+   inputs; confirm that the displayed class matches the scenario target before
+   continuing.
 3. For direct-source cases choose Source → Direct Source → Gas, enter the exact
    mass rate and duration, and do not let ALOHA replace the rate with a tank,
    puddle, pipeline, or instantaneous-source calculation.
 4. For the ammonia HNEM case choose Source → Tank → Hole in Tank, enter the
    vessel, fill, hole, temperature, pressure, and two-phase values. Save the
    source-strength output before viewing threat zones.
-5. For benzene reproduce ALOHA Example 1 exactly, including the 500-gallon
-   tank, 6-inch hole, 10-inch elevation, 80°F liquid, 7 mph from southwest,
-   open country, and undiked concrete puddle.
+5. For benzene reproduce ALOHA Example 1 exactly: Baton Rouge, June 20, 2016
+   at 10:30 p.m.; 500-gallon vertical tank; 6-inch hole 10 inches above the
+   bottom; 80°F liquid; 7 mph from southwest measured at 10 m; open country;
+   more-than-half cloud cover; no low-level inversion; and 75% relative
+   humidity. The package intentionally uses the published scenario's D
+   stability result rather than an unspecified default.
 6. Select the stated toxic LOCs and their 60-minute averaging time. Do not
    substitute a 60-minute LOC for a release duration. Record flammability LOCs
    separately; they are not EMERGENZ toxic-plume results.
