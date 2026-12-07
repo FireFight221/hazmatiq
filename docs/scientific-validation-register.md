@@ -262,7 +262,9 @@ but has no reference outputs to evaluate. The release gate remains closed.
 
 This table prevents the five replacement scenarios from being presented as
 completion of all eight original cases. Replacement coverage is scoped; the
-three unclaimed cases remain limitations and keep the deployment gate closed.
+non-equivalent railcar and instantaneous-cylinder cases, plus the unclaimed
+low-wind/stable and urban-roughness cases, remain limitations and keep the
+deployment gate closed.
 
 ## Six skipped server tests
 
