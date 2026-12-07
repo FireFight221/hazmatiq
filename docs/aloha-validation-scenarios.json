@@ -1,0 +1,251 @@
+{
+  "packageVersion": "1.0",
+  "status": "reference-run-required",
+  "purpose": "Independent ALOHA comparison inputs; no expected distances are fabricated here.",
+  "common": {
+    "location": "Baton Rouge, Louisiana, USA",
+    "latitude": 30.4507,
+    "longitude": -91.1871,
+    "dateLocal": "2026-06-21",
+    "timeLocal": "12:00",
+    "windMeasurementHeightM": 10,
+    "windDirectionConvention": "degrees true, direction the wind is coming from",
+    "relativeHumidityPercent": 50,
+    "terrain": "flat/open country unless scenario says urban",
+    "sampling": "save ALOHA Text Summary, Source Strength, Toxic Threat Zone, concentration-at-point output when requested, .alo file, and pass/threat-zone file if available"
+  },
+  "scenarios": [
+    {
+      "id": "NH3-DIRECT-NEUTRAL-60M",
+      "chemical": {
+        "chemicalCompanionId": 10,
+        "name": "Ammonia (anhydrous)",
+        "cas": "7664-41-7",
+        "un": "1005",
+        "physicalState": "Gas",
+        "molecularWeightGmol": 17.03,
+        "vaporDensityAir": 0.59,
+        "profileVaporPressure": "7600 (Chemical Companion source field; preserve source units)",
+        "toxicityLocPpm60Min": { "AEGL-1": 30, "AEGL-2": 160, "AEGL-3": 1100 },
+        "flammability": { "lelPercent": 15, "uelPercent": 28, "comparison": "ALOHA-only; EMERGENZ toxic plume path does not calculate flammability zones" }
+      },
+      "release": {
+        "alohaSource": "Direct Source > Gas",
+        "phaseConfirmedByOperator": "gas/vapor",
+        "massRateKgPerSec": 1,
+        "massRateLbPerMin": 132.277,
+        "durationSec": 3600,
+        "sourceHeightM": 0,
+        "containerDescription": "Direct gas source; no liquid inventory is used"
+      },
+      "meteorology": { "windSpeedMps": 3, "windSpeedMph": 6.7108, "windFromDegTrue": 90, "airTemperatureC": 20, "airTemperatureF": 68, "stabilityTarget": "D", "surface": "rural/open country" },
+      "alohaModelTarget": "Gaussian / neutrally buoyant toxic dispersion",
+      "emergenz": {
+        "chemicalId": "10",
+        "releaseKind": "plume",
+        "releasePhase": "gas/vapor",
+        "releaseRateMode": "fixed",
+        "releaseRateKgPerSec": 1,
+        "durationSec": 3600,
+        "releaseHeightM": 0,
+        "windSpeedMps": 3,
+        "windDirDeg": 90,
+        "stabilityClass": "D",
+        "surfaceRoughness": "rural",
+        "tempC": 20,
+        "molecularWeight": 17.03,
+        "endpointDurationMinutes": 60,
+        "thresholdsPpm": { "AEGL-1": 30, "AEGL-2": 160, "AEGL-3": 1100 }
+      },
+      "acceptance": "Compare all three 60-minute AEGL distances and concentration at the same downwind points. Source rate must reproduce 1 kg/s within 1% after unit conversion. Neutral-Gaussian distance ratio 0.80–1.25 is the engineering screening band; 1.25–2.0 requires review; >2.0 blocks acceptance. This is not certification."
+    },
+    {
+      "id": "CL2-DIRECT-HEAVY-CONTINUOUS-60M",
+      "chemical": {
+        "chemicalCompanionId": 22,
+        "name": "Chlorine",
+        "cas": "7782-50-5",
+        "un": "1017",
+        "physicalState": "Liquid, Gas",
+        "molecularWeightGmol": 70.91,
+        "vaporDensityAir": 2.4,
+        "liquidDensityGcm3": 1.563,
+        "toxicityLocPpm60Min": { "AEGL-1": 0.5, "AEGL-2": 2, "AEGL-3": 20 },
+        "flammability": { "comparison": "not applicable; chlorine is not a flammable-gas endpoint" }
+      },
+      "release": {
+        "alohaSource": "Direct Source > Gas",
+        "phaseConfirmedByOperator": "gas/vapor",
+        "massRateKgPerSec": 1,
+        "massRateLbPerMin": 132.277,
+        "durationSec": 3600,
+        "sourceHeightM": 0,
+        "containerDescription": "Continuous direct gas source; not the published instantaneous three-cylinder scenario"
+      },
+      "meteorology": { "windSpeedMps": 2.68224, "windSpeedMph": 6, "windFromDegTrue": 90, "airTemperatureC": 22.2222, "airTemperatureF": 72, "stabilityTarget": "C", "surface": "rural/open country" },
+      "alohaModelTarget": "Heavy Gas / DEGADIS toxic dispersion, 5-minute toxic averaging where ALOHA reports it",
+      "emergenz": {
+        "chemicalId": "22",
+        "releaseKind": "plume",
+        "releasePhase": "gas/vapor",
+        "releaseRateMode": "fixed",
+        "releaseRateKgPerSec": 1,
+        "durationSec": 3600,
+        "releaseHeightM": 0,
+        "windSpeedMps": 2.68224,
+        "windDirDeg": 90,
+        "stabilityClass": "C",
+        "surfaceRoughness": "rural",
+        "tempC": 22.2222,
+        "molecularWeight": 70.91,
+        "endpointDurationMinutes": 60,
+        "thresholdsPpm": { "AEGL-1": 0.5, "AEGL-2": 2, "AEGL-3": 20 }
+      },
+      "acceptance": "This replaces the incompatible published instantaneous-cylinder comparison for numerical model validation. Compare the same continuous source history, model family, LOC and averaging time. Source rate within 1%; threat-zone ratio 0.50–2.0 is a predeclared heavy-gas screening band consistent with ALOHA's documented factor-of-two uncertainty rule. Any model-selection, averaging-time, or source-history mismatch is not a pass/fail result; it is a mapping discrepancy and blocks acceptance."
+    },
+    {
+      "id": "SO2-DIRECT-DENSE-60M",
+      "chemical": {
+        "chemicalCompanionId": 102,
+        "name": "Sulfur dioxide",
+        "cas": "7446-09-5",
+        "un": "1079",
+        "physicalState": "Liquid, Gas",
+        "molecularWeightGmol": 64.06,
+        "vaporDensityAir": 2.26,
+        "liquidDensityGcm3": 1.436,
+        "toxicityLocPpm60Min": { "AEGL-1": 0.2, "AEGL-2": 0.75, "AEGL-3": 30 },
+        "flammability": { "comparison": "not applicable; sulfur dioxide is not a flammable-gas endpoint" }
+      },
+      "release": {
+        "alohaSource": "Direct Source > Gas",
+        "phaseConfirmedByOperator": "gas/vapor",
+        "massRateKgPerSec": 0.5,
+        "massRateLbPerMin": 66.1385,
+        "durationSec": 1800,
+        "sourceHeightM": 0,
+        "containerDescription": "Continuous direct gas source"
+      },
+      "meteorology": { "windSpeedMps": 5, "windSpeedMph": 11.1847, "windFromDegTrue": 180, "airTemperatureC": 20, "airTemperatureF": 68, "stabilityTarget": "D", "surface": "rural/open country" },
+      "alohaModelTarget": "Heavy Gas / DEGADIS toxic dispersion",
+      "emergenz": {
+        "chemicalId": "102",
+        "releaseKind": "plume",
+        "releasePhase": "gas/vapor",
+        "releaseRateMode": "fixed",
+        "releaseRateKgPerSec": 0.5,
+        "durationSec": 1800,
+        "releaseHeightM": 0,
+        "windSpeedMps": 5,
+        "windDirDeg": 180,
+        "stabilityClass": "D",
+        "surfaceRoughness": "rural",
+        "tempC": 20,
+        "molecularWeight": 64.06,
+        "endpointDurationMinutes": 60,
+        "thresholdsPpm": { "AEGL-1": 0.2, "AEGL-2": 0.75, "AEGL-3": 30 }
+      },
+      "acceptance": "Same source, model, LOC and averaging-time rules as chlorine. ALOHA warnings or a neutral/heavy model selection different from the target must be recorded as a model-eligibility discrepancy, not corrected in EMERGENZ."
+    },
+    {
+      "id": "NH3-LIQUEFIED-HNEM-SOURCE-TERM",
+      "chemical": {
+        "chemicalCompanionId": 10,
+        "name": "Ammonia (anhydrous)",
+        "cas": "7664-41-7",
+        "un": "1005",
+        "physicalState": "Gas in the master profile; operator confirms liquefied storage and two-phase release",
+        "molecularWeightGmol": 17.0305,
+        "saturatedAt20C": {
+          "pressureAbsMPa": 0.85748,
+          "liquidSpecificVolumeM3PerKg": 0.001639,
+          "vaporSpecificVolumeM3PerKg": 0.149198,
+          "liquidHeatCapacityJPerKgK": 4758,
+          "latentHeatJPerKg": 1186370
+        },
+        "propertySource": "NIST thermodynamic ammonia tables; retain the exact source table/version with the run artifacts",
+        "toxicityLocPpm60Min": { "AEGL-1": 30, "AEGL-2": 160, "AEGL-3": 1100 },
+        "flammability": { "lelPercent": 15, "uelPercent": 28, "comparison": "flammability is recorded but not a supported EMERGENZ toxic-plume endpoint" }
+      },
+      "release": {
+        "alohaSource": "Tank > Hole in tank > superheated liquid/two-phase",
+        "phaseConfirmedByOperator": "two-phase",
+        "tankType": "single-chemical vertical tank",
+        "tankCapacityGal": 1000,
+        "initialFillPercent": 50,
+        "holeDiameterIn": 1,
+        "holeElevationAboveBottomIn": 10,
+        "pipeLengthM": 0,
+        "tankTemperatureC": 20,
+        "tankPressurePsig": 109.6,
+        "quality": 0.2,
+        "sourceComparison": "source-term only until ALOHA reports a stable vapor/liquid history; do not treat total two-phase rate as airborne vapor"
+      },
+      "meteorology": { "windSpeedMps": 3, "windSpeedMph": 6.7108, "windFromDegTrue": 90, "airTemperatureC": 20, "airTemperatureF": 68, "stabilityTarget": "D", "surface": "rural/open country" },
+      "alohaModelTarget": "ALOHA HNEM source-strength calculation followed, if stable, by the reported heavy/neutral dispersion model",
+      "emergenz": {
+        "sourceRateEndpoint": "/api/plume/release-rate",
+        "chemicalId": "10",
+        "phase": "two-phase",
+        "holeDiameterIn": 1,
+        "tankPressurePsig": 109.6,
+        "tankTempF": 68,
+        "molecularWeight": 17.0305,
+        "latentHeatJPerKg": 1186370,
+        "vaporSpecificVolumeM3PerKg": 0.149198,
+        "liquidSpecificVolumeM3PerKg": 0.001639,
+        "heatCapacityJPerKgK": 4758,
+        "pipeLengthM": 0,
+        "quality": 0.2
+      },
+      "acceptance": "First compare HNEM total mass flux, vapor fraction/rate and liquid fraction/rate using unrounded outputs. A source-term discrepancy is not a dispersion discrepancy. If ALOHA reports a time-varying or non-HNEM source, classify the source-term comparison as incompatible. Do not compare threat zones until a common airborne source history and common model/averaging time are documented."
+    },
+    {
+      "id": "BENZENE-LIQUID-SOURCE-REPLAY",
+      "chemical": {
+        "chemicalCompanionId": 13,
+        "name": "Benzene",
+        "cas": "71-43-2",
+        "un": "1114",
+        "physicalState": "Liquid",
+        "molecularWeightGmol": 78.1,
+        "liquidDensityGcm3": 0.8794,
+        "vaporPressureProfile": "94.8 (Chemical Companion source field; preserve source units)",
+        "toxicityLocPpm60Min": { "ERPG-1": 50, "ERPG-2": 100, "ERPG-3": 1000 },
+        "flammability": { "lelPercent": 1, "uelPercent": 8, "comparison": "ALOHA-only; EMERGENZ toxic-plume path does not calculate flammability zones" }
+      },
+      "release": {
+        "alohaSource": "Tank > Hole in tank > liquid spill/puddle",
+        "phaseConfirmedByOperator": "liquid inventory with ALOHA evaporation source term",
+        "tankCapacityGal": 500,
+        "holeDiameterIn": 6,
+        "holeElevationAboveBottomIn": 10,
+        "initialLiquidTemperatureF": 80,
+        "puddleSurface": "undiked concrete",
+        "publishedScenarioInputs": "NOAA/EPA ALOHA Example Scenarios Example 1",
+        "publishedAlohaSourceObservation": { "maxAverageSustainedRateLbPerMin": 77.1, "maxAverageSustainedRateKgPerSec": 0.58286619545, "vaporReleaseDurationMin": 46, "maxPuddleDiameterYd": 21.6 },
+        "sourceTermStatus": "ALOHA evaporation output is an external reference input; EMERGENZ does not claim to calculate it"
+      },
+      "meteorology": { "windSpeedMps": 3.12928, "windSpeedMph": 7, "windFromDegTrue": 225, "airTemperatureC": 26.6667, "airTemperatureF": 80, "stabilityTarget": "record ALOHA reported class", "surface": "open country" },
+      "alohaModelTarget": "ALOHA puddle evaporation + toxic dispersion; ERPG thresholds",
+      "emergenz": {
+        "chemicalId": "13",
+        "releaseKind": "plume",
+        "releasePhase": "gas/vapor",
+        "releaseRateMode": "fixed",
+        "releaseRateKgPerSec": 0.58286619545,
+        "durationSec": 2760,
+        "releaseHeightM": 0,
+        "windSpeedMps": 3.12928,
+        "windDirDeg": 225,
+        "stabilityClass": "record ALOHA reported class before running",
+        "surfaceRoughness": "rural",
+        "tempC": 26.6667,
+        "molecularWeight": 78.1,
+        "endpointDurationMinutes": 60,
+        "thresholdsPpm": { "ERPG-1": 50, "ERPG-2": 100, "ERPG-3": 1000 }
+      },
+      "acceptance": "This is a source-term replay, not validation of an EMERGENZ pool-evaporation calculation. Compare dispersion only after recording the ALOHA airborne source history and matching its averaging time/model. If the fixed 77.1 lb/min replay is used, report the source-term substitution prominently and do not claim automatic liquid evaporation support."
+    }
+  ]
+}

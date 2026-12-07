@@ -198,6 +198,40 @@ document an authoritative scenario whose chemical, source, model, LOC, and
 meteorology are compatible. A chemical name or distance may not be filled in
 from memory.
 
+## Reproducible comparison package
+
+The five fully specified replacement/reference scenarios are maintained in
+[`docs/aloha-validation-scenarios.json`](aloha-validation-scenarios.json), with
+the Windows protocol in
+[`docs/aloha-independent-validation-package.md`](aloha-independent-validation-package.md)
+and the recording sheet in
+[`docs/aloha-results-worksheet.csv`](aloha-results-worksheet.csv). The package
+contains:
+
+1. Ammonia direct neutral-gas Gaussian, 1 kg/s for 60 minutes.
+2. Chlorine direct continuous heavy gas, 1 kg/s for 60 minutes. This is the
+   corrected comparison scenario; the published instantaneous-cylinder case is
+   not used as a Gaussian-puff comparison.
+3. Sulfur dioxide direct dense gas, 0.5 kg/s for 30 minutes.
+4. Liquefied-storage ammonia HNEM source-term comparison with separate vapor
+   and liquid outputs.
+5. Benzene liquid/puddle source-term replay using ALOHA's published evaporation
+   output. It is explicitly not evidence of automatic EMERGENZ pool evaporation.
+
+The package uses exact Chemical Companion master IDs, CAS numbers, molecular
+weights, verified physical-state/property fields, source geometry, rates,
+durations, weather, roughness, stability targets, and toxicity/flammability
+thresholds. It deliberately stores no expected distances until the independent
+Windows run artifacts are supplied. The package's acceptance bands are
+predeclared engineering screening criteria, not regulatory limits or
+certification.
+
+The ammonia HNEM record uses a retained thermodynamic property source and
+requires the unrounded ALOHA source-strength output to be compared separately
+from dispersion. The benzene record uses an ALOHA-derived airborne source rate
+as an external replay input; liquid inventory, evaporation, airborne mass, and
+threat-zone results remain separate quantities.
+
 ## Six skipped server tests
 
 The six server skips are in `server/test/degadis.test.ts` and are guarded by
