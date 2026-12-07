@@ -51,6 +51,7 @@ import { calculateReleaseRate, RELEASE_RATE_REFERENCES, simulateTankDischarge, t
 import { denseGasScreen, windShiftHalfAngleDeg, type DenseGasLevel } from "../../src/lib/model/denseGasBritterMcQuaid.js";
 import { ERG_TABLE_1, getErgAdditionalTables, getErgContainerDistances, lookupErgGuideInitialIsolation } from "../../src/data/erg.js";
 import { molecularWeightOf } from "../../src/data/molecular-weight.js";
+import { resolvePlumeWorkflowCapabilities, validatePlumeWorkflowEligibility } from "../../src/lib/model/plumeWorkflow.js";
 import { searchStarterHazards } from "../../src/lib/hazard-id/hazardSearch.js";
 import { UNKNOWN_SUBSTANCE_ID, matchesUnknownSubstanceQuery, unknownSubstanceProfile, unknownSubstanceSearchResult } from "../../src/lib/hazard-id/unknownSubstanceProtocol.js";
 import { starterHazardProfile } from "../../src/lib/hazard-id/hazardProfileAdapter.js";
@@ -1148,9 +1149,44 @@ app.post("/api/plume/release-rate", async (c) => {
   if (!body) return c.json({ ok: false, error: "invalid request" }, 400);
   const chemicalId = String(body.chemicalId ?? "");
   const profile = /^\d+$/.test(chemicalId) ? queryChemicalProfile(chemicalId) : null;
-  const molecularWeight = numericValue(body.molecularWeight) ?? numericValue(profile?.properties?.molecularWeight);
-  const liquidDensityGcm3 = numericValue(body.liquidDensityGcm3) ?? numericValue(profile?.properties?.liquidDensity);
-  const phase: ReleasePhase = body.phase === "liquid" || body.phase === "two-phase" ? body.phase : "gas";
+  if (!profile) {
+    return c.json({ ok: false, error: "A verified Chemical Companion master profile is required before calculating a release rate." }, 422);
+  }
+  const workflowCapabilities = resolvePlumeWorkflowCapabilities(profile);
+  if (workflowCapabilities.primaryPhase === "unknown") {
+    return c.json({ ok: false, error: "The selected chemical has no verified physical state; source-term calculation is blocked." }, 422);
+  }
+  const requestedPhase = body.phase === "liquid" || body.phase === "two-phase" ? body.phase : body.phase === "gas" ? "gas" : null;
+  if (!requestedPhase) return c.json({ ok: false, error: "Select a verified gas, liquid, or two-phase release condition." }, 422);
+  const phaseAllowed = requestedPhase === "gas"
+    ? workflowCapabilities.hasGasState || (workflowCapabilities.hasLiquidState && workflowCapabilities.airbornePropertiesVerified)
+    : requestedPhase === "liquid"
+      ? workflowCapabilities.hasLiquidState
+      : workflowCapabilities.hasLiquidState && workflowCapabilities.airbornePropertiesVerified;
+  if (!phaseAllowed) {
+    return c.json({ ok: false, error: `The verified physical state ${workflowCapabilities.physicalState} does not support a ${requestedPhase} source-term calculation.` }, 422);
+  }
+  const profileMolecularWeight = workflowCapabilities.molecularWeightGmol;
+  const requestedMolecularWeight = numericValue(body.molecularWeight);
+  if (requestedMolecularWeight !== null && profileMolecularWeight !== null && Math.abs(requestedMolecularWeight - profileMolecularWeight) > Math.max(0.01, profileMolecularWeight * 0.001)) {
+    return c.json({ ok: false, error: "Molecular weight must match the verified Chemical Companion master property." }, 422);
+  }
+  const molecularWeight = profileMolecularWeight;
+  const liquidDensityGcm3 = workflowCapabilities.liquidDensityGcm3;
+  const requestedDensity = numericValue(body.liquidDensityGcm3);
+  if (requestedDensity !== null && liquidDensityGcm3 !== null && Math.abs(requestedDensity - liquidDensityGcm3) > Math.max(0.001, liquidDensityGcm3 * 0.001)) {
+    return c.json({ ok: false, error: "Liquid density must match the verified Chemical Companion master property." }, 422);
+  }
+  if (requestedPhase === "liquid" && liquidDensityGcm3 === null) {
+    return c.json({ ok: false, error: "Verified liquid density is required for a liquid source-term calculation." }, 422);
+  }
+  if (requestedPhase === "two-phase" && liquidDensityGcm3 === null) {
+    return c.json({ ok: false, error: "Verified liquid density is required for a two-phase source-term calculation." }, 422);
+  }
+  if (requestedPhase === "gas" && molecularWeight === null) {
+    return c.json({ ok: false, error: "Verified molecular weight is required for a gas source-term calculation." }, 422);
+  }
+  const phase: ReleasePhase = requestedPhase;
   const releaseRateMode: ReleaseRateMode = body.releaseRateMode === "variable" ? "variable" : "fixed";
   const shared = {
     phase,
@@ -1165,7 +1201,8 @@ app.post("/api/plume/release-rate", async (c) => {
     availableQuantityLb: numericValue(body.availableQuantityLb) ?? undefined,
     latentHeatJPerKg: numericValue(body.latentHeatJPerKg) ?? undefined,
     vaporSpecificVolumeM3PerKg: numericValue(body.vaporSpecificVolumeM3PerKg) ?? undefined,
-    liquidSpecificVolumeM3PerKg: numericValue(body.liquidSpecificVolumeM3PerKg) ?? undefined,
+    liquidSpecificVolumeM3PerKg: numericValue(body.liquidSpecificVolumeM3PerKg)
+      ?? (liquidDensityGcm3 ? 1 / (liquidDensityGcm3 * 1000) : undefined),
     heatCapacityJPerKgK: numericValue(body.heatCapacityJPerKgK) ?? undefined,
     pipeLengthM: numericValue(body.pipeLengthM) ?? undefined,
     quality: numericValue(body.quality) ?? undefined,
@@ -1186,9 +1223,27 @@ app.post("/api/plume/release-rate", async (c) => {
     chemical: profile ? { id: chemicalId, name: profile.header.name } : null,
     propertiesUsed: {
       molecularWeight: phase === "gas" || phase === "two-phase" ? molecularWeight : null,
-      liquidDensityGcm3: phase === "liquid" ? liquidDensityGcm3 : null,
-      source: profile ? "Chemical Companion master record (unchanged)" : "User entry",
+      liquidDensityGcm3: phase === "liquid" || phase === "two-phase" ? liquidDensityGcm3 : null,
+      source: "Chemical Companion master record (unchanged)",
+      physicalState: workflowCapabilities.physicalState,
     },
+    liquidFlowRate: (phase === "liquid" || phase === "two-phase") && result.ok && liquidDensityGcm3
+      ? (() => {
+        const liquidMassRate = "liquidRateKgPerSec" in result
+          ? result.liquidRateKgPerSec
+          : "kgPerSec" in result
+            ? result.kgPerSec
+            : "initialRateKgPerSec" in result
+              ? result.initialRateKgPerSec
+              : null;
+        return !liquidMassRate ? null : {
+        litersPerSec: liquidMassRate / liquidDensityGcm3,
+        litersPerMin: (liquidMassRate / liquidDensityGcm3) * 60,
+        usGallonsPerMin: (liquidMassRate / liquidDensityGcm3) * 60 / 3.785411784,
+        basis: "Liquid mass flow divided by verified liquid density; not an airborne vapor release rate.",
+        };
+      })()
+      : null,
     modelStatus: "Planning Estimate",
     validationStatus: "Not independently validated",
     references: RELEASE_RATE_REFERENCES,
@@ -1257,6 +1312,7 @@ app.post("/api/plume/run", async (c) => {
     ? queryChemicalProfile(masterChemicalId)
     : null;
   const companionCas = companionProfile?.header.cas?.trim() || "";
+  const workflowCapabilities = resolvePlumeWorkflowCapabilities(companionProfile || {});
   if (!companionProfile || !companionCas) {
     return c.json({
       error: "Chemical-specific plume guidance requires a verified Chemical Companion master link and CAS number.",
@@ -1346,6 +1402,7 @@ app.post("/api/plume/run", async (c) => {
           chemicalIdentity: {
             chemicalName: companionProfile.header.name,
             casNumber: companionCas,
+            physicalState: workflowCapabilities.physicalState,
             sourceStatus: "Verified Chemical Companion Master Record",
           },
           chemical: {
@@ -1353,8 +1410,10 @@ app.post("/api/plume/run", async (c) => {
             canonicalChemicalId: canonicalChemical.id,
             chemicalName: companionProfile.header.name,
             casNumber: companionCas,
+            physicalState: workflowCapabilities.physicalState,
             identityStatus: "Verified Chemical Companion Master Record",
           },
+          plumeCapabilities: workflowCapabilities,
           sourceStrength: {
             status: "No Current Data Exists",
             sourceStrengthValue: null,
@@ -1447,6 +1506,36 @@ app.post("/api/plume/run", async (c) => {
       ...plumeBlockedFields("Cannot Plot — Missing Required Weather Data"),
     }, 422);
   }
+  if (inputs.chemicalPhysicalState && inputs.chemicalPhysicalState !== workflowCapabilities.physicalState) {
+    return c.json({
+      error: "Chemical physical state is server-controlled and must match the verified Chemical Companion profile.",
+      display: "No Current Data Exists",
+      ...plumeBlockedFields(),
+    }, 422);
+  }
+  const eligibility = validatePlumeWorkflowEligibility(companionProfile, inputs.releaseKind, inputs.releasePhase);
+  if (!eligibility.eligible) {
+    return c.json({
+      error: eligibility.reason || "The verified chemical profile is not eligible for this dispersion release.",
+      display: "Model Blocked — Release Conditions Not Supported",
+      plumeCapabilities: workflowCapabilities,
+      ...plumeBlockedFields(),
+    }, 422);
+  }
+  if (inputs.liquidDensityGcm3 !== undefined && workflowCapabilities.liquidDensityGcm3 !== null
+    && Math.abs(inputs.liquidDensityGcm3 - workflowCapabilities.liquidDensityGcm3) > Math.max(0.001, workflowCapabilities.liquidDensityGcm3 * 0.001)) {
+    return c.json({
+      error: "Liquid density is server-controlled and must match the verified Chemical Companion property.",
+      display: "No Current Data Exists",
+      ...plumeBlockedFields(),
+    }, 422);
+  }
+  if (inputs.releaseKind === "plume" && !Number.isFinite(Number(inputs.releaseRateKgPerSec))) {
+    return c.json({ error: "Continuous plume requests require a positive airborne release rate.", ...plumeBlockedFields() }, 422);
+  }
+  if (inputs.releaseKind === "puff" && (!(Number(inputs.totalMassKg) > 0) || !(Number(inputs.durationSec) > 0))) {
+    return c.json({ error: "Puff requests require a positive airborne mass and puff evaluation time.", ...plumeBlockedFields() }, 422);
+  }
   const sourceStrength = validateSourceStrength({
     chemicalId: masterChemicalId,
     releaseKind: inputs.releaseKind,
@@ -1463,7 +1552,7 @@ app.post("/api/plume/run", async (c) => {
     longitude: inputs.lng,
     weatherAvailable: weather.usableForPlanning,
   });
-  const vaporDensityAir = numericValue(companionProfile.properties.vaporDensity);
+  const vaporDensityAir = workflowCapabilities.vaporDensityAir;
   const modelSelection = selectPlumeModelFamily({
     releaseKind: inputs.releaseKind,
     sourceType: typeof bodyRecord.sourceType === "string" ? bodyRecord.sourceType : null,
@@ -1666,8 +1755,10 @@ app.post("/api/plume/run", async (c) => {
         canonicalChemicalId: canonicalChemical.id,
         chemicalName: companionProfile.header.name,
         casNumber: companionCas,
+        physicalState: workflowCapabilities.physicalState,
         identityStatus: "Verified Chemical Companion Master Record",
       },
+      plumeCapabilities: workflowCapabilities,
       sourceStrength,
       weather,
       windShift,
@@ -1711,6 +1802,7 @@ app.post("/api/plume/run", async (c) => {
       chemicalIdentity: {
         chemicalName: companionProfile.header.name,
         casNumber: companionCas,
+        physicalState: workflowCapabilities.physicalState,
         sourceStatus: "Verified Chemical Companion Master Record",
       },
       endpoint,

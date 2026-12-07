@@ -31,6 +31,7 @@ const notificationDrawerClose = document.getElementById('notification-drawer-clo
 const commandReferencePanels = document.querySelectorAll('[data-command-reference]');
 const commandReferenceStack = document.querySelector('.command-reference-stack');
 const commandSmokeCanvas = document.getElementById('command-smoke-canvas');
+let plumeInitialIsolationToken = 0;
 
 function initializeCommandSmokeCanvas() {
   if (!(commandSmokeCanvas instanceof HTMLCanvasElement)) return;
@@ -2938,6 +2939,8 @@ function resetIncidentFormState() {
     if (field) field.value = '';
   });
   document.getElementById('plume-model-form')?.reset();
+  const releaseType = document.getElementById('plume-release-type');
+  if (releaseType) delete releaseType.dataset.userSet;
   document.getElementById('plume-map-address-form')?.reset();
   const plumeAddress = document.getElementById('plume-map-address-input');
   if (plumeAddress) plumeAddress.value = '';
@@ -3104,6 +3107,7 @@ function getIncidentFormData() {
   const coordinates = parseGpsCoordinate(document.getElementById('incident-coordinates-input')?.value);
   const containerSelect = document.getElementById('plume-container-type');
   const existingIncident = getActiveIncident();
+  const quantityInput = document.getElementById('plume-release-quantity');
   const chemicalContext = getIncidentChemicalContext(existingIncident);
   const chemicalProfile = Object.keys(chemicalContext.profile || {}).length ? chemicalContext.profile : null;
   // Shared incident/profile contract: const chemicalData = selectedChemicalOperationalData({ incident, profile });
@@ -3150,7 +3154,10 @@ function getIncidentFormData() {
     chemicalProfileCapturedAt: chemicalProfile
       ? (profileMatchesIncident ? existingIncident?.chemicalProfileCapturedAt : null) || new Date().toISOString()
       : null,
-    quantity: document.getElementById('plume-release-quantity')?.value || '',
+    // Profile hydration and page restoration can briefly run before the plume
+    // form is populated. Do not erase a saved incident quantity during that
+    // read-only initialization window; an explicit field edit still wins.
+    quantity: quantityInput?.value || (!scenarioInputDirty ? existingIncident?.quantity || '' : ''),
     containerType: containerSelect?.selectedOptions?.[0]?.textContent.trim() || '',
     containerProfileId: containerSelect?.value || '',
     containerSize: document.getElementById('container-size')?.value || '',
@@ -6007,6 +6014,7 @@ const hazardProfileFieldAccent = Object.freeze({
   'erg-guide': 'erg-guide',
   'hazard-class': 'hazard',
   cas: 'cas',
+  'physical-state': 'physical-state',
 });
 
 function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = false } = {}) {
@@ -6295,6 +6303,7 @@ function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = 
   summaryEl.hidden = summaryParts.length === 0;
   meta.innerHTML = '';
   const metaItems = [
+    ['Physical State', profile?.properties?.physicalState || noCurrentDataText],
     ['UN/NA', profile?.header?.un || noCurrentDataText],
     ['ERG Guide', profile?.header?.ergGuide || noCurrentDataText],
     ['Hazard Class', formatHazardClassLines(profile?.header?.hazardClass || profile?.header?.hazard).join('\n') || noCurrentDataText],
@@ -10766,6 +10775,13 @@ function syncPlumeChemicalSelection() {
   if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || '';
   if (plotButton) plotButton.disabled = false;
   setText('plume-input-status', '');
+  updatePlumeReleaseCapabilities();
+  const capabilities = currentPlumeWorkflowCapabilities();
+  const state = document.getElementById('plume-chemical-state');
+  if (state) {
+    state.textContent = `State ${capabilities.physicalState}`;
+    state.hidden = !chemical || !capabilities.physicalState || capabilities.physicalState === noCurrentDataText;
+  }
   updatePlumeReleaseQuantityLabel();
   updatePlumeInputSummaries();
 }
@@ -10823,9 +10839,9 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true, refe
   if (changed && clearOverlay) {
     try {
       clearErgIsolationOverlay();
-      plumeInitialIsolationToken += 1;
-      plumeInitialIsolationGeoJson = null;
-      removeInitialIsolationLayers(plumeMap);
+      if (typeof plumeInitialIsolationToken === 'number') plumeInitialIsolationToken += 1;
+      if (typeof plumeInitialIsolationGeoJson !== 'undefined') plumeInitialIsolationGeoJson = null;
+      if (typeof removeInitialIsolationLayers === 'function') removeInitialIsolationLayers(typeof plumeMap === 'undefined' ? null : plumeMap);
       void Promise.resolve(clearThreatZones(activeChemical
         ? 'Chemical changed. Confirm inputs and select Plot Plume.'
         : 'Identify a chemical before plotting a plume.')).catch((error) => {
@@ -11963,8 +11979,9 @@ async function selectPlumeChemical(chemical) {
   }
   applyChemicalContainerProfile();
   restoreIncidentContainerData();
-  if (isPlumeFlammableLiquid(activeChemicalRecord?.profile)) {
-    document.getElementById('plume-release-type').value = 'liquid-spill';
+  const workflowCapabilities = resolvePlumeWorkflowCapabilities(activeChemicalRecord?.profile);
+  if (workflowCapabilities.releaseTypes.includes(workflowCapabilities.defaultReleaseType)) {
+    document.getElementById('plume-release-type').value = workflowCapabilities.defaultReleaseType;
     updatePlumeReleaseQuantityLabel();
   }
   updateActiveIncidentRecord();
@@ -13500,6 +13517,7 @@ const INITIAL_ISOLATION_LAYER_IDS = Object.freeze({
 const initialIsolationLabelMarkers = new WeakMap();
 
 function syncInitialIsolationLabelMarkers(map, geojson, visible) {
+  if (!map) return;
   (initialIsolationLabelMarkers.get(map) || []).forEach((marker) => marker.remove());
   initialIsolationLabelMarkers.set(map, []);
   if (!visible || !window.maplibregl?.Marker) return;
@@ -13674,7 +13692,6 @@ async function resolveIncidentInitialIsolation(incident = getActiveIncident()) {
 
 let plumeInitialIsolationMode = 'auto';
 let plumeInitialIsolationGeoJson = null;
-let plumeInitialIsolationToken = 0;
 
 function plumeInitialIsolationShouldShow() {
   if (plumeInitialIsolationMode === 'off') return false;
@@ -16315,10 +16332,15 @@ function getContainerOptionsForChemical(chemical) {
   const un = String(chemical?.un || '').replace(/\D/g, '');
   const name = String(chemical?.name || activeChemical?.name || '').toLowerCase();
   const hazard = `${chemical?.dotClass || ''} ${name}`.toLowerCase();
+  const physicalState = String(chemical?.profile?.properties?.physicalState || chemical?.properties?.physicalState || '').toLowerCase();
   let match = chemicalContainerOverrides[un];
   if (!match && /liquid oxygen|oxygen, refrigerated/.test(name)) match = chemicalContainerOverrides['1073'];
   if (!match && /liquid nitrogen|nitrogen, refrigerated/.test(name)) match = chemicalContainerOverrides['1977'];
   if (!match && /cryogenic|refrigerated liquid/.test(hazard)) match = { defaultId: 'mc-338', ids: ['mc-338', 'cryogenic-cylinder'] };
+  if (!match && /\bliquid\b/.test(physicalState) && /\b(?:gas|vapor|vapour)\b/.test(physicalState)) match = { defaultId: 'mc-331', ids: ['mc-331', 'ton-cylinder', 'rail-pressure', 'fixed-tank'] };
+  if (!match && /\b(?:gas|vapor|vapour)\b/.test(physicalState)) match = { defaultId: 'compressed-cylinder', ids: ['compressed-cylinder', 'tube-trailer', 'mc-331', 'rail-pressure'] };
+  if (!match && /\bliquid\b/.test(physicalState)) match = { defaultId: 'dot-407', ids: ['dot-407', 'dot-406', 'rail-nonpressure', 'ibc', 'drum'] };
+  if (!match && /\b(?:solid|crystal|powder|granule|pellet|dust)\w*\b/.test(physicalState)) match = { defaultId: 'solid-package', ids: ['solid-package', 'drum'] };
   if (!match && /(liquefied|liquified).*(gas)|lpg|propane|butane/.test(hazard)) match = { defaultId: 'mc-331', ids: ['mc-331', 'compressed-cylinder', 'rail-pressure'] };
   if (!match && /class 2|compressed gas|\b2\.[123]\b/.test(hazard)) match = { defaultId: 'compressed-cylinder', ids: ['compressed-cylinder', 'tube-trailer', 'mc-331', 'rail-pressure'] };
   if (!match && /class 3|flammable liquid|\b3\b/.test(hazard)) match = { defaultId: 'dot-406', ids: ['dot-406', 'dot-407', 'rail-nonpressure', 'ibc', 'drum'] };
@@ -16423,6 +16445,7 @@ function applyChemicalContainerProfile() {
   const select = document.getElementById('plume-container-type');
   setSelectOptions(select, activeContainerOptions.containerOptions.map((profile) => ({ value: profile.id, label: profile.label })), activeContainerOptions.containerOptions[0]?.id);
   applyContainerProfile();
+  updatePlumeReleaseCapabilities();
 }
 
 function restoreIncidentContainerData() {
@@ -16480,38 +16503,199 @@ function renderResolvedPlumeStability(result) {
   }
 }
 
-function isPlumeFlammableLiquid(profile) {
-  const hazard = String(profile?.header?.hazardClass || '');
-  return /\bflammable liquid|class\s*3\b|^3(?:\s|$)/i.test(hazard)
-    || /\bflammable liquid/i.test(String(profile?.header?.hazard || ''))
-    || /(?:^|[^0-9])1203(?:$|[^0-9])/.test(String(profile?.header?.un || ''));
+function plumeNumericRange(value) {
+  const firstCondition = String(value ?? '').split(/[;@]/, 1)[0];
+  const numbers = firstCondition.match(/\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) || [];
+  if (numbers.length === 1 && numbers[0] > 0) return { value: numbers[0], range: null };
+  if (numbers.length >= 2 && numbers[0] > 0 && numbers[1] > 0) {
+    const low = Math.min(numbers[0], numbers[1]);
+    const high = Math.max(numbers[0], numbers[1]);
+    return { value: (low + high) / 2, range: [low, high] };
+  }
+  return { value: null, range: null };
 }
 
-function plumeQuantityUnits(kind) {
+function plumeProfileNumber(properties, ...keys) {
+  for (const key of keys) {
+    const value = plumeNumericRange(properties?.[key]).value;
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function resolvePlumeWorkflowCapabilities(profile = {}) {
+  const source = profile?.profile && !profile?.properties ? profile.profile : profile;
+  const properties = source?.properties || {};
+  const physicalState = String(properties.physicalState || '').trim();
+  const state = physicalState.toLowerCase();
+  const phases = [];
+  if (/\b(?:gas|vapor|vapour)\b/.test(state)) phases.push('gas');
+  if (/\bliquid\b/.test(state)) phases.push('liquid');
+  if (/\b(?:solid|crystal|powder|granule|pellet|dust)\w*\b/.test(state)) phases.push('solid');
+  if (!phases.length) phases.push('unknown');
+  const hasGasState = phases.includes('gas');
+  const hasLiquidState = phases.includes('liquid');
+  const hasSolidState = phases.includes('solid');
+  const densityValue = plumeNumericRange(properties.liquidDensity);
+  const density = hasLiquidState && densityValue.value !== null
+    ? densityValue
+    : hasLiquidState ? plumeNumericRange(properties.specificGravity) : { value: null, range: null };
+  const molecularWeightGmol = plumeProfileNumber(properties, 'molecularWeight');
+  const vaporPressure = plumeProfileNumber(properties, 'vaporPressure');
+  const vaporDensityAir = plumeProfileNumber(properties, 'vaporDensity');
+  const airbornePropertiesVerified = hasGasState || (
+    hasLiquidState && molecularWeightGmol !== null && (vaporPressure !== null || vaporDensityAir !== null)
+  );
+  const releaseTypes = ['erg-isolation'];
+  if (hasLiquidState) releaseTypes.unshift('liquid-spill');
+  if (airbornePropertiesVerified) releaseTypes.push('plume', 'puff');
+  const defaultReleaseType = hasLiquidState ? 'liquid-spill' : airbornePropertiesVerified ? 'plume' : 'erg-isolation';
+  return {
+    physicalState: physicalState || noCurrentDataText,
+    phases,
+    primaryPhase: phases.length > 1 ? 'mixed' : phases[0],
+    hasGasState,
+    hasLiquidState,
+    hasSolidState,
+    airbornePropertiesVerified,
+    molecularWeightGmol,
+    liquidDensityGcm3: density.value,
+    liquidDensityRangeGcm3: density.range,
+    liquidDensityBasis: density.value === null ? 'not available' : density.range ? 'verified range midpoint' : 'single verified value',
+    vaporPressure,
+    vaporDensityAir,
+    releaseTypes,
+    defaultReleaseType,
+    modelCapabilities: {
+      gaussian: airbornePropertiesVerified,
+      puff: airbornePropertiesVerified,
+      denseGasScreen: airbornePropertiesVerified && vaporDensityAir !== null && vaporDensityAir > 1,
+      ergIsolation: true,
+      poolEvaporation: false,
+    },
+  };
+}
+
+function currentPlumeWorkflowCapabilities() {
+  const context = getIncidentChemicalContext(getActiveIncident());
+  return resolvePlumeWorkflowCapabilities(context?.profile || activeChemicalRecord?.profile || {});
+}
+
+function isAirborneReleasePhaseConfirmed() {
+  const phase = typeof document === 'undefined' ? '' : document.getElementById('container-release-phase')?.value || '';
+  return /gas|vapor|vapour|aerosol|mist|two-phase/i.test(phase);
+}
+
+// Kept as a compatibility helper for older entry points. The workflow itself
+// is profile-driven; the legacy hazard fallback only applies when no physical
+// state was published by the selected master profile.
+function isPlumeFlammableLiquid(profile) {
+  const capabilities = typeof resolvePlumeWorkflowCapabilities === 'function'
+    ? resolvePlumeWorkflowCapabilities(profile)
+    : { hasLiquidState: false };
+  if (capabilities.hasLiquidState) return true;
+  const header = profile?.header || {};
+  const hazard = `${header.hazardClass || ''} ${header.hazard || ''}`;
+  return !profile?.properties?.physicalState
+    && (/\bflammable liquid|class\s*3\b|^3(?:\s|$)/i.test(hazard) || /(?:^|[^0-9])1203(?:$|[^0-9])/.test(String(header.un || '')));
+}
+
+function plumeQuantityUnits(kind, capabilities = null) {
   if (kind === 'liquid-spill') return [['gal', 'US gal'], ['L', 'L'], ['lb', 'lb'], ['kg', 'kg']];
-  if (kind === 'puff') return [['lb', 'lb'], ['kg', 'kg']];
-  return [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec'], ['kg-min', 'kg/min'], ['kg-sec', 'kg/sec']];
+  if (kind === 'erg-isolation') return [['lb', 'lb'], ['kg', 'kg']];
+  return kind === 'puff'
+    ? [['lb', 'lb'], ['kg', 'kg']]
+    : [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec'], ['kg-min', 'kg/min'], ['kg-sec', 'kg/sec']];
+}
+
+function plumeLiquidQuantityKg(quantity, unit, liquidDensityGcm3) {
+  const density = Number(liquidDensityGcm3);
+  if (!Number.isFinite(density) || density <= 0) throw new Error('Verified liquid density is required for liquid inventory conversion.');
+  const factor = unit === 'L' ? density : unit === 'gal' ? 3.785411784 * density : unit === 'kg' ? 1 : unit === 'lb' ? 0.45359237 : null;
+  if (factor === null) throw new Error('Select a valid liquid inventory unit.');
+  return Number(quantity) * factor;
+}
+
+function updatePlumeLiquidMassEstimate() {
+  const estimate = document.getElementById('plume-liquid-mass-estimate');
+  if (!estimate) return;
+  const isLiquidSpill = document.getElementById('plume-release-type')?.value === 'liquid-spill';
+  const quantity = Number(document.getElementById('plume-release-quantity')?.value);
+  const unit = document.getElementById('plume-release-unit')?.value;
+  const density = currentPlumeWorkflowCapabilities().liquidDensityGcm3;
+  if (!isLiquidSpill || !Number.isFinite(quantity) || quantity <= 0 || density === null) {
+    estimate.hidden = true;
+    estimate.textContent = '';
+    return;
+  }
+  const massKg = plumeLiquidQuantityKg(quantity, unit, density);
+  estimate.textContent = `Verified liquid density ${density} kg/L · inventory mass ≈ ${massKg.toLocaleString(undefined, { maximumFractionDigits: 1 })} kg. This is liquid inventory, not airborne vapor mass.`;
+  estimate.hidden = false;
+}
+
+function updatePlumeReleaseCapabilities() {
+  const select = document.getElementById('plume-release-type');
+  if (!select) return;
+  const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
+  if (!chemical) {
+    const capability = document.getElementById('plume-chemical-capability');
+    if (capability) capability.hidden = true;
+    return;
+  }
+  const capabilities = currentPlumeWorkflowCapabilities();
+  const labels = {
+    plume: capabilities.hasLiquidState && !capabilities.hasGasState ? 'Continuous airborne release (confirm phase)' : 'Continuous release',
+    puff: capabilities.hasLiquidState && !capabilities.hasGasState ? 'Instantaneous airborne release (confirm phase)' : 'Instantaneous airborne release',
+    'liquid-spill': 'Liquid spill / pool (ERG isolation)',
+    'erg-isolation': capabilities.hasSolidState ? 'ERG isolation only (no dispersion model)' : 'ERG isolation / protective action',
+  };
+  const previous = select.value;
+  const operatorSelected = select.dataset.userSet === 'true';
+  const options = capabilities.releaseTypes.map((value) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = labels[value] || value;
+    const requiresConfirmation = ['plume', 'puff'].includes(value)
+      && capabilities.hasLiquidState && !capabilities.hasGasState && !isAirborneReleasePhaseConfirmed();
+    option.disabled = requiresConfirmation;
+    if (requiresConfirmation) option.textContent += ' — select Gas / vapor or Two-phase below';
+    return option;
+  });
+  select.replaceChildren(...options);
+  const current = operatorSelected ? options.find((option) => option.value === previous && !option.disabled) : null;
+  const fallback = options.find((option) => option.value === capabilities.defaultReleaseType && !option.disabled) || options.find((option) => !option.disabled);
+  select.value = current?.value || fallback?.value || 'erg-isolation';
+  const capability = document.getElementById('plume-chemical-capability');
+  if (capability) {
+    const modelText = capabilities.modelCapabilities.gaussian ? 'Gaussian / puff available after release-phase confirmation.' : 'No airborne dispersion model is enabled from the verified profile.';
+    capability.textContent = `${capabilities.physicalState} · ${modelText} ERG isolation remains available.`;
+    capability.hidden = !capabilities.physicalState || capabilities.physicalState === noCurrentDataText;
+  }
+  updatePlumeReleaseQuantityLabel();
 }
 
 function updatePlumeReleaseQuantityLabel() {
   const releaseKind = document.getElementById('plume-release-type')?.value;
   const liquidSpill = releaseKind === 'liquid-spill';
+  const ergIsolation = releaseKind === 'erg-isolation';
   const puffDurationField = document.getElementById('plume-puff-duration-field');
   if (puffDurationField) puffDurationField.hidden = releaseKind !== 'puff';
   const releaseDurationField = document.getElementById('plume-release-duration-field');
   if (releaseDurationField) releaseDurationField.hidden = releaseKind !== 'plume';
+  const quantityField = document.getElementById('plume-release-quantity-field');
+  if (quantityField) quantityField.hidden = ergIsolation;
   const unitSelect = document.getElementById('plume-release-unit');
   setText('plume-release-quantity-label', liquidSpill ? 'Liquid spill quantity' : releaseKind === 'puff' ? 'Total released mass' : 'Release rate');
   const note = document.getElementById('plume-liquid-spill-note');
   if (note) note.hidden = !liquidSpill;
   for (const selector of ['.plume-release-height-field', '.plume-release-rate-mode-field', '#plume-release-calculator']) {
     const field = document.querySelector(selector);
-    if (field) field.hidden = liquidSpill;
+    if (field) field.hidden = liquidSpill || ergIsolation;
   }
   if (!unitSelect) return;
   const previous = unitSelect.value;
   const previousKind = unitSelect.dataset.releaseKind;
-  const units = plumeQuantityUnits(releaseKind);
+  const units = plumeQuantityUnits(releaseKind, currentPlumeWorkflowCapabilities());
   unitSelect.replaceChildren(...units.map(([value, label]) => {
     const option = document.createElement('option');
     option.value = value;
@@ -16524,12 +16708,15 @@ function updatePlumeReleaseQuantityLabel() {
     if (quantity) quantity.value = '';
   }
   unitSelect.dataset.releaseKind = releaseKind;
+  updatePlumeLiquidMassEstimate();
 }
 
-function plumeAirborneQuantityKg(quantity, unit, kind) {
-  const factors = kind === 'puff'
-    ? { lb: 0.45359237, kg: 1 }
-    : { 'lb-min': 0.45359237 / 60, 'lb-sec': 0.45359237, 'kg-min': 1 / 60, 'kg-sec': 1 };
+function plumeAirborneQuantityKg(quantity, unit, kind, capabilities = null) {
+  const factors = {
+    ...(kind === 'puff'
+      ? { lb: 0.45359237, kg: 1 }
+      : { 'lb-min': 0.45359237 / 60, 'lb-sec': 0.45359237, 'kg-min': 1 / 60, 'kg-sec': 1 }),
+  };
   if (!Object.hasOwn(factors, unit)) throw new Error('Select a valid airborne mass unit.');
   return quantity * factors[unit];
 }
@@ -16562,19 +16749,27 @@ function readPlumeModelInputs(location) {
   const releaseHeightFtValue = document.getElementById('plume-release-height')?.value;
   const releaseHeightFt = releaseHeightFtValue === '' ? 0 : Number(releaseHeightFtValue);
 
-  if (!['plume', 'puff'].includes(releaseKind)) throw new Error('Select a valid release type.');
+  if (!['plume', 'puff'].includes(releaseKind)) throw new Error('Select an airborne release type.');
+  const capabilities = currentPlumeWorkflowCapabilities();
+  if (!capabilities.releaseTypes.includes(releaseKind)) throw new Error('The verified chemical profile does not support this release type.');
+  if (capabilities.hasLiquidState && !capabilities.hasGasState && !isAirborneReleasePhaseConfirmed()) {
+    throw new Error('Confirm the release phase as Gas / vapor, Aerosol / mist, or Two-phase before modeling airborne material.');
+  }
   if (!Number.isFinite(releaseQuantity) || releaseQuantity <= 0) throw new Error('Enter a release quantity greater than zero.');
   if (!Number.isFinite(windSpeedMph) || windSpeedMph <= 0) throw new Error('Enter a wind speed greater than zero.');
   if (!Number.isFinite(windDirDeg) || windDirDeg < 0 || windDirDeg > 360) throw new Error('Enter the direction the wind is coming from, between 0 and 360 degrees.');
   if (!Number.isFinite(temperatureF)) throw new Error('Enter the current air temperature.');
   if (!Number.isFinite(releaseHeightFt) || releaseHeightFt < 0) throw new Error('Release height must be zero or greater when entered.');
 
-  const releaseQuantityKg = plumeAirborneQuantityKg(releaseQuantity, releaseUnit, releaseKind);
+  const releaseQuantityKg = plumeAirborneQuantityKg(releaseQuantity, releaseUnit, releaseKind, capabilities);
 
   return {
     chemicalId: String(chemical.selectedChemicalId ?? chemical.id),
     ...(chemical.un ? { unNumber: String(chemical.un) } : {}),
     releaseKind,
+    releasePhase: knownControlValue('container-release-phase'),
+    chemicalPhysicalState: capabilities.physicalState,
+    ...(capabilities.liquidDensityGcm3 !== null ? { liquidDensityGcm3: capabilities.liquidDensityGcm3 } : {}),
     ...(releaseKind === 'puff' ? {
       totalMassKg: releaseQuantityKg,
       durationSec: Number(document.getElementById('plume-puff-duration')?.value),
@@ -16851,8 +17046,8 @@ function updateRequiredPlumeFieldStyles() {
   const finite = (id) => value(id) !== '' && Number.isFinite(Number(value(id)));
   const complete = {
     'plume-chemical-input': Boolean(activeChemical && /^\d+$/.test(String(activeChemical.selectedChemicalId ?? activeChemical.id ?? ''))),
-    'plume-release-type': ['plume', 'puff', 'liquid-spill'].includes(releaseType),
-    'plume-release-quantity': Number(value('plume-release-quantity')) > 0,
+    'plume-release-type': ['plume', 'puff', 'liquid-spill', 'erg-isolation'].includes(releaseType),
+    'plume-release-quantity': releaseType === 'erg-isolation' || Number(value('plume-release-quantity')) > 0,
     'plume-puff-duration': releaseType !== 'puff' || Number(value('plume-puff-duration')) > 0,
     'plume-release-duration': releaseType !== 'plume' || Number(value('plume-release-duration')) > 0,
     'plume-wind-speed': Number(value('plume-wind-speed')) > 0,
@@ -16955,13 +17150,14 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
     ? missingWeather.join(', ')
     : weatherMode === 'manual' ? 'Manual Entry — verify field conditions.' : 'Live weather available.');
 
-  const selectedMode = document.getElementById('plume-release-type')?.value === 'liquid-spill' ? 'ERG isolation only' : endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
+  const selectedMode = ['liquid-spill', 'erg-isolation'].includes(document.getElementById('plume-release-type')?.value)
+    ? 'ERG isolation only' : endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
   setPlumeStatusBadge(
     'plume-command-model-mode',
     selectedMode === 'ERG isolation only' ? 'ERG isolation only' : selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
     selectedMode === 'Planning Plume' ? 'verified' : 'missing',
   );
-  const readinessReason = selectedMode === 'ERG isolation only' ? 'Liquid spill inventory is not airborne vapor. ERG guidance only; no pool evaporation model.' : reason || (endpointFound
+  const readinessReason = selectedMode === 'ERG isolation only' ? 'ERG guidance is available independently of dispersion-model support. No pool evaporation or solid-dust dispersion is inferred.' : reason || (endpointFound
     ? missing.length ? `AEGL / LOC found. Missing: ${missing.join(', ')}.` : 'AEGL / LOC and required plume inputs are available.'
     : 'No verified AEGL / LOC endpoint is available for this plume estimate.');
   setText('plume-readiness-reason', readinessReason);
@@ -17453,6 +17649,7 @@ function getMissingPlumeRequiredInputs() {
     if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
     return missing;
   }
+  if (releaseType === 'erg-isolation') return missing;
   if (!['plume', 'puff'].includes(releaseType)) missing.push('Release Type');
   if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
   if (releaseType === 'puff' && !(Number(document.getElementById('plume-puff-duration')?.value) > 0)) missing.push('Puff Evaluation Time');
@@ -17891,9 +18088,10 @@ async function plotPlumeFromControls(locationOverride = null) {
   document.getElementById('plume-input-status')?.setAttribute('data-state', 'working');
   setText('plume-overlay-status', 'Calculating plume zones…');
   try {
-    if (document.getElementById('plume-release-type')?.value === 'liquid-spill') {
+    const selectedReleaseType = document.getElementById('plume-release-type')?.value;
+    if (selectedReleaseType === 'liquid-spill' || selectedReleaseType === 'erg-isolation') {
       if (!plotChemical?.id && !plotChemical?.selectedChemicalId) throw new Error('Select a verified chemical.');
-      if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) throw new Error('Enter the liquid spill quantity.');
+      if (selectedReleaseType === 'liquid-spill' && !(Number(document.getElementById('plume-release-quantity')?.value) > 0)) throw new Error('Enter the liquid spill quantity.');
       const location = locationOverride || await getIncidentCoordinates({ requestGps: true, allowPlumeManual: true });
       ensureCurrentPlotRequest();
       await ensurePlumeMap(location);
@@ -17908,7 +18106,9 @@ async function plotPlumeFromControls(locationOverride = null) {
       forEachCoordinate(plumeInitialIsolationGeoJson, coordinate => bounds.extend(coordinate));
       if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
       setText('plume-overlay-status', 'ERG initial isolation — not a calculated vapor plume.');
-      setText('plume-input-status', 'Liquid inventory recorded in the form. Pool evaporation and flammable vapor dispersion are not modeled. Verify with field monitoring and the current ERG.');
+      setText('plume-input-status', selectedReleaseType === 'liquid-spill'
+        ? 'Liquid inventory recorded in the form. Pool evaporation and vapor dispersion are not modeled. Verify with field monitoring and the current ERG.'
+        : 'ERG isolation guidance displayed independently of dispersion-model support. Verify the current ERG, field monitoring, and Incident Command.');
       document.getElementById('plume-input-status')?.removeAttribute('data-state');
       return;
     }
@@ -18337,7 +18537,7 @@ let plumeAutomaticCalculationTimer = null;
 function scheduleAutomaticPlanningPlume() {
   window.clearTimeout(plumeAutomaticCalculationTimer);
   if (!document.getElementById('plume')?.classList.contains('active')) return;
-  if (document.getElementById('plume-release-type')?.value === 'liquid-spill' || getMissingPlumeRequiredInputs().length) return;
+  if (['liquid-spill', 'erg-isolation'].includes(document.getElementById('plume-release-type')?.value) || getMissingPlumeRequiredInputs().length) return;
   plumeAutomaticCalculationTimer = window.setTimeout(() => {
     setText('plume-input-status', 'Release and weather inputs complete. Calculating Planning Plume…');
     void plotPlumeFromControls();
@@ -18420,6 +18620,7 @@ function normalizePlumeNavigationContext(input = {}) {
     durationMinutes: document.getElementById('plume-release-duration')?.value,
     puffDurationSeconds: document.getElementById('plume-puff-duration')?.value,
     releaseHeightFt: document.getElementById('plume-release-height')?.value,
+    persistedReleaseType: Boolean(savedPlume.release?.releaseType),
   };
   const weatherData = input.weatherData || {
     source: document.getElementById('plume-weather-source')?.value || savedPlume.weather?.source,
@@ -18513,13 +18714,19 @@ function applyPlumeNavigationContext(context) {
     if (control && value !== undefined && value !== null && value !== '') control.value = String(value);
   };
   const release = context.releaseData || {};
-  const kind = ['plume', 'puff', 'liquid-spill'].includes(release.releaseKind) ? release.releaseKind : '';
-  if (kind) setControl('plume-release-type', kind);
+  const kind = ['plume', 'puff', 'liquid-spill', 'erg-isolation'].includes(release.releaseKind) ? release.releaseKind : '';
+  if (kind) {
+    setControl('plume-release-type', kind);
+    if (release.persistedReleaseType) document.getElementById('plume-release-type')?.setAttribute('data-user-set', 'true');
+  }
   setControl('plume-release-quantity', release.quantity);
   setControl('plume-release-duration', release.durationMinutes);
   setControl('plume-puff-duration', release.puffDurationSeconds);
   setControl('plume-release-height', release.releaseHeightFt);
-  if (!getActiveIncident() && context.chemicalRecord && isPlumeFlammableLiquid(context.chemicalRecord.profile)) setControl('plume-release-type', 'liquid-spill');
+  if (!getActiveIncident() && context.chemicalRecord) {
+    const workflowCapabilities = resolvePlumeWorkflowCapabilities(context.chemicalRecord.profile || context.chemicalRecord);
+    setControl('plume-release-type', workflowCapabilities.defaultReleaseType);
+  }
   updatePlumeReleaseQuantityLabel();
 
   const weather = context.weatherData || {};
@@ -18553,7 +18760,7 @@ function resetStandalonePlume() {
   clearPlumeChemicalSuggestions();
   plumeRefreshToken += 1;
   plumePlotRequestToken += 1;
-  plumeInitialIsolationToken += 1;
+  if (typeof plumeInitialIsolationToken === 'number') plumeInitialIsolationToken += 1;
   window.clearTimeout(plumeAutomaticCalculationTimer);
   activeChemical = null;
   selectedChemicalId = null;
@@ -18562,7 +18769,7 @@ function resetStandalonePlume() {
   latestPlumeWeather = null;
   plumeInitialIsolationMode = 'auto';
   plumeInitialIsolationGeoJson = null;
-  removeInitialIsolationLayers(plumeMap);
+  if (typeof removeInitialIsolationLayers === 'function') removeInitialIsolationLayers(typeof plumeMap === 'undefined' ? null : plumeMap);
   clearPlumeLocationState();
   if (!window.HazMatIQ.latestPlumeOverlay?.incidentId) {
     window.HazMatIQ.latestPlumeOverlay = null;
@@ -18852,7 +19059,16 @@ document.getElementById('change-plume-chemical-btn')?.addEventListener('click', 
 if (/^\/(?:hazard-id|chemical-id)\/?$/i.test(window.location.pathname)) {
   showView('lookup');
 }
-document.getElementById('plume-release-type')?.addEventListener('change', updatePlumeReleaseQuantityLabel);
+document.getElementById('plume-release-type')?.addEventListener('change', (event) => {
+  event.target.dataset.userSet = 'true';
+  updatePlumeReleaseQuantityLabel();
+});
+document.getElementById('plume-release-quantity')?.addEventListener('input', updatePlumeLiquidMassEstimate);
+document.getElementById('plume-release-quantity')?.addEventListener('change', updatePlumeLiquidMassEstimate);
+document.getElementById('container-release-phase')?.addEventListener('change', () => {
+  updatePlumeReleaseCapabilities();
+  updatePlumeInputSummaries();
+});
 document.getElementById('plume-container-type')?.addEventListener('change', () => {
   scenarioInputDirty = true;
   applyContainerProfile();
@@ -19116,12 +19332,16 @@ async function runReleaseRateCalculator() {
     const property = result.propertiesUsed?.molecularWeight
       ? `MW ${result.propertiesUsed.molecularWeight}`
       : result.propertiesUsed?.liquidDensityGcm3 ? `liquid density ${result.propertiesUsed.liquidDensityGcm3} g/cm³` : '';
+    const liquidFlow = result.liquidFlowRate;
+    const liquidFlowText = liquidFlow
+      ? ` · liquid flow ${Number(liquidFlow.litersPerMin).toLocaleString(undefined, { maximumFractionDigits: 2 })} L/min (${Number(liquidFlow.usGallonsPerMin).toLocaleString(undefined, { maximumFractionDigits: 2 })} US gal/min), not airborne vapor`
+      : '';
     const duration = Number.isFinite(Number(result.durationMinutes)) && result.durationMinutes !== null
       ? ` · empties in ≥ ${result.durationMinutes} min` : '';
     if (output) {
       const strong = document.createElement('strong');
       strong.textContent = `${Number(result.lbPerMin).toLocaleString()} lb/min`;
-      output.replaceChildren(strong, document.createTextNode(` (${result.lbPerSec} lb/s) · ${regime}${property ? ` · ${property}` : ''}${duration}`));
+      output.replaceChildren(strong, document.createTextNode(` (${result.lbPerSec} lb/s) · ${regime}${property ? ` · ${property}` : ''}${liquidFlowText}${duration}`));
     }
     if (apply) apply.disabled = false;
     if (mode === 'variable' && Array.isArray(result.samples)) {

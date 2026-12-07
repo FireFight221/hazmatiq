@@ -5,7 +5,8 @@
 // liquid: Eq. 4-6) and the discharge-coefficient default used in EPA's Risk
 // Management Program Guidance for Offsite Consequence Analysis (2009),
 // Appendix D (Cd = 0.8). Results are a planning estimate only: they assume a
-// round hole, steady tank pressure, and 100% of released mass airborne.
+// round hole and steady tank pressure. Liquid and two-phase paths keep their
+// phase-specific mass accounting; a liquid result is never treated as vapor.
 
 export const RELEASE_RATE_REFERENCES = Object.freeze([
   { name: "EPA RMP Guidance for Offsite Consequence Analysis (2009), Ch. 7 and Appendix D", url: "https://www.epa.gov/rmp/rmp-guidance-offsite-consequence-analysis" },
@@ -86,7 +87,6 @@ function round(value: number, digits = 3): number {
 export function calculateReleaseRate(input: ReleaseRateInput): ReleaseRateResult {
   const assumptions = [
     "Round hole, steady container pressure: initial (maximum) release rate.",
-    "100% of released mass treated as airborne (conservative for screening).",
     "Planning estimate only. Confirm container conditions and verify with air monitoring.",
   ];
   const phase: ReleasePhase = input.phase === "liquid" ? "liquid" : input.phase === "two-phase" ? "two-phase" : "gas";
@@ -102,6 +102,7 @@ export function calculateReleaseRate(input: ReleaseRateInput): ReleaseRateResult
   let kgPerSec: number;
   let flowRegime: ReleaseRateResult["flowRegime"];
   if (phase === "gas") {
+    assumptions.push("Gas mass flow is the modeled gas source term; no liquid inventory is converted into vapor by this calculation.");
     const mw = positive(input.molecularWeight);
     if (!mw) return { ok: false, phase, error: "Molecular weight is required for a gas release.", assumptions };
     const tempF = Number(input.tankTempF);
@@ -126,6 +127,7 @@ export function calculateReleaseRate(input: ReleaseRateInput): ReleaseRateResult
     }
     assumptions.push(`Ideal-gas orifice flow, heat-capacity ratio ${gamma}.`);
   } else if (phase === "liquid") {
+    assumptions.push("Liquid mass flow remains liquid. Vaporization, aerosolization, and pool evaporation are not calculated.");
     const densityGcm3 = positive(input.liquidDensityGcm3);
     if (!densityGcm3) return { ok: false, phase, error: "Liquid density is required for a liquid release.", assumptions };
     const rho = densityGcm3 * 1000; // kg/m³
@@ -136,6 +138,7 @@ export function calculateReleaseRate(input: ReleaseRateInput): ReleaseRateResult
     kgPerSec = cd * areaM2 * rho * Math.sqrt(2 * drivingTerm);
     assumptions.push("Bernoulli liquid orifice flow. Pressurized liquefied gases may flash to vapor and aerosol at the hole.");
   } else {
+    assumptions.push("Vapor and liquid portions remain explicitly separated; the liquid portion is not counted as airborne vapor.");
     const latentHeat = positive(input.latentHeatJPerKg);
     const vaporSpecificVolume = positive(input.vaporSpecificVolumeM3PerKg);
     const liquidSpecificVolume = positive(input.liquidSpecificVolumeM3PerKg);

@@ -9,3 +9,4 @@ export * from "./alohaMethod";
 export * from "./heavyGasSelection";
 export * from "./denseGasBritterMcQuaid";
 export * from "./releaseRate";
+export * from "./plumeWorkflow";

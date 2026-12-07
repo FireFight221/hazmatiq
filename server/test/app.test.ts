@@ -42,6 +42,63 @@ describe("API routes", () => {
     expect(res.status).toBe(200);
   });
 
+  it("blocks direct dispersion requests that bypass physical-state and release-phase eligibility", async () => {
+    const base = {
+      releaseKind: "plume",
+      releaseRateKgPerSec: 1,
+      releaseDurationSec: 60,
+      windSpeedMps: 2,
+      windDirDeg: 180,
+      stabilityClass: "D",
+      tempC: 20,
+      ...currentManualWeather(),
+    };
+    const liquid = await app.request("/api/plume/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...base, chemicalId: "54", releasePhase: "Liquid" }),
+    });
+    expect(liquid.status).toBe(422);
+    expect((await liquid.json() as { error?: string }).error).toMatch(/not an airborne vapor source term|confirm/i);
+
+    const solid = await app.request("/api/plume/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...base, chemicalId: "515" }),
+    });
+    expect(solid.status).toBe(200);
+    expect(await solid.json()).toMatchObject({
+      mode: "erg-protective-action",
+      modelStatus: "Not a modeled plume",
+    });
+  });
+
+  it("requires a verified master profile for release-rate calculations", async () => {
+    const response = await app.request("/api/plume/release-rate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phase: "gas", holeDiameterIn: 1, tankPressurePsig: 50, tankTempF: 70 }),
+    });
+    expect(response.status).toBe(422);
+    expect((await response.json() as { error?: string }).error).toMatch(/verified Chemical Companion master profile/i);
+  });
+
+  it("uses verified liquid density for liquid flow display without treating it as vapor release", async () => {
+    const response = await app.request("/api/plume/release-rate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chemicalId: "54", phase: "liquid", holeDiameterIn: 1, tankPressurePsig: 50,
+        liquidHeadFt: 2, liquidDensityGcm3: 1.004,
+      }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { propertiesUsed: { physicalState: string; liquidDensityGcm3: number }; liquidFlowRate: { basis: string; litersPerMin: number } | null };
+    expect(body.propertiesUsed).toMatchObject({ physicalState: "Liquid, Oily, Fuming", liquidDensityGcm3: 1.004 });
+    expect(body.liquidFlowRate?.litersPerMin).toBeGreaterThan(0);
+    expect(body.liquidFlowRate?.basis).toMatch(/not an airborne vapor release rate/i);
+  });
+
   it("lists the ICS Forms Library in numerical order with 213RR and Command Notes last (3 rows of 5)", async () => {
     const res = await app.request("/api/ics-forms");
     const { forms } = (await res.json()) as { forms: Array<{ id: string }> };
@@ -470,7 +527,7 @@ describe("API routes", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          chemicalId, releaseKind: "plume", releaseRateKgPerSec: 1, releaseDurationSec: 1800,
+          chemicalId, releaseKind: "plume", releasePhase: chemicalId === "22" ? "gas / vapor" : undefined, releaseRateKgPerSec: 1, releaseDurationSec: 1800,
           windSpeedMps, windDirDeg: 270, stabilityClass, tempC: 10,
           ...currentManualWeather(),
         }),
@@ -513,6 +570,7 @@ describe("API routes", () => {
       body: JSON.stringify({
         chemicalId: "54",
         releaseKind: "plume",
+        releasePhase: "gas / vapor",
         releaseRateKgPerSec: 1,
         windSpeedMps: 3,
         windDirDeg: 270,

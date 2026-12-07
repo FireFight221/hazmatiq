@@ -11,7 +11,7 @@ function decl(name: string) {
 }
 function run(expression: string) {
   return runInNewContext([
-    ...['isPlumeFlammableLiquid','plumeQuantityUnits','plumeAirborneQuantityKg','parseDistanceToMeters','formatIsolationDistance','initialIsolationRingsFromProfile'].map(decl),
+    ...['isPlumeFlammableLiquid','isAirborneReleasePhaseConfirmed','plumeQuantityUnits','plumeLiquidQuantityKg','plumeAirborneQuantityKg','parseDistanceToMeters','formatIsolationDistance','initialIsolationRingsFromProfile'].map(decl),
     'function profileArray(value) { return Array.isArray(value) ? value : []; }',
     expression,
   ].join('\n'));
@@ -24,6 +24,10 @@ describe('liquid spill workflow', () => {
   });
   it('supports gallons and liters only for liquid inventory, never as vapor mass', () => {
     expect(run("plumeQuantityUnits('liquid-spill').map(x=>x[0])")).toEqual(['gal','L','lb','kg']);
+    expect(run("plumeQuantityUnits('plume', {hasLiquidState:true, hasGasState:false, liquidDensityGcm3:0.75})").map((x: [string, string])=>x[0])).toEqual(['lb-min','lb-sec','kg-min','kg-sec']);
+    expect(run("plumeQuantityUnits('plume').map((x)=>x[0])")).toEqual(['lb-min','lb-sec','kg-min','kg-sec']);
+    expect(run("plumeLiquidQuantityKg(1,'L',0.75)")).toBeCloseTo(0.75);
+    expect(run("plumeLiquidQuantityKg(1,'gal',0.75)")).toBeCloseTo(2.838);
     expect(run("plumeAirborneQuantityKg(60,'kg-min','plume')")).toBe(1);
     expect(run("plumeAirborneQuantityKg(1,'lb','puff')")).toBeCloseTo(0.45359237);
     expect(() => run("plumeAirborneQuantityKg(300,'gal','puff')")).toThrow();
