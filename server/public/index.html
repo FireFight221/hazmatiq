@@ -1100,13 +1100,15 @@
                       </div>
                       <select id="plume-release-type" aria-required="true">
                         <option value="plume">Continuous release</option>
-                        <option value="puff">Instantaneous release</option>
+                        <option value="puff">Instantaneous airborne release</option>
+                        <option value="liquid-spill">Liquid spill / pool (ERG isolation)</option>
                       </select>
                     </div>
                     <div class="plume-model-field plume-release-quantity-field plume-required-field">
                       <div class="plume-field-label-row">
                         <label for="plume-release-quantity"><span id="plume-release-quantity-label">Release rate</span> <b>Required</b></label>
                       </div>
+                      <small id="plume-liquid-spill-note" hidden>Liquid inventory is not airborne mass. ERG isolation only; pool evaporation is not calculated.</small>
                       <div class="plume-quantity-input">
                         <input id="plume-release-quantity" type="number" min="0" step="any" inputmode="decimal" placeholder="Enter value" aria-required="true" required />
                       </div>

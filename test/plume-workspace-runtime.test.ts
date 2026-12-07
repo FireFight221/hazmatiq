@@ -40,7 +40,7 @@ describe('Plume workspace initialization', () => {
   it('restores the saved incident chemical even without a separate selection cache', async () => {
     const context = {
       window: { localStorage: { getItem: () => null } }, selectedChemicalStorageKey: 'chemical',
-      selectedChemicalId: null as number | null, activeChemical: null as { id: string } | null,
+      plumeChemicalRestoreGeneration: 0, selectedChemicalId: null as number | null, activeChemical: null as { id: string } | null,
       activeChemicalRecord: null,
       getActiveIncident: () => ({ selectedChemicalId: 22, chemicalName: 'Chlorine' }),
       fetchJson: vi.fn().mockResolvedValueOnce({ id: 22, name: 'Chlorine' }).mockResolvedValueOnce({ header: { name: 'Chlorine' } }),
