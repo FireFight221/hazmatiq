@@ -719,25 +719,32 @@ describe("API routes", () => {
   });
 
   it("fails closed for anhydrous hydrogen chloride when DEGADIS cannot complete", async () => {
-    const res = await app.request("/api/plume/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chemicalId: "56",
-        releaseKind: "plume",
-        releaseRateKgPerSec: 1,
-        windSpeedMps: 3,
-        windDirDeg: 270,
-        stabilityClass: "D",
-        tempC: 20,
-        ...currentManualWeather(),
-      }),
-    });
-    expect(res.status).toBe(422);
-    const body = await res.json() as { error?: string; display?: string; plumeStatus?: string };
-    expect(body.error).toMatch(/dense-gas dispersion is blocked/i);
-    expect(body.display).toBe("Model Blocked — Dense-Gas Solver Unavailable");
-    expect(body.plumeStatus).toBe("Not Independently Validated");
+    const previous = process.env.DEGADIS_BIN_DIR;
+    process.env.DEGADIS_BIN_DIR = path.join(tmpdir(), "missing-degadis-hcl-test");
+    try {
+      const res = await app.request("/api/plume/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chemicalId: "56",
+          releaseKind: "plume",
+          releaseRateKgPerSec: 1,
+          windSpeedMps: 3,
+          windDirDeg: 270,
+          stabilityClass: "D",
+          tempC: 20,
+          ...currentManualWeather(),
+        }),
+      });
+      expect(res.status).toBe(422);
+      const body = await res.json() as { error?: string; display?: string; plumeStatus?: string };
+      expect(body.error).toMatch(/dense-gas dispersion is blocked/i);
+      expect(body.display).toBe("Model Blocked — Dense-Gas Solver Unavailable");
+      expect(body.plumeStatus).toBe("Not Independently Validated");
+    } finally {
+      if (previous === undefined) delete process.env.DEGADIS_BIN_DIR;
+      else process.env.DEGADIS_BIN_DIR = previous;
+    }
   });
 
   it("uses the canonical molecular weight instead of a caller override", async () => {
