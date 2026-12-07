@@ -421,9 +421,13 @@ export async function runDegadis(request: DegadisRequest): Promise<DegadisResult
     const coarseDt = Math.max(1, Math.ceil(endSec / MAX_SORT_TIMES));
     await writeFile(path.join(dir, `${name}.er3`), buildSortTimeParameters(er3, coarseDt, coarseDt, MAX_SORT_TIMES));
     // DEG1 stores the source history in fixed-length vectors (MAXL = 650 points,
-    // thinned to the CRFGER relative-error criterion).  Long releases of gases
-    // only slightly denser than air can overflow them (TRAP code 5).  The EPA
-    // default criterion is tried first; only on overflow is it relaxed.
+    // thinned to the CRFGER relative-error criterion). Long releases of gases
+    // only slightly denser than air can either overflow those vectors (TRAP
+    // code 5) or fail the source integration while constructing them (for
+    // example, DEGADIS IHLF=11). CRFGER is a documented numerical error
+    // criterion, not a physical correction. Try the existing bounded criteria
+    // for either deterministic numerical failure, and surface the final error
+    // if none converges.
     let deg1Error: unknown = null;
     let crfgerUsed: number = DEGADIS_CRFGER_STEPS[0];
     for (const crfger of DEGADIS_CRFGER_STEPS) {
@@ -436,7 +440,6 @@ export async function runDegadis(request: DegadisRequest): Promise<DegadisResult
         break;
       } catch (error) {
         deg1Error = error;
-        if (!/Code:\s+5\b|crfg_/.test(error instanceof Error ? error.message : "")) break;
       }
     }
     if (deg1Error) throw deg1Error;

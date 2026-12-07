@@ -66,18 +66,19 @@ The [NIOSH Pocket Guide](https://www.cdc.gov/niosh/npg/default.html) is used as 
 * The current application models are planning calculations and are not independently certified against ALOHA or field measurements.
 * Atmospheric stability, terrain, obstructions, wind changes, source geometry, phase change, aerosol generation, reactions, and indoor/confined-space behavior can materially affect actual exposure.
 * Field monitoring and Incident Command retain authority over boundaries, evacuation/shelter decisions, PPE, re-entry, and termination of response actions.
-* Independent scientific review is still required for like-for-like ALOHA/reference comparisons across the eight validation cases, including reviewer-approved acceptance criteria and resolution of any discrepancy.
+* Independent scientific review is still required for like-for-like ALOHA/reference comparisons across the eight validation cases, including reviewer-approved acceptance criteria and resolution of any discrepancy. The permanent case-by-case record is `docs/scientific-validation-register.md`.
 * Independent legal/regulatory review is still required before making any compliance, certification, or operational assurance claim.
 
 Because the independent numerical comparison remains unresolved, deployment is intentionally blocked. Automated tests, browser checks, and Docker validation cannot by themselves clear that scientific gate.
 
 ## Final validation evidence for this change
 
-* Root regression: `npm test` — 76 test files passed, 765 tests passed.
-* Server regression: `npm --prefix server test` — 12 test files passed, 130 tests passed, 6 tests skipped because the optional DEGADIS executable is unavailable in that test environment.
+* Root regression after the register and DEGADIS retry updates: `npm test` — 77 test files passed, 767 tests passed.
+* Server regression with the Docker-built, ignored DEGADIS binaries: `npm --prefix server test` — 12 test files passed, 136 tests passed, 0 skipped. The six tests were originally skipped because the compiled executable was unavailable; the permanent register records the build and acceptance criteria.
 * Root and server TypeScript checks passed.
 * ESLint completed with zero errors and nine pre-existing `no-explicit-any` warnings in `test/guided-response-decision-builder.test.ts`.
 * Chromium smoke checks passed at 1440×1000 and 390×844 for blank state, active incident preservation, gasoline liquid workflow, liquid units, hidden puff time, mixed physical-state release choices, and mass-only puff units.
 * Local Docker build passed as `emergenz-plume-validation:local`; no registry push or deployment was performed.
+* The hydrazine DEGADIS edge case required the existing bounded CRFGER numerical retry to reach the documented `0.032` criterion; no physical correction factor or source-term substitution was introduced.
 
 The browser smoke harness blocked service-worker registration to isolate the local API; the resulting platform `registration.waiting` console error is a harness artifact and did not affect the UI assertions.
