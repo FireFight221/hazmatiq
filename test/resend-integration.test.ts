@@ -1,6 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
-import app from "../server/src/app.js";
-import { resendConfiguration, requestFingerprint, webhookStatus } from "../server/src/email.js";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+
+const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../server");
+const testDbPath = path.join(mkdtempSync(path.join(os.tmpdir(), "emergenz-resend-")), "test.db");
+process.env.SQLITE_PATH = testDbPath;
+execFileSync(process.execPath, ["--import", "tsx", "src/init-sqlite.ts"], { cwd: serverRoot, env: process.env, stdio: "pipe" });
+const { default: app } = await import("../server/src/app.js");
+const { resendConfiguration, requestFingerprint, webhookStatus } = await import("../server/src/email.js");
 
 describe("Resend customer request integration", () => {
   afterEach(() => {
@@ -10,6 +20,10 @@ describe("Resend customer request integration", () => {
     delete process.env.RESEND_SUPPORT_ADDRESS;
     delete process.env.RESEND_DEMO_ADDRESS;
     delete process.env.EMERGENZ_ALLOWED_FORM_ORIGINS;
+  });
+
+  afterAll(() => {
+    delete process.env.SQLITE_PATH;
   });
 
   it("rejects incomplete customer requests before touching email delivery", async () => {
