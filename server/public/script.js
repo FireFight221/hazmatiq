@@ -5045,18 +5045,6 @@ function chemicalVaporBehaviorNote(profile) {
   return `${value}: heavier than air. Expect vapor to stay low, flow downhill, and collect in basements, sewers, ditches, and other low or confined areas.`;
 }
 
-function chemicalVaporBehaviorNote(profile) {
-  const properties = profileObject(profile?.properties);
-  const raw = String(properties.vaporDensity ?? '').replace(/,/g, '');
-  const match = raw.match(/(?:^|[^\d.])(\d+(?:\.\d+)?)/);
-  const density = match ? Number(match[1]) : NaN;
-  if (!Number.isFinite(density) || density <= 0) return '';
-  const value = `Vapor density ${density} (air = 1)`;
-  if (density < 0.95) return `${value}: lighter than air at ambient temperature and will tend to rise and disperse. Cold releases from liquefied or refrigerated product (flashing liquid, fog, or aerosol) can still form a dense, ground-hugging cloud until the vapor warms.`;
-  if (density <= 1.05) return `${value}: close to the density of air. Expect the vapor to move with the wind; temperature and release conditions decide whether it rises or stays low.`;
-  return `${value}: heavier than air. Expect vapor to stay low, flow downhill, and collect in basements, sewers, ditches, and other low or confined areas.`;
-}
-
 function chemicalFrontlineRows(profile) {
   const header = profileObject(profile?.header);
   const recommendation = profileObject(profile?.ppeRecommendation);
