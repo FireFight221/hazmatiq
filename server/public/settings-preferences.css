@@ -20,3 +20,11 @@
    even when the operational dashboard is in Tactical / Dark mode. */
 body #settings.settings-page { background:#f5f7f8 !important; color:#183247 !important; }
 body #settings.settings-page .settings-card { background:#fff !important; background-image:none !important; border-color:#cbd8df !important; color:#183247 !important; box-shadow:0 4px 14px rgba(11,31,51,.08); }
+body #settings.settings-page .settings-card label,
+body #settings.settings-page .settings-check,
+body #settings.settings-page .settings-field { color:#183247 !important; }
+body #settings.settings-page .settings-card [role="status"],
+body #settings.settings-page .settings-card .settings-card-intro { color:#5b7181 !important; }
+body #settings.settings-page .em-account-facts div { background:#f3f6f8 !important; border-color:#cbd8df !important; }
+body #settings.settings-page .em-account-facts dt { color:#5b7181 !important; }
+body #settings.settings-page .em-account-facts dd { color:#183247 !important; }
