@@ -248,6 +248,29 @@
               </section>
               <section class="preplan-saved-card" id="preplan-saved-card" hidden><div class="preplan-builder-heading"><h2>Saved Pre-Plans</h2><button class="ghost-btn" id="preplan-saved-close-btn" type="button">Close</button></div><div id="preplan-saved-list"></div></section>
 
+              <section class="preplan-builder-card planning-exercise-card" id="planning-exercise-builder" hidden aria-labelledby="planning-exercise-title">
+                <div class="preplan-builder-heading"><div><p class="eyebrow">SIMULATED / NO LIVE INCIDENT CHANGES</p><h2 id="planning-exercise-title">Tabletop Readiness Exercise</h2><p>Build, resume, evaluate, and complete a tabletop exercise using planning data only.</p></div><button class="ghost-btn" id="planning-exercise-close-btn" type="button">Close</button></div>
+                <form id="planning-exercise-form"><div class="preplan-form-grid">
+                  <label>Exercise name<input id="exercise-name" required placeholder="Example: Chlorine release tabletop" /></label>
+                  <label>Template<select id="exercise-template"><option value="chlorine">Chlorine release</option><option value="ammonia">Ammonia leak</option><option value="acid">Acid spill</option><option value="radiological">Radiological package</option><option value="unknown">Unknown powder</option><option value="rail">Railcar leak</option><option value="pipeline">Pipeline release</option></select></label>
+                  <label>Status<select id="exercise-status"><option>Draft</option><option>In Progress</option><option>Complete</option><option>Archived</option></select></label>
+                  <label>Objectives<textarea id="exercise-objectives" rows="2" placeholder="Operational objectives and success criteria"></textarea></label>
+                  <label>Location / facility<input id="exercise-location" placeholder="Facility, address, or staging area" /></label>
+                  <label>Chemical / hazard<input id="exercise-hazard" placeholder="Use Hazard ID or write an exercise hazard"></label>
+                  <label>Scenario / weather<textarea id="exercise-scenario" rows="3" placeholder="Simulated conditions, release, wind, public impacts"></textarea></label>
+                  <label>Dispatch / initial actions<textarea id="exercise-dispatch" rows="3" placeholder="Dispatch information, notifications, first decisions"></textarea></label>
+                  <label>Injects<textarea id="exercise-injects" rows="3" placeholder="Timed injects, new information, complications"></textarea></label>
+                  <label>Actions / decisions<textarea id="exercise-actions" rows="3" placeholder="Decisions, assignments, monitoring, protective actions"></textarea></label>
+                  <label>Evaluation / after-action notes<textarea id="exercise-evaluation" rows="3" placeholder="Strengths, gaps, corrective actions, owner and due date"></textarea></label>
+                </div><div class="preplan-actions"><button class="primary-btn" type="submit">Save Exercise</button><button class="ghost-btn" id="exercise-template-btn" type="button">Load Template</button><button class="ghost-btn" id="exercise-open-saved-btn" type="button">Open Saved Exercises</button></div><p id="exercise-status-message" class="planning-tools-status" role="status" aria-live="polite">No exercise saved yet.</p></form>
+              </section>
+              <section class="preplan-saved-card" id="planning-exercise-saved-card" hidden><div class="preplan-builder-heading"><h2>Saved Tabletop Exercises</h2><button class="ghost-btn" id="exercise-saved-close-btn" type="button">Close</button></div><div id="planning-exercise-saved-list"></div></section>
+
+              <section class="preplan-builder-card planning-map-card" id="planning-map-workspace" hidden aria-labelledby="planning-map-title">
+                <div class="preplan-builder-heading"><div><p class="eyebrow">SEPARATE PLANNING STATE</p><h2 id="planning-map-title">Planning Map</h2><p>Save proposed markers and response layouts without changing the Live Map or an active incident.</p></div><button class="ghost-btn" id="planning-map-close-btn" type="button">Close</button></div>
+                <form id="planning-map-form"><div class="preplan-form-grid"><label>Map name<input id="planning-map-name" required placeholder="Facility or pipeline response layout" /></label><label>Location / search<input id="planning-map-location" placeholder="Address or coordinates" /></label><label>Marker type<select id="planning-map-marker-type"><option>Command Post</option><option>Staging</option><option>Decon</option><option>Hydrant / water supply</option><option>Utility shutoff</option><option>Access / gate</option><option>Monitoring</option><option>Proposed zone</option><option>User-defined</option></select></label><label>Latitude<input id="planning-map-lat" inputmode="decimal" placeholder="Optional"></label><label>Longitude<input id="planning-map-lng" inputmode="decimal" placeholder="Optional"></label><label>Marker / route notes<textarea id="planning-map-notes" rows="2" placeholder="Proposed access, route, source, verification status"></textarea></label></div><div class="preplan-actions"><button class="primary-btn" type="submit">Save Planning Map</button><button class="ghost-btn" id="planning-map-open-live-btn" type="button">Open Live Map (separate)</button></div><p id="planning-map-status" class="planning-tools-status" role="status" aria-live="polite">Planning map data is not incident data.</p></form><div id="planning-map-saved-list" class="preplan-saved-row-list"></div>
+              </section>
+
               <dialog id="preplan-attachment-dialog" class="preplan-attachment-dialog" aria-labelledby="preplan-attachment-dialog-title">
                 <form id="preplan-attachment-form" method="dialog">
                   <div class="preplan-builder-heading"><div><p class="eyebrow">Plan files</p><h2 id="preplan-attachment-dialog-title">Import / Attach Documents</h2><p>Attach local training or field documents to an existing pre-plan, or create a new draft plan.</p></div><button class="ghost-btn" value="cancel" type="submit">Close</button></div>
@@ -263,7 +286,7 @@
                   <div class="planning-tool-section-heading"><span class="planning-tool-index">01</span><span class="planning-tool-logo planning-tool-logo-facility" aria-hidden="true"><svg viewBox="0 0 48 48" focusable="false"><path d="M8 42V17l16-9 16 9v25H8Z"/><path d="M16 42V27h16v15M16 20h.01M24 20h.01M32 20h.01M20 32h.01M28 32h.01"/><path d="M5 42h38"/></svg></span><div><p class="planning-tool-label">Facility Intelligence</p><h3 id="planning-eplan-title">ePlan Facility Intelligence</h3></div></div>
                   <p>Sync facility data, chemical inventories, site contacts, SDS files, maps, and Tier II information when authorized.</p>
                   <ul class="planning-tool-list"><li>E-Plan login and sync</li><li>Facility contacts, maps, and chemical documents</li><li>Import facility intelligence into an active incident</li></ul>
-                  <div class="planning-tool-actions"><a class="primary-btn" href="https://erplan.net/eplan/login.htm" target="eplan-program" rel="noopener noreferrer">Login to E-Plan</a><button class="ghost-btn" type="button" data-planning-status="Facility sync is ready for an authorized E-Plan connection.">Sync Facility Data</button><button class="ghost-btn" type="button" data-planning-status="Facility profile selection will be available after a facility sync.">Open Facility Profile</button></div>
+                  <div class="planning-tool-actions"><a class="primary-btn" href="https://erplan.net/eplan/login.htm" target="eplan-program" rel="noopener noreferrer">Login to E-Plan</a><button class="ghost-btn" id="planning-facility-sync-btn" type="button">Search Local Facility Data</button><button class="ghost-btn" id="planning-facility-profile-btn" type="button">Open Facility Profile</button></div><p id="planning-facility-status" class="planning-tools-status" role="status" aria-live="polite">E-Plan import remains user-authorized. No external credentials are collected by EMERGENZ.</p>
                 </section>
 
                 <section class="planning-tool-section" aria-labelledby="planning-tabletop-title">
@@ -271,7 +294,7 @@
                   <p>Combine known-hazard review and scenario building into one exercise workspace.</p>
                   <div class="planning-tool-subfeatures">
                     <div><strong>Hazard Planning</strong><span>Identify chemical, CBRNE, radiological, and threat concerns before arrival.</span><button class="ghost-btn" type="button" data-view="lookup">Open Hazard Planning</button></div>
-                    <div><strong>Scenario Builder</strong><span>Run tabletop scenarios using the hazards and facilities already in the app.</span><button class="ghost-btn" type="button" data-planning-status="Scenario builder is ready for a tabletop exercise. Select a hazard, then record exercise decisions in the pre-plan notes.">Build Scenario</button></div>
+                    <div><strong>Scenario Builder</strong><span>Run tabletop scenarios using the hazards and facilities already in the app.</span><button class="ghost-btn" id="build-exercise-btn" type="button">Build Scenario</button></div>
                   </div>
                   <div class="planning-scenario-examples"><span>Chlorine release</span><span>Ammonia leak</span><span>Acid spill</span><span>Radiological package</span><span>Unknown powder</span><span>Railcar leak</span></div>
                 </section>
@@ -287,7 +310,7 @@
                   <div class="planning-tool-section-heading"><span class="planning-tool-index">04</span><span class="planning-tool-logo planning-tool-logo-pipeline" aria-hidden="true"><svg viewBox="0 0 48 48" focusable="false"><path d="M7 10h13v10H7zM28 28h13v10H28zM20 15h8v18h-8z"/><path d="M13 20v8h22M24 15V8M24 40v-2"/><path d="M19 8h10M19 42h10"/></svg></span><div><p class="planning-tool-label">Pipeline Intelligence</p><h3 id="planning-pipeline-title">Pipeline Planning</h3></div></div>
                   <p>Prepare pipeline-specific response intelligence for transmission, distribution, terminal, and right-of-way incidents.</p>
                   <ul class="planning-tool-list"><li>Record operator contacts, products, pressure, and shutoff points</li><li>Map valves, control points, access routes, and sensitive receptors</li><li>Pre-plan isolation, evacuation, monitoring, and ignition-control actions</li></ul>
-                  <p class="planning-tool-note">Planning layers use the existing Live Map sources. No pipeline-specific overlay import is connected yet.</p>
+                  <p class="planning-tool-note">Use official NPMS references and authorized operator GIS/GeoJSON/KML only. EMERGENZ does not scrape NPMS, PIMMA, or fabricate pipeline geometry.</p><p class="planning-tool-note"><a href="https://www.npms.phmsa.dot.gov/" target="npms-reference" rel="noopener noreferrer">PHMSA NPMS</a> · <a href="https://www.npms.phmsa.dot.gov/InformationForEmergencyResponders.aspx" target="npms-responders" rel="noopener noreferrer">Information for Emergency Responders</a> · <a href="https://www.npms.phmsa.dot.gov/GovOfficial.aspx" target="npms-official" rel="noopener noreferrer">Government Official resources</a></p>
                   <div class="planning-tool-actions"><button class="primary-btn" id="pipeline-preplan-btn" type="button">Build Pipeline Plan</button><button class="ghost-btn" id="pipeline-map-btn" type="button">Open Planning Map</button><button class="ghost-btn" id="pipeline-layout-btn" type="button">Create Response Layout</button></div>
                 </section>
               </div>
@@ -390,6 +413,13 @@
                     <div class="incident-info-compact-summary"><span id="ic-facility-verification-state">Not selected</span><strong id="ic-header-facility-address">Not specified</strong></div>
                   </article>
 
+                </section>
+
+                <section class="incident-join-panel panel-card" aria-labelledby="incident-join-title">
+                  <div class="incident-join-heading"><div><p class="eyebrow">MULTI-USER AGENCY WORKFLOW</p><h2 id="incident-join-title">Join This Incident</h2><p>Request access using the incident name, address, and incident number. Approval adds the user to this incident only; it does not change chemical research or other agency incidents.</p></div></div>
+                  <form id="incident-join-form" class="incident-join-form"><label>Your name<input id="incident-join-requester" required autocomplete="name" /></label><label>Incident number<input id="incident-join-number" placeholder="Optional" /></label><button class="ghost-btn" type="submit">Request to Join</button></form>
+                  <p id="incident-join-status" class="planning-tools-status" role="status" aria-live="polite">Incident owner approval is required.</p>
+                  <div id="incident-join-requests" hidden><h3>Pending Join Requests</h3><div id="incident-join-request-list"></div></div>
                 </section>
 
                 <section class="incident-command-weather-bar" id="incident-command-weather-bar" aria-label="Current weather intelligence">

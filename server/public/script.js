@@ -1011,9 +1011,14 @@ document.querySelectorAll('[data-planning-status]').forEach((button) => {
 const preplanFields = ['name','type','facility','address','occupancy','review-date','status','contacts','access','utilities','fire-water','hazards','tactical','map-zones','event','resources','notes'];
 const preplanStoreKey = 'hazmatiq_preplan_records';
 const preplanEl = (id) => document.getElementById(`preplan-${id}`);
-function readPreplans() { try { const value = JSON.parse(localStorage.getItem(preplanStoreKey) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } }
+function scopedPreplanStoreKey() {
+  const organization = window.EMERGENZPlatform?.user?.()?.organizationId || 'local';
+  return `${preplanStoreKey}:${organization}`;
+}
+function readPreplans() { try { const value = JSON.parse(localStorage.getItem(scopedPreplanStoreKey()) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } }
 function setPreplanMessage(message) { setText('preplan-status-message', message); }
 let currentPreplanDraft = { id: '', attachments: [], siteImage: null };
+let preplanServerLoaded = false;
 const preplanPipelineField = document.getElementById('preplan-pipeline-field');
 const preplanPipelineTypes = new Set(['Pipeline Incident Pre-Plan']);
 const preplanFileSizeLimit = 3 * 1024 * 1024;
@@ -1027,13 +1032,46 @@ function formatPreplanBytes(bytes) {
 
 function writePreplans(records) {
   try {
-    localStorage.setItem(preplanStoreKey, JSON.stringify(records));
+    localStorage.setItem(scopedPreplanStoreKey(), JSON.stringify(records));
     return true;
   } catch (error) {
     setPreplanMessage(/quota/i.test(error?.message || '')
       ? 'Save failed: local browser storage is full. Remove an attachment or image and try again.'
       : 'Save failed: this browser could not write the pre-plan locally.');
     return false;
+  }
+}
+
+async function loadServerPreplans() {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch('/api/planning/plans', { cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    const serverRecords = Array.isArray(data.plans) ? data.plans : [];
+    const local = readPreplans();
+    const byId = new Map(local.map((record) => [record.id, record]));
+    serverRecords.forEach((record) => byId.set(record.id, { ...byId.get(record.id), ...record }));
+    writePreplans([...byId.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))));
+    preplanServerLoaded = true;
+    if (!document.getElementById('preplan-builder')?.hidden) renderSavedPreplans();
+  } catch { /* offline-first: the local cache remains available */ }
+}
+
+async function savePreplanToServer(record) {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      setPreplanMessage('This pre-plan changed in another agency workspace. Reload the saved copy, review it, then save again.');
+      return null;
+    }
+    if (!response.ok) throw new Error(data.error || 'The server could not save this pre-plan.');
+    return data.plan || record;
+  } catch (error) {
+    setPreplanMessage(`Saved on this device. Server sync will retry when connected${error?.message ? ` (${error.message})` : '.'}`);
+    return null;
   }
 }
 
@@ -1147,7 +1185,7 @@ document.getElementById('open-preplans-btn')?.addEventListener('click', () => { 
 document.getElementById('preplan-close-btn')?.addEventListener('click', () => { document.getElementById('preplan-builder').hidden = true; });
 document.getElementById('preplan-saved-close-btn')?.addEventListener('click', () => { document.getElementById('preplan-saved-card').hidden = true; });
 document.getElementById('preplan-type')?.addEventListener('change', syncPreplanEditorMode);
-document.getElementById('preplan-form')?.addEventListener('submit', (event) => { event.preventDefault(); const record = collectPreplan(); const records = readPreplans(); const index = records.findIndex((item) => item.id === record.id); if (index >= 0) { record.createdAt = records[index].createdAt; records[index] = record; } else records.unshift(record); if (!writePreplans(records)) return; currentPreplanDraft.id = record.id; const hiddenId = preplanEl('id'); if (hiddenId) hiddenId.value = record.id; setPreplanMessage(`Saved ${record.name || 'pre-plan'} locally. Attachments and site image are associated with this plan.`); });
+document.getElementById('preplan-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const record = collectPreplan(); const records = readPreplans(); const index = records.findIndex((item) => item.id === record.id); if (index >= 0) { record.createdAt = records[index].createdAt; record.revision = records[index].revision || 0; records[index] = record; } else records.unshift(record); if (!writePreplans(records)) return; currentPreplanDraft.id = record.id; const hiddenId = preplanEl('id'); if (hiddenId) hiddenId.value = record.id; const saved = await savePreplanToServer(record); if (saved) { const serverRecords = readPreplans().filter((item) => item.id !== saved.id); writePreplans([saved, ...serverRecords]); setPreplanMessage(`Saved ${saved.name || 'pre-plan'} to the agency workspace. Revision ${saved.revision || 1}.`); } else if (preplanServerLoaded) setPreplanMessage(`Saved ${record.name || 'pre-plan'} on this device; server sync is pending.`); });
 document.getElementById('preplan-print-btn')?.addEventListener('click', () => { setPreplanMessage('Print preview opened. Choose “Save to PDF” in the browser print dialog to generate a PDF.'); window.print(); });
 // Attach the pre-plan to the active incident: fill only empty incident fields
 // (never overwrite what command has already recorded), keep the full pre-plan
@@ -1162,7 +1200,7 @@ function preplanIncidentSummary(record) {
   ];
   return rows.filter(([, value]) => String(value || '').trim()).map(([label, value]) => `${label}: ${String(value).trim()}`).join('\n');
 }
-function sendPreplanToIncident() {
+async function sendPreplanToIncident() {
   const record = collectPreplan();
   if (!record.name && !record.facility && !record.address) {
     setPreplanMessage('Add at least a pre-plan name, facility, or address before sending it to Incident Command.');
@@ -1176,6 +1214,28 @@ function sendPreplanToIncident() {
   const incidents = readIncidents();
   const index = incidents.findIndex((item) => item.incidentId === active.incidentId);
   if (index < 0) return null;
+  // Online production transfers are authorized and revision-checked by the
+  // backend. Offline mode retains the existing local-first behavior and will
+  // sync the incident later without overwriting non-empty command fields.
+  if (navigator.onLine) {
+    const serverPlan = await savePreplanToServer(record);
+    if (!serverPlan) return null;
+    try {
+      const response = await fetch(`/api/planning/plans/${encodeURIComponent(serverPlan.id)}/transfer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ incidentId: active.incidentId }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Incident transfer was not authorized.');
+      const transferred = { ...data.incident, incidentId: active.incidentId, status: incidents[index].status, _syncRevision: data.revision };
+      incidents[index] = transferred;
+      writeIncidents(incidents, { sync: false });
+      renderIncidentLists();
+      window.dispatchEvent(new CustomEvent('hazmatiq:incident-command-updated', { detail: transferred }));
+      setPreplanMessage(`${record.name || 'Pre-plan'} transferred to Incident Command without overwriting existing command fields.`);
+      return transferred;
+    } catch (error) {
+      setPreplanMessage(error?.message || 'Incident transfer was not authorized. Existing incident data was not changed.');
+      return null;
+    }
+  }
   const incident = incidents[index];
   const now = new Date().toISOString();
   const summary = preplanIncidentSummary(record);
@@ -1220,10 +1280,116 @@ function sendPreplanToIncident() {
   setPreplanMessage(`${record.name || 'Pre-plan'} attached to ${incident.incidentName || 'the active incident'}.${filled.length ? ` Filled empty fields: ${filled.map((key) => ({ facilityName: 'facility', address: 'address', stagingResources: 'resources', siteImage: 'ICS 201 map/sketch (site image)' })[key]).join(', ')}.` : ' Existing incident fields were kept.'} Pre-plan details were added to incident notes.`);
   return incidents[index];
 }
-document.getElementById('preplan-send-incident-btn')?.addEventListener('click', () => {
-  const updated = sendPreplanToIncident();
+document.getElementById('preplan-send-incident-btn')?.addEventListener('click', async () => {
+  const updated = await sendPreplanToIncident();
   if (updated && window.confirm('Pre-plan attached. Open Incident Command now?')) showView('incident');
 });
+void loadServerPreplans();
+
+// Exercises and planning maps use the same small server envelope as
+// pre-plans. Their local cache is intentionally separate and never feeds the
+// active-incident store, plume state, monitoring records, or Live Map state.
+const planningExerciseKey = 'hazmatiq_planning_exercises';
+const planningMapKey = 'hazmatiq_planning_maps';
+function planningLocalKey(key) { return `${key}:${window.EMERGENZPlatform?.user?.()?.organizationId || 'local'}`; }
+function readPlanningLocal(key) { try { const value = JSON.parse(localStorage.getItem(planningLocalKey(key)) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } }
+function writePlanningLocal(key, values) { try { localStorage.setItem(planningLocalKey(key), JSON.stringify(values)); return true; } catch { return false; } }
+async function savePlanningRecord(collection, key, record) {
+  const local = readPlanningLocal(key).filter((item) => item.id !== record.id);
+  writePlanningLocal(key, [record, ...local]);
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch(`/api/planning/${collection}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Server save failed');
+    return data[collection.slice(0, -1)] || record;
+  } catch (error) {
+    return { ...record, _syncPending: true, _syncError: error?.message || 'Server unavailable' };
+  }
+}
+async function loadPlanningRecords(collection, key) {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch(`/api/planning/${collection}`, { cache: 'no-store' });
+    if (!response.ok) return readPlanningLocal(key);
+    const data = await response.json();
+    const remote = Array.isArray(data[collection]) ? data[collection] : [];
+    const local = readPlanningLocal(key);
+    const byId = new Map(local.map((item) => [item.id, item]));
+    remote.forEach((item) => byId.set(item.id, { ...byId.get(item.id), ...item, _syncPending: false }));
+    const values = [...byId.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    writePlanningLocal(key, values);
+    return values;
+  } catch { return readPlanningLocal(key); }
+}
+
+const exerciseTemplates = {
+  chlorine: { name: 'Chlorine release tabletop', hazard: 'Chlorine', scenario: 'Simulated rail or facility release. Record wind, stability, public exposure, monitoring, and protective-action decisions.', dispatch: 'Dispatch reports a visible vapor cloud and requests HazMat response. Treat all information as simulated.', injects: 'Wind shifts toward an occupied area; facility contact reports an inventory discrepancy; monitor readings require verification.' },
+  ammonia: { name: 'Ammonia leak tabletop', hazard: 'Ammonia', scenario: 'Simulated refrigeration-system leak with changing wind and a nearby occupied building.', dispatch: 'Dispatch reports odor complaints and an alarm. Confirm isolation, notifications, and monitoring plan.', injects: 'Facility operator cannot immediately confirm the isolation point; EMS requests exposure guidance.' },
+  acid: { name: 'Acid spill tabletop', hazard: 'Corrosive acid', scenario: 'Simulated container failure during transfer. Exercise runoff, access, PPE verification, and decon decisions.', dispatch: 'A worker reports a spill and possible exposure. Establish a defensive perimeter and request source verification.', injects: 'A drain is down-gradient; product identity and concentration remain unverified.' },
+  radiological: { name: 'Radiological package tabletop', hazard: 'Radiological material', scenario: 'Simulated package alarm at a transport or receiving location. Exercise notification, time-distance-shielding, and survey coordination.', dispatch: 'A package monitor alarms during receiving. Treat the reading and source identity as simulated until verified.', injects: 'A second package is located and a public entry point is nearby.' },
+  unknown: { name: 'Unknown powder tabletop', hazard: 'Unknown substance', scenario: 'Simulated unknown powder report. Exercise isolation, evidence preservation, identification request, and medical coordination.', dispatch: 'A caller reports an unknown powder and possible contact. No unsupported identification is permitted.', injects: 'A witness reports symptoms while the substance remains unidentified.' },
+  rail: { name: 'Railcar leak tabletop', hazard: 'Unknown railcar product', scenario: 'Simulated railcar release near a crossing. Exercise rail liaison, isolation, access, evacuation, and monitoring.', dispatch: 'Dispatch reports a leaking car with an unreadable placard. Request carrier and consist information through authorized channels.', injects: 'A train movement is reported and the wind direction changes.' },
+  pipeline: { name: 'Pipeline release tabletop', hazard: 'Pipeline product — verify with operator', scenario: 'Simulated pipeline release. Use only verified operator information, NPMS references, and agency GIS restrictions.', dispatch: 'Dispatch reports odor and a suspected right-of-way release. Establish an exclusion area without assuming product identity.', injects: 'The valve location is unverified; operator contact provides a proposed isolation plan.' },
+};
+function setExerciseMessage(message) { setText('exercise-status-message', message); }
+function openExercise(record = null) {
+  document.getElementById('planning-exercise-builder').hidden = false;
+  document.getElementById('planning-exercise-saved-card').hidden = true;
+  const template = exerciseTemplates[record?.template || document.getElementById('exercise-template')?.value || 'chlorine'] || exerciseTemplates.chlorine;
+  [['name', record?.name || template.name], ['template', record?.template || 'chlorine'], ['status', record?.status || 'Draft'], ['objectives', record?.objectives || 'Confirm hazard identification, protective actions, monitoring, communications, and documentation objectives.'], ['location', record?.location || ''], ['hazard', record?.hazard || template.hazard], ['scenario', record?.scenario || template.scenario], ['dispatch', record?.dispatch || template.dispatch], ['injects', record?.injects || template.injects], ['actions', record?.actions || ''], ['evaluation', record?.evaluation || '']].forEach(([field, value]) => { const input = document.getElementById(`exercise-${field}`); if (input) input.value = value; });
+  const form = document.getElementById('planning-exercise-form'); let hidden = document.getElementById('exercise-id'); if (!hidden) { hidden = document.createElement('input'); hidden.type = 'hidden'; hidden.id = 'exercise-id'; form?.append(hidden); } hidden.value = record?.id || '';
+  setExerciseMessage('Simulated exercise mode. Saving here does not create or modify a live incident.');
+}
+function renderSavedExercises(values = readPlanningLocal(planningExerciseKey)) {
+  const list = document.getElementById('planning-exercise-saved-list'); if (!list) return; list.replaceChildren();
+  if (!values.length) { list.textContent = 'No saved exercises yet.'; return; }
+  values.forEach((record) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const title = document.createElement('strong'); title.textContent = record.name || 'Untitled Exercise'; const meta = document.createElement('span'); meta.textContent = `SIMULATED · ${record.status || 'Draft'} · ${record.hazard || 'Hazard not selected'}`; const button = document.createElement('button'); button.className = 'ghost-btn'; button.type = 'button'; button.textContent = 'Resume'; button.addEventListener('click', () => openExercise(record)); row.append(title, meta, button); list.append(row); });
+}
+document.getElementById('build-exercise-btn')?.addEventListener('click', () => openExercise());
+document.getElementById('exercise-template-btn')?.addEventListener('click', () => openExercise());
+document.getElementById('planning-exercise-close-btn')?.addEventListener('click', () => { document.getElementById('planning-exercise-builder').hidden = true; });
+document.getElementById('exercise-open-saved-btn')?.addEventListener('click', async () => { document.getElementById('planning-exercise-saved-card').hidden = false; renderSavedExercises(await loadPlanningRecords('exercises', planningExerciseKey)); });
+document.getElementById('exercise-saved-close-btn')?.addEventListener('click', () => { document.getElementById('planning-exercise-saved-card').hidden = true; });
+document.getElementById('planning-exercise-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const id = document.getElementById('exercise-id')?.value || `exercise-${Date.now()}`; const previous = readPlanningLocal(planningExerciseKey).find((item) => item.id === id); const record = { ...previous, id, name: document.getElementById('exercise-name')?.value.trim(), planType: 'Tabletop Readiness Exercise', status: document.getElementById('exercise-status')?.value, template: document.getElementById('exercise-template')?.value, objectives: document.getElementById('exercise-objectives')?.value.trim(), location: document.getElementById('exercise-location')?.value.trim(), hazard: document.getElementById('exercise-hazard')?.value.trim(), scenario: document.getElementById('exercise-scenario')?.value.trim(), dispatch: document.getElementById('exercise-dispatch')?.value.trim(), injects: document.getElementById('exercise-injects')?.value.trim(), actions: document.getElementById('exercise-actions')?.value.trim(), evaluation: document.getElementById('exercise-evaluation')?.value.trim(), updatedAt: new Date().toISOString() }; const saved = await savePlanningRecord('exercises', planningExerciseKey, record); writePlanningLocal(planningExerciseKey, [saved, ...readPlanningLocal(planningExerciseKey).filter((item) => item.id !== saved.id)]); document.getElementById('exercise-id').value = saved.id; setExerciseMessage(saved._syncPending ? 'Saved locally as a simulated exercise; server sync will retry when connected.' : `Saved simulated exercise. Revision ${saved.revision || 1}.`); });
+
+function openPlanningMap() { document.getElementById('planning-map-workspace').hidden = false; document.getElementById('preplan-builder').hidden = true; document.getElementById('preplan-saved-card').hidden = true; renderPlanningMaps(); }
+['preplan-map-btn', 'preplans-map-btn', 'pipeline-map-btn', 'pipeline-layout-btn', 'preplan-layout-btn'].forEach((id) => document.getElementById(id)?.addEventListener('click', openPlanningMap));
+document.getElementById('planning-map-close-btn')?.addEventListener('click', () => { document.getElementById('planning-map-workspace').hidden = true; });
+document.getElementById('planning-map-open-live-btn')?.addEventListener('click', () => showView('map'));
+function renderPlanningMaps(values = readPlanningLocal(planningMapKey)) { const list = document.getElementById('planning-map-saved-list'); if (!list) return; list.replaceChildren(); if (!values.length) { list.textContent = 'No planning maps saved yet.'; return; } values.forEach((record) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const title = document.createElement('strong'); title.textContent = record.name || 'Planning Map'; const meta = document.createElement('span'); meta.textContent = `PROPOSED · ${record.markerType || 'Layout'} · ${record.location || 'Location not set'}`; row.append(title, meta); list.append(row); }); }
+document.getElementById('planning-map-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const id = `map-${Date.now()}`; const record = { id, name: document.getElementById('planning-map-name')?.value.trim(), planType: 'Planning Map', status: 'Draft', location: document.getElementById('planning-map-location')?.value.trim(), markerType: document.getElementById('planning-map-marker-type')?.value, latitude: document.getElementById('planning-map-lat')?.value.trim(), longitude: document.getElementById('planning-map-lng')?.value.trim(), notes: document.getElementById('planning-map-notes')?.value.trim(), proposed: true, updatedAt: new Date().toISOString() }; const saved = await savePlanningRecord('maps', planningMapKey, record); writePlanningLocal(planningMapKey, [saved, ...readPlanningLocal(planningMapKey).filter((item) => item.id !== saved.id)]); renderPlanningMaps(); setText('planning-map-status', saved._syncPending ? 'Planning map saved locally; server sync will retry when connected.' : 'Planning map saved to the agency workspace. It remains separate from Live Map and active incidents.'); });
+document.getElementById('planning-facility-sync-btn')?.addEventListener('click', async () => { const query = window.prompt('Search authorized local facility data by name, address, or chemical:'); if (!query?.trim()) return; const status = document.getElementById('planning-facility-status'); if (status) status.textContent = 'Searching the existing facility data source…'; try { const response = await fetch(`/api/facilities?q=${encodeURIComponent(query.trim())}`, { cache: 'no-store' }); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Facility search failed'); const facilities = Array.isArray(data.facilities) ? data.facilities : []; if (status) status.textContent = facilities.length ? `${facilities.length} facility record${facilities.length === 1 ? '' : 's'} available. Select Open Facility Profile to use the first result.` : 'No matching facility record found. E-Plan login remains available for an authorized external lookup.'; window.EMERGENZPlanningFacilityResults = facilities; } catch (error) { if (status) status.textContent = error?.message || 'Facility search unavailable. No incident data was changed.'; } });
+document.getElementById('planning-facility-profile-btn')?.addEventListener('click', () => { const facility = window.EMERGENZPlanningFacilityResults?.[0]; if (!facility) { setText('planning-facility-status', 'Search facility data first, or use the authorized E-Plan login.'); return; } openPreplan({ name: facility.name, facility: facility.name, address: facility.address, type: 'Facility Pre-Plan', status: 'Draft' }); setPreplanMessage(`Facility profile loaded from ${facility.source || 'facility data'}; verify the record before approval.`); });
+
+async function refreshIncidentJoinWorkflow() {
+  const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null;
+  const form = document.getElementById('incident-join-form');
+  if (!incident || !form) return;
+  const requester = document.getElementById('incident-join-requester');
+  const number = document.getElementById('incident-join-number');
+  const account = window.EMERGENZPlatform?.user?.();
+  if (requester && !requester.value) requester.value = account?.displayName || '';
+  if (number && !number.value) number.value = incident.incidentNumber || '';
+  const status = document.getElementById('incident-join-status');
+  if (status) status.textContent = `Request access to “${incident.incidentName || 'this incident'}” at ${incident.address || 'the saved incident location'}. Incident owner approval is required.`;
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    const wrapper = document.getElementById('incident-join-requests'); const list = document.getElementById('incident-join-request-list');
+    if (!wrapper || !list) return;
+    const requests = Array.isArray(data.requests) ? data.requests : [];
+    wrapper.hidden = !requests.length;
+    list.replaceChildren();
+    requests.forEach((request) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`; row.append(label); if (request.status === 'pending') { ['approve', 'deny'].forEach((decision) => { const button = document.createElement('button'); button.type = 'button'; button.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; button.textContent = decision === 'approve' ? 'Approve' : 'Deny'; button.addEventListener('click', async () => { const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST' }); if (result.ok) refreshIncidentJoinWorkflow(); else if (status) status.textContent = 'The join request could not be updated.'; }); row.append(button); }); } list.append(row); });
+  } catch { /* offline: the form remains visible and the current incident stays local */ }
+}
+document.getElementById('incident-join-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null; const status = document.getElementById('incident-join-status'); if (!incident) { if (status) status.textContent = 'Start or select an incident first.'; return; } try { const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requesterName: document.getElementById('incident-join-requester')?.value.trim(), incidentName: incident.incidentName || '', address: incident.address || '', incidentNumber: document.getElementById('incident-join-number')?.value.trim() }) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Join request failed'); if (status) status.textContent = 'Join request submitted. The incident owner must approve access.'; refreshIncidentJoinWorkflow(); } catch (error) { if (status) status.textContent = error?.message || 'Join request could not be sent. No incident data was changed.'; } });
+window.addEventListener('hazmatiq:incident-command-updated', () => void refreshIncidentJoinWorkflow());
+window.addEventListener('emergenz:signed-in', () => void refreshIncidentJoinWorkflow());
+setTimeout(() => void refreshIncidentJoinWorkflow(), 0);
 document.getElementById('preplan-import-btn')?.addEventListener('click', () => openPreplanAttachmentDialog());
 document.getElementById('preplan-import-editor-btn')?.addEventListener('click', () => openPreplanAttachmentDialog(currentPreplanDraft.id));
 

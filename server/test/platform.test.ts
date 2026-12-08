@@ -3,16 +3,20 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import Database from 'better-sqlite3';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Hono } from 'hono';
 import { provisionUser } from '../src/access.js';
 import { offlineWorker } from '../src/pwa.js';
 
 let app: Hono;
+let dbPath = '';
 let cookie = '';
 let csrf = '';
 const credentials = { username: 'pilot-test', password: 'test-only-password-not-a-real-account' };
 beforeAll(async () => {
-  process.env.SQLITE_PATH = path.join(mkdtempSync(path.join(tmpdir(), 'emergenz-platform-')), 'test.db');
+  dbPath = path.join(mkdtempSync(path.join(tmpdir(), 'emergenz-platform-')), 'test.db');
+  process.env.SQLITE_PATH = dbPath;
   process.env.EMERGENZ_AUTH_MODE = 'required';
   execFileSync(process.execPath, ['--import', 'tsx', 'src/init-sqlite.ts'], { cwd: path.resolve(__dirname, '..'), env: process.env, stdio: 'pipe' });
   await provisionUser(credentials.username, 'Training Commander', credentials.password);
@@ -42,6 +46,19 @@ describe('single-agency account and shared incident safeguards', () => {
     expect((await post({ incidents: [] }, 'incorrect')).status).toBe(403);
     const foreign = await app.request('/api/auth/login', { method: 'POST', headers: { Origin: 'https://untrusted.invalid', 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) });
     expect(foreign.status).toBe(403);
+  });
+  it('uses a generic recovery response, single-use hashed tokens, and revokes existing sessions', async () => {
+    const first = await app.request('/api/auth/recovery/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: credentials.username }) });
+    const unknown = await app.request('/api/auth/recovery/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'missing@example.test' }) });
+    expect(first.status).toBe(202); expect(unknown.status).toBe(202);
+    expect(await first.json()).toEqual(await unknown.json());
+    const token = randomBytes(32).toString('hex'); const db = new Database(dbPath); db.prepare('INSERT INTO password_reset_tokens(token_hash,username,expires_at) VALUES(?,?,?)').run(createHash('sha256').update(token).digest('hex'), credentials.username, Date.now() + 30 * 60 * 1000); db.close();
+    const reset = await app.request('/api/auth/recovery/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, password: 'new-test-password-strong' }) });
+    expect(reset.status).toBe(200);
+    expect((await app.request('/api/auth/recovery/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, password: 'another-test-password-strong' }) })).status).toBe(400);
+    const relogin = await app.request('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: credentials.username, password: 'new-test-password-strong' }) });
+    expect(relogin.status).toBe(200); cookie = relogin.headers.get('Set-Cookie')!.split(';')[0]; csrf = (await relogin.json() as { user: { csrf: string } }).user.csrf;
+    expect((await app.request('/api/auth/owner-bootstrap', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-EMERGENZ-Owner-Bootstrap': 'wrong' }, body: JSON.stringify({ email: 'getemergenz@gmail.com' }) })).status).toBe(404);
   });
   it('preserves saved records and rejects concurrent stale writes instead of overwriting', async () => {
     const original = { incidentId: 'shared-pilot', incidentName: 'Training', status: 'Active', assignments: [{ id: 'team-1', name: 'Recon' }] };

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appVersion, offlineWorker, stampBuild } from './pwa.js';
-import { accessGuard, accessRoutes, accountForRequest, approveCustomerRequest, denyCustomerRequest, listOrganizationAccounts, ownerForRequest, updateOrganizationAccount } from './access.js';
+import { accessGuard, accessRoutes, accountForRequest, approveCustomerRequest, denyCustomerRequest, listAllOrganizationAccounts, listOrganizationAccounts, listOrganizations, listSecurityAuditEvents, ownerForRequest, updateAnyOrganizationAccount, updateOrganizationAccount, updateOrganizationRecord } from './access.js';
 // Hono REST API for the Hazmat Response Support backend.
 //
 // Routes:
@@ -361,20 +361,207 @@ app.post("/api/commercial/requests/:requestId/deny", async (c) => {
 app.get("/api/admin/accounts", (c) => {
   const owner = ownerForRequest(c);
   if (!owner) return c.json({ error: "Owner authorization required" }, 403);
-  return c.json({ accounts: listOrganizationAccounts(owner.organizationId) });
+  const accounts = owner.organizationId === "platform-owner" ? listAllOrganizationAccounts() : listOrganizationAccounts(owner.organizationId);
+  return c.json({ accounts });
 });
 
-app.patch("/api/admin/accounts/:username", async (c) => {
+app.patch("/api/admin/accounts/:userId", async (c) => {
   const owner = ownerForRequest(c);
   if (!owner) return c.json({ error: "Owner authorization required" }, 403);
-  const username = c.req.param("username").trim().toLowerCase();
-  if (username === owner.username) return c.json({ error: "The active owner cannot be disabled here" }, 409);
+  const userId = c.req.param("userId").trim();
+  if (userId === owner.userId || userId === owner.username) return c.json({ error: "The active owner cannot be disabled here" }, 409);
   const body = await c.req.json().catch(() => null) as { status?: unknown; trialEndsAt?: unknown } | null;
   const status = body?.status;
   if (status !== "active" && status !== "suspended" && status !== "revoked") return c.json({ error: "status must be active, suspended, or revoked" }, 400);
   const trialEndsAt = body?.trialEndsAt === null ? null : typeof body?.trialEndsAt === "number" && Number.isFinite(body.trialEndsAt) ? body.trialEndsAt : undefined;
-  if (!updateOrganizationAccount(owner.organizationId, username, status, trialEndsAt)) return c.json({ error: "Account not found" }, 404);
-  return c.json({ updated: true, username, status });
+  const updated = owner.organizationId === "platform-owner"
+    ? updateAnyOrganizationAccount(userId, status, trialEndsAt)
+    : updateOrganizationAccount(owner.organizationId, userId, status, trialEndsAt);
+  if (!updated) return c.json({ error: "Account not found" }, 404);
+  return c.json({ updated: true, userId, status });
+});
+
+app.get("/api/admin/organizations", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  return c.json({ organizations: listOrganizations() });
+});
+
+app.patch("/api/admin/organizations/:organizationId", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  const body = await c.req.json().catch(() => null) as { status?: unknown; plan?: unknown; seatLimit?: unknown; agencyId?: unknown } | null;
+  const status = body?.status === "active" || body?.status === "suspended" ? body.status : undefined;
+  const plan = body?.plan === "pilot" || body?.plan === "commander_trial" || body?.plan === "commander" ? body.plan : undefined;
+  const seatLimit = typeof body?.seatLimit === "number" && Number.isInteger(body.seatLimit) && body.seatLimit >= 1 && body.seatLimit <= 10000 ? body.seatLimit : undefined;
+  const agencyId = typeof body?.agencyId === "string" ? body.agencyId : undefined;
+  if (!status && !plan && seatLimit === undefined && agencyId === undefined) return c.json({ error: "Provide a valid organization update" }, 400);
+  if (!updateOrganizationRecord(c.req.param("organizationId"), { status, plan, seatLimit, agencyId })) return c.json({ error: "Organization not found or Agency ID is already in use" }, 409);
+  return c.json({ updated: true });
+});
+
+app.get("/api/admin/audit", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  return c.json({ events: listSecurityAuditEvents(Number(c.req.query("limit") || 200)) });
+});
+
+// ─── Preparedness workspaces ────────────────────────────────────────────
+// Planning data is deliberately separate from incidents. A saved plan,
+// exercise, or map can be reused by an agency without changing live command
+// state; transfer into an incident is an explicit, non-destructive operation.
+type PlanningCollection = "plans" | "exercises" | "maps";
+const planningTable = (collection: PlanningCollection) => collection === "plans"
+  ? schema.preIncidentPlans
+  : collection === "exercises" ? schema.planningExercises : schema.planningMaps;
+
+function planningOrganization(c: Context) {
+  return accountForRequest(c)?.organizationId || "default-org";
+}
+
+function planningText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function planningPayload(body: unknown): Record<string, unknown> | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const value = body as Record<string, unknown>;
+  const encoded = JSON.stringify(value);
+  if (encoded.length > 12 * 1024 * 1024) return null;
+  return value;
+}
+
+function planningAttachmentsSafe(payload: Record<string, unknown>) {
+  const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+  for (const attachment of attachments) {
+    if (!attachment || typeof attachment !== "object") return false;
+    const item = attachment as Record<string, unknown>;
+    const size = typeof item.size === "number" ? item.size : 0;
+    const name = planningText(item.fileName, 240);
+    if (!name || size < 0 || size > 3 * 1024 * 1024) return false;
+    if (typeof item.dataUrl === "string" && item.dataUrl.length > 4_500_000) return false;
+  }
+  const image = payload.siteImage;
+  if (image && typeof image === "object") {
+    const item = image as Record<string, unknown>;
+    if (typeof item.dataUrl === "string" && item.dataUrl.length > 5_500_000) return false;
+  }
+  return true;
+}
+
+function planningRecord(row: typeof schema.preIncidentPlans.$inferSelect | typeof schema.planningExercises.$inferSelect | typeof schema.planningMaps.$inferSelect) {
+  let payload: Record<string, unknown> = {};
+  try { payload = JSON.parse(row.payload) as Record<string, unknown>; } catch { /* return the envelope even if legacy payload is malformed */ }
+  return { ...payload, id: row.id, name: row.name, planType: row.planType, status: row.status, revision: row.revision, createdAt: row.createdAt, updatedAt: row.updatedAt };
+}
+
+function planningRows(collection: PlanningCollection, organizationId: string, query: string) {
+  const table = planningTable(collection);
+  const rows = getDb().select().from(table).where(eq(table.organizationId, organizationId)).all();
+  const normalized = query.toLowerCase();
+  return rows.filter((row) => !normalized || `${row.name} ${row.status} ${row.payload}`.toLowerCase().includes(normalized))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map(planningRecord);
+}
+
+for (const collection of ["plans", "exercises", "maps"] as const) {
+  app.get(`/api/planning/${collection}`, (c) => c.json({ [collection]: planningRows(collection, planningOrganization(c), planningText(c.req.query("q"), 120)) }));
+  app.post(`/api/planning/${collection}`, async (c) => {
+    const payload = planningPayload(await c.req.json().catch(() => null));
+    if (!payload || !planningAttachmentsSafe(payload)) return c.json({ error: "Planning payload is invalid or exceeds attachment limits" }, 400);
+    const table = planningTable(collection);
+    const organizationId = planningOrganization(c);
+    const id = planningText(payload.id, 120) || randomUUID();
+    const name = planningText(payload.name, 180) || (collection === "plans" ? "Untitled Pre-Plan" : collection === "exercises" ? "Untitled Tabletop Exercise" : "Untitled Planning Map");
+    const status = planningText(payload.status, 40) || "Draft";
+    const expectedRevision = typeof payload.revision === "number" ? payload.revision : null;
+    const existing = getDb().select().from(table).where(eq(table.id, id)).get();
+    if (existing && existing.organizationId !== organizationId) return c.json({ error: "Planning record is not available to this organization" }, 404);
+    if (existing && expectedRevision !== null && expectedRevision !== existing.revision) return c.json({ error: "Planning record changed by another user", code: "REVISION_CONFLICT", server: planningRecord(existing) }, 409);
+    const now = new Date().toISOString();
+    const planType = planningText(payload.planType, 120) || (collection === "plans" ? "Facility Pre-Plan" : collection === "exercises" ? "Tabletop Readiness Exercise" : "Planning Map");
+    const { revision: _incomingRevision, createdAt: _incomingCreatedAt, updatedAt: _incomingUpdatedAt, ...payloadFields } = payload;
+    void _incomingRevision; void _incomingCreatedAt; void _incomingUpdatedAt;
+    const recordPayload = { ...payloadFields, id, name, planType, status };
+    const revision = (existing?.revision || 0) + 1;
+    const ownerUsername = accountForRequest(c)?.username || existing?.ownerUsername || null;
+    getDb().insert(table).values({ id, organizationId, ownerUsername, name, planType, status, payload: JSON.stringify(recordPayload), revision, createdAt: existing?.createdAt || now, updatedAt: now })
+      .onConflictDoUpdate({ target: table.id, set: { ownerUsername, name, planType, status, payload: JSON.stringify(recordPayload), revision, updatedAt: now } }).run();
+    const saved = getDb().select().from(table).where(eq(table.id, id)).get();
+    return c.json({ [collection.slice(0, -1)]: saved ? planningRecord(saved) : recordPayload }, existing ? 200 : 201);
+  });
+}
+
+app.post("/api/planning/plans/:planId/transfer", async (c) => {
+  const organizationId = planningOrganization(c);
+  const plan = getDb().select().from(schema.preIncidentPlans).where(and(eq(schema.preIncidentPlans.id, c.req.param("planId")), eq(schema.preIncidentPlans.organizationId, organizationId))).get();
+  if (!plan) return c.json({ error: "Pre-plan not found" }, 404);
+  const body = await c.req.json().catch(() => null) as { incidentId?: unknown } | null;
+  const incidentId = typeof body?.incidentId === "string" ? body.incidentId.trim() : "";
+  const incident = incidentId ? getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId))).get() : undefined;
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  let record: Record<string, unknown> = {};
+  let planPayload: Record<string, unknown> = {};
+  try { record = JSON.parse(incident.report); planPayload = JSON.parse(plan.payload); } catch { return c.json({ error: "Incident or plan record is unreadable" }, 409); }
+  const fill = (key: string, value: unknown) => { if (!String(record[key] || "").trim() && String(value || "").trim()) record[key] = String(value).trim(); };
+  fill("facilityName", planPayload.facility || planPayload.name);
+  fill("address", planPayload.address);
+  fill("stagingResources", planPayload.resources);
+  const note = `Pre-plan attached: ${planningText(planPayload.name, 180) || plan.name}`;
+  if (!String(record.notes || "").includes(note)) record.notes = [record.notes, note].filter(Boolean).join("\n\n");
+  record.attachedPreplan = { ...planPayload, attachedAt: new Date().toISOString(), transferredBy: accountForRequest(c)?.username || "local" };
+  const revision = incident.revision + 1;
+  getDb().update(schema.incidents).set({ report: JSON.stringify(record), revision, updatedAt: new Date().toISOString() }).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId), eq(schema.incidents.revision, incident.revision))).run();
+  return c.json({ transferred: true, incidentId, revision, incident: record });
+});
+
+// Authorized NPMS references are links and provenance only. EMERGENZ never
+// scrapes NPMS/PIMMA or fabricates pipeline geometry; approved GeoJSON/KML is
+// stored as an agency attachment through the normal plan limits.
+app.get("/api/planning/pipeline-sources", (c) => c.json({ sources: [
+  { name: "PHMSA NPMS", url: "https://www.npms.phmsa.dot.gov/", limitation: "Official public reference; operator/GIS access restrictions apply." },
+  { name: "NPMS Information for Emergency Responders", url: "https://www.npms.phmsa.dot.gov/InformationForEmergencyResponders.aspx", limitation: "Use authorized responder resources and current operator confirmation." },
+  { name: "NPMS Government Official", url: "https://www.npms.phmsa.dot.gov/GovOfficial.aspx", limitation: "PIMMA and GIS data are subject to NPMS terms and access controls." },
+] }));
+
+app.post("/api/incidents/:incidentId/join-requests", async (c) => {
+  const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
+  const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
+  if (!incident || incident.status === "Deleted") return c.json({ error: "Incident is not available to this organization" }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const requesterName = planningText(body?.requesterName || account?.displayName || "", 120);
+  const incidentName = planningText(body?.incidentName, 180);
+  const address = planningText(body?.address, 240);
+  const incidentNumber = planningText(body?.incidentNumber, 80);
+  if (!requesterName || !incidentName || !address) return c.json({ error: "Requester name, incident name, and address are required" }, 400);
+  const id = randomUUID();
+  getDb().insert(schema.incidentJoinRequests).values({ id, incidentId: incident.id, organizationId, requesterUsername: account?.username || "local-user", requesterName, incidentName, address, incidentNumber, status: "pending" }).run();
+  return c.json({ requestId: id, status: "pending" }, 201);
+});
+
+app.get("/api/incidents/:incidentId/join-requests", (c) => {
+  const account = accountForRequest(c);
+  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
+  const organizationId = account?.organizationId || "default-org";
+  const requests = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).all();
+  return c.json({ requests });
+});
+
+app.post("/api/incidents/:incidentId/join-requests/:requestId/:decision", (c) => {
+  const account = accountForRequest(c);
+  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
+  const organizationId = account?.organizationId || "default-org";
+  const decision = c.req.param("decision");
+  if (decision !== "approve" && decision !== "deny") return c.json({ error: "Decision must be approve or deny" }, 400);
+  const request = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.id, c.req.param("requestId")), eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).get();
+  if (!request) return c.json({ error: "Join request not found" }, 404);
+  if (request.status !== "pending") return c.json({ error: "Join request already decided" }, 409);
+  const now = new Date().toISOString();
+  getDb().transaction((tx) => {
+    tx.update(schema.incidentJoinRequests).set({ status: decision === "approve" ? "approved" : "denied", reviewedBy: account?.username || "local-owner", reviewedAt: now }).where(eq(schema.incidentJoinRequests.id, request.id)).run();
+    if (decision === "approve") tx.insert(schema.incidentMembers).values({ incidentId: request.incidentId, organizationId, username: request.requesterUsername, role: "member" }).onConflictDoNothing().run();
+  });
+  return c.json({ requestId: request.id, status: decision === "approve" ? "approved" : "denied" });
 });
 
 // Resend signs webhook requests with Svix headers. Always verify the raw body
@@ -2755,9 +2942,13 @@ app.post("/api/ics-forms/:formId/pdf", async (c) => {
 // ─── Durable incident reports ──────────────────────────────────────────
 app.get("/api/incidents", async (c) => {
   const account = accountForRequest(c);
-  const rows = await getDb().select().from(schema.incidents)
+  const db = getDb();
+  const rows = await db.select().from(schema.incidents)
     .where(eq(schema.incidents.organizationId, account?.organizationId || "default-org"));
-  const incidents = rows.filter((row) => row.status !== "Deleted").flatMap((row) => {
+  const members = rows.length ? await db.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.organizationId, account?.organizationId || "default-org")) : [];
+  const memberIncidentIds = new Set(members.filter((member) => member.username === account?.username).map((member) => member.incidentId));
+  const restrictedIncidentIds = new Set(members.map((member) => member.incidentId));
+  const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id))).flatMap((row) => {
     try {
       return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision }];
     } catch {
@@ -2798,6 +2989,16 @@ app.post("/api/incidents", async (c) => {
       if (existing) {
         let previous: Record<string, unknown> = {};
         try { previous = JSON.parse(existing.report); } catch { /* retain recoverable record */ }
+        if (account && account.role !== "owner") {
+          const memberships = tx.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.incidentId, id)).all();
+          const isMember = memberships.some((member) => member.username === account.username);
+          const isCreator = previous.createdBy === account.username;
+          if (memberships.length && !isMember && !isCreator) {
+            conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: existing.status, _syncRevision: existing.revision } });
+            ignored += 1;
+            continue;
+          }
+        }
         if (existing.status !== 'Deleted' && typeof incident._syncMutation === 'string'
           && incident._syncMutation === previous._syncMutation && fingerprint === previous._syncFingerprint) {
           accepted.push({ incidentId: id, revision: existing.revision });
@@ -2818,11 +3019,13 @@ app.post("/api/incidents", async (c) => {
       if (account) {
         record.lastSavedBy = { username: account.username, displayName: account.displayName, at: new Date().toISOString() };
         if (!record.preparedBy) { record.preparedBy = account.displayName; record.preparedByUserId = account.username; record.preparedBySource = 'account-profile'; }
+        if (!existing) record.createdBy = account.username;
       }
       const status = typeof record.status === "string" ? record.status : "Active";
       tx.insert(schema.incidents).values({ id, organizationId, status, report: JSON.stringify(record), revision })
         .onConflictDoUpdate({ target: schema.incidents.id,
           set: { organizationId, status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
+      if (!existing && account) tx.insert(schema.incidentMembers).values({ incidentId: id, organizationId, username: account.username, role: account.role === 'owner' ? 'owner' : 'creator' }).onConflictDoNothing().run();
       accepted.push({ incidentId: id, revision });
     }
   });

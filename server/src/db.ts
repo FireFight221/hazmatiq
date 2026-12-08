@@ -17,16 +17,18 @@ import * as schema from "./schema.js";
 import { reconcileNpgProjection } from "./npg-projection.js";
 
 const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SQLITE_PATH = process.env.SQLITE_PATH ?? path.join(serverDirectory, "local.db");
+const sqlitePath = () => process.env.SQLITE_PATH ?? path.join(serverDirectory, "local.db");
 
 export type DbClient = ReturnType<typeof drizzle<typeof schema>>;
 
 let _client: DbClient | null = null;
+let _clientPath: string | null = null;
 
 export function getDb(): DbClient {
-  if (_client) return _client;
+  const databasePath = sqlitePath();
+  if (_client && _clientPath === databasePath) return _client;
 
-  const conn = new Database(SQLITE_PATH);
+  const conn = new Database(databasePath);
   conn.pragma("journal_mode = WAL");
   conn.pragma("foreign_keys = ON");
   conn.exec(`
@@ -37,6 +39,87 @@ export function getDb(): DbClient {
       organization_id TEXT NOT NULL DEFAULT 'default-org',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS organizations (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      plan TEXT NOT NULL DEFAULT 'pilot',
+      status TEXT NOT NULL DEFAULT 'active',
+      trial_ends_at INTEGER,
+      seat_limit INTEGER NOT NULL DEFAULT 25,
+      agency_id TEXT UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT OR IGNORE INTO organizations(id,name,plan,status,agency_id) VALUES ('default-org','Default organization','pilot','active','DEFAULTORG');
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, user_id TEXT, expires_at INTEGER NOT NULL, used_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS security_audit_events (
+      id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
+      metadata TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS pre_incident_plans (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL DEFAULT 'default-org',
+      owner_username TEXT,
+      name TEXT NOT NULL,
+      plan_type TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Draft',
+      payload TEXT NOT NULL DEFAULT '{}',
+      revision INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_preplans_organization ON pre_incident_plans(organization_id);
+    CREATE TABLE IF NOT EXISTS planning_exercises (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL DEFAULT 'default-org',
+      owner_username TEXT,
+      name TEXT NOT NULL,
+      plan_type TEXT NOT NULL DEFAULT 'Tabletop Readiness Exercise',
+      status TEXT NOT NULL DEFAULT 'Draft',
+      payload TEXT NOT NULL DEFAULT '{}',
+      revision INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_exercises_organization ON planning_exercises(organization_id);
+    CREATE TABLE IF NOT EXISTS planning_maps (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL DEFAULT 'default-org',
+      owner_username TEXT,
+      name TEXT NOT NULL,
+      plan_type TEXT NOT NULL DEFAULT 'Planning Map',
+      status TEXT NOT NULL DEFAULT 'Draft',
+      payload TEXT NOT NULL DEFAULT '{}',
+      revision INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_planning_maps_organization ON planning_maps(organization_id);
+    CREATE TABLE IF NOT EXISTS incident_members (
+      incident_id TEXT NOT NULL,
+      organization_id TEXT NOT NULL,
+      username TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (incident_id, username)
+    );
+    CREATE INDEX IF NOT EXISTS idx_incident_members_organization ON incident_members(organization_id);
+    CREATE TABLE IF NOT EXISTS incident_join_requests (
+      id TEXT PRIMARY KEY,
+      incident_id TEXT NOT NULL,
+      organization_id TEXT NOT NULL,
+      requester_username TEXT NOT NULL,
+      requester_name TEXT NOT NULL,
+      incident_name TEXT NOT NULL,
+      address TEXT NOT NULL,
+      incident_number TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      reviewed_by TEXT,
+      reviewed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_incident_join_requests_incident ON incident_join_requests(incident_id);
     CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
     CREATE TABLE IF NOT EXISTS tier2_facilities (
       id TEXT PRIMARY KEY,
@@ -149,6 +232,10 @@ export function getDb(): DbClient {
     if (!columns.some((entry) => entry.name === column)) conn.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   };
   ensureColumn("incidents", "organization_id", "TEXT NOT NULL DEFAULT 'default-org'");
+  ensureColumn("organizations", "seat_limit", "INTEGER NOT NULL DEFAULT 25");
+  ensureColumn("planning_exercises", "plan_type", "TEXT NOT NULL DEFAULT 'Tabletop Readiness Exercise'");
+  ensureColumn("planning_maps", "plan_type", "TEXT NOT NULL DEFAULT 'Planning Map'");
+  ensureColumn("planning_maps", "status", "TEXT NOT NULL DEFAULT 'Draft'");
   ensureColumn("customer_requests", "organization_id", "TEXT");
   ensureColumn("customer_requests", "reviewed_by", "TEXT");
   ensureColumn("customer_requests", "reviewed_at", "TEXT");
@@ -185,13 +272,14 @@ export function getDb(): DbClient {
     conn.exec('ALTER TABLE incidents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
   }
   _client = drizzle(conn, { schema });
+  _clientPath = databasePath;
   const count = reconcileNpgProjection(_client);
   console.log(`[db] npg projection reconciled: ${count} records`);
-  console.log(`[db] SQLite at ${SQLITE_PATH}`);
+  console.log(`[db] SQLite at ${databasePath}`);
   return _client;
 }
 
 export function getRawConnection(): Database.Database {
   // Used by init-sqlite.ts for raw DDL.
-  return new Database(SQLITE_PATH);
+  return new Database(sqlitePath());
 }
