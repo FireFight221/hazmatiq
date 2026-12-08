@@ -256,7 +256,11 @@ export function getDb(): DbClient {
   ensureColumn("customer_requests", "requester_user_id", "TEXT");
   ensureColumn("customer_requests", "priority", "TEXT NOT NULL DEFAULT 'normal'");
   ensureColumn("customer_requests", "unread", "INTEGER NOT NULL DEFAULT 1");
-  ensureColumn("customer_requests", "updated_at", "TEXT NOT NULL DEFAULT (datetime('now'))");
+  // SQLite ALTER TABLE only accepts constant defaults for a newly added
+  // column. The CREATE TABLE path can use datetime('now'), but legacy
+  // customer_requests tables need a safe constant followed by a backfill.
+  ensureColumn("customer_requests", "updated_at", "TEXT NOT NULL DEFAULT ''");
+  conn.prepare("UPDATE customer_requests SET updated_at = COALESCE(NULLIF(updated_at, ''), created_at, datetime('now')) WHERE updated_at IS NULL OR updated_at = ''").run();
   const chemicalColumns = conn.prepare("PRAGMA table_info(tier2_chemicals)").all() as Array<{ name: string }>;
   if (!chemicalColumns.some((column) => column.name === "facility_id")) {
     conn.exec("ALTER TABLE tier2_chemicals ADD COLUMN facility_id TEXT REFERENCES tier2_facilities(id) ON DELETE CASCADE");
