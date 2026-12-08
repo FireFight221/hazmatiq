@@ -609,6 +609,10 @@ app.get("/", serveHazardIdWorkspace);
 app.get("/index.html", serveHazardIdWorkspace);
 app.get("/hazard-id", serveHazardIdWorkspace);
 app.get("/chemical-id", serveHazardIdWorkspace);
+app.get("/admin-login", serveHazardIdWorkspace);
+app.get("/activate", serveHazardIdWorkspace);
+app.get("/reset-password", serveHazardIdWorkspace);
+app.get("/recover-admin-code", serveHazardIdWorkspace);
 // Open tabs poll this to detect a new deploy; never cached.
 app.get("/app-version.json", async (c) => {
   c.header("Cache-Control", "no-store");

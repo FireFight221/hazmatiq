@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import type { MiddlewareHandler, Context } from 'hono';
-import { sendOwnerActivationEmail, sendOwnerMfaCode, sendPasswordRecoveryEmail } from './email.js';
+import { sendOwnerAccessCodeRecoveryEmail, sendOwnerActivationEmail, sendOwnerMfaCode, sendPasswordRecoveryEmail } from './email.js';
 
 const derive = promisify(scrypt);
 const cookieName = 'emergenz_session';
@@ -19,11 +19,25 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const required = () => process.env.EMERGENZ_AUTH_MODE === 'required';
 const failures = new Map<string, { count: number; until: number }>();
 const recoveryAttempts = new Map<string, { count: number; until: number }>();
+const adminCodeFailures = new Map<string, { count: number; until: number }>();
+const adminCodeRecoveryAttempts = new Map<string, { count: number; until: number }>();
 const ownerMfaChallenges = new Map<string, { userId: string; codeHash: string; expiresAt: number; attempts: number }>();
 
 const normalizedUsername = (value: string) => value.trim().toLowerCase();
 const normalizedAgencyId = (value: string) => value.trim().toUpperCase();
 const userIdFor = (organizationId: string, username: string) => `usr-${hash(`${organizationId}:${normalizedUsername(username)}`).slice(0, 32)}`;
+const accessCodePattern = /^\d{10}$/;
+async function hashAccessCode(code: string) {
+  const salt = randomBytes(32).toString('hex');
+  const key = await derive(code, salt, 64) as Buffer;
+  return `${salt}:${key.toString('hex')}`;
+}
+async function matchesAccessCode(code: string, stored: string | null | undefined) {
+  const [salt, expected] = stored?.split(':') || ['0'.repeat(64), '0'.repeat(128)];
+  const actual = await derive(code, salt, 64) as Buffer;
+  const expectedBuffer = /^[a-f0-9]{128}$/.test(expected) ? Buffer.from(expected, 'hex') : Buffer.alloc(64);
+  return timingSafeEqual(actual, expectedBuffer);
+}
 const agencyCandidate = (name: string, id: string) => {
   const candidate = normalizedAgencyId(name).replace(/[^A-Z0-9]/g, '').slice(0, 20);
   return candidate.length >= 3 ? candidate : `ORG${hash(id).slice(0, 8).toUpperCase()}`;
@@ -65,14 +79,15 @@ function migrateIdentitySchema(db: Database.Database) {
         enabled INTEGER NOT NULL DEFAULT 1,
         verified_email TEXT,
         email_verified INTEGER NOT NULL DEFAULT 0,
+        admin_access_code_hash TEXT,
         UNIQUE(organization_id, normalized_username)
       )`);
-      const insert = db.prepare(`INSERT INTO app_users(user_id,username,normalized_username,display_name,password_hash,organization_id,role,plan,status,trial_ends_at,enabled,verified_email,email_verified)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const insert = db.prepare(`INSERT INTO app_users(user_id,username,normalized_username,display_name,password_hash,organization_id,role,plan,status,trial_ends_at,enabled,verified_email,email_verified,admin_access_code_hash)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
       for (const row of legacyRows) {
         const username = normalizedUsername(row.username);
         insert.run(userIdFor(row.organization_id, username), username, username, row.display_name, row.password_hash, row.organization_id,
-          row.role, row.plan, row.status, row.trial_ends_at, row.enabled, username.includes('@') ? username : null, username.includes('@') ? 1 : 0);
+          row.role, row.plan, row.status, row.trial_ends_at, row.enabled, username.includes('@') ? username : null, username.includes('@') ? 1 : 0, null);
       }
       db.exec('DROP TABLE app_users_legacy');
     })();
@@ -91,7 +106,7 @@ function database() {
     username TEXT PRIMARY KEY, display_name TEXT NOT NULL, password_hash TEXT NOT NULL,
     organization_id TEXT NOT NULL DEFAULT 'default-org', role TEXT NOT NULL DEFAULT 'commander',
     plan TEXT NOT NULL DEFAULT 'pilot', status TEXT NOT NULL DEFAULT 'active', trial_ends_at INTEGER,
-    enabled INTEGER NOT NULL DEFAULT 1);
+    enabled INTEGER NOT NULL DEFAULT 1, admin_access_code_hash TEXT);
     CREATE TABLE IF NOT EXISTS app_sessions (
     token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS account_activation_tokens (
@@ -117,10 +132,14 @@ function database() {
   ensureColumn('app_users', 'normalized_username', 'TEXT');
   ensureColumn('app_users', 'verified_email', 'TEXT');
   ensureColumn('app_users', 'email_verified', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('app_users', 'admin_access_code_hash', 'TEXT');
   ensureColumn('app_sessions', 'user_id', 'TEXT');
   ensureColumn('password_reset_tokens', 'user_id', 'TEXT');
   ensureColumn('organizations', 'agency_id', 'TEXT');
   ensureColumn('organizations', 'seat_limit', 'INTEGER NOT NULL DEFAULT 25');
+  db.exec(`CREATE TABLE IF NOT EXISTS admin_access_code_reset_tokens (
+    token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER
+  );`);
   const usersMissingIdentity = db.prepare('SELECT username,organization_id FROM app_users WHERE user_id IS NULL OR normalized_username IS NULL').all() as Array<{ username: string; organization_id: string }>;
   for (const user of usersMissingIdentity) {
     const username = normalizedUsername(user.username);
@@ -341,6 +360,85 @@ accessRoutes.post('/admin-mfa', async (c) => {
   } finally { db.close(); }
 });
 
+accessRoutes.post('/admin-code', async (c) => {
+  if (!required()) return c.json({ error: 'Account access is not enabled on this deployment' }, 409);
+  const body = await c.req.json().catch(() => null);
+  const code = typeof body?.accessCode === 'string' ? body.accessCode.trim() : '';
+  const remember = body?.remember === true;
+  const key = c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || 'unknown';
+  const now = Date.now();
+  for (const [entry, failure] of adminCodeFailures) if (failure.until < now) adminCodeFailures.delete(entry);
+  const prior = adminCodeFailures.get(key);
+  if (prior && prior.until > now && prior.count >= 5) return c.json({ error: 'Too many attempts; try again in 15 minutes' }, 429);
+  adminCodeFailures.set(key, { count: (prior?.count || 0) + 1, until: prior?.until || now + 15 * 60 * 1000 });
+  const db = database();
+  try {
+    const owner = db.prepare(`SELECT user_id AS userId,username,display_name AS displayName,status,enabled,verified_email AS verifiedEmail,email_verified AS emailVerified,admin_access_code_hash AS adminAccessCodeHash
+      FROM app_users WHERE organization_id='platform-owner' AND role='owner' AND enabled=1`).get() as {
+      userId: string; username: string; displayName: string; status: string; enabled: number; verifiedEmail: string | null; emailVerified: number; adminAccessCodeHash: string | null;
+    } | undefined;
+    const validShape = accessCodePattern.test(code);
+    const validCode = validShape && await matchesAccessCode(code, owner?.adminAccessCodeHash);
+    if (!owner || owner.status !== 'active' || !owner.verifiedEmail || !owner.emailVerified || !owner.adminAccessCodeHash || !validCode) {
+      return c.json({ error: 'Administrator access code is invalid.' }, 401);
+    }
+    adminCodeFailures.delete(key);
+    const mfaCode = String(randomBytes(4).readUInt32BE(0) % 1000000).padStart(6, '0');
+    const challengeId = randomBytes(32).toString('hex');
+    ownerMfaChallenges.set(challengeId, { userId: owner.userId, codeHash: hash(mfaCode), expiresAt: now + 10 * 60 * 1000, attempts: 0 });
+    try { await sendOwnerMfaCode(owner.verifiedEmail, owner.displayName, mfaCode); }
+    catch (error) { ownerMfaChallenges.delete(challengeId); console.error('[email] owner MFA failed', error instanceof Error ? error.message : 'unknown error'); return c.json({ error: 'Administrative verification could not be delivered.' }, 502); }
+    auditEvent(owner.username, 'owner-access-code-mfa-issued', owner.userId, { remember });
+    return c.json({ mfaRequired: true, challengeId });
+  } finally { db.close(); }
+});
+
+accessRoutes.post('/admin-code/recovery/request', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const email = typeof body?.email === 'string' ? normalizedUsername(body.email) : '';
+  const generic = { accepted: true, message: 'If the Platform Owner account exists, an access-code recovery link has been sent.' };
+  if (!/^[a-z0-9._@+-]{3,120}$/.test(email)) return c.json(generic, 202);
+  const address = createHash('sha256').update(c.req.header('x-forwarded-for') || c.req.header('x-real-ip') || 'unknown').digest('hex').slice(0, 32);
+  const key = `${address}:${email}`; const now = Date.now(); const prior = adminCodeRecoveryAttempts.get(key);
+  if (prior && prior.until > now && prior.count >= 3) return c.json(generic, 202);
+  adminCodeRecoveryAttempts.set(key, { count: (prior?.count || 0) + 1, until: prior?.until || now + 15 * 60 * 1000 });
+  const db = database();
+  try {
+    const owner = db.prepare(`SELECT user_id AS userId,display_name AS displayName,verified_email AS verifiedEmail,email_verified AS emailVerified,status,enabled
+      FROM app_users WHERE organization_id='platform-owner' AND role='owner' AND verified_email=? AND email_verified=1`).get(email) as {
+      userId: string; displayName: string; verifiedEmail: string | null; emailVerified: number; status: string; enabled: number;
+    } | undefined;
+    if (!owner || !owner.enabled || owner.status !== 'active' || !owner.verifiedEmail || !owner.emailVerified) return c.json(generic, 202);
+    const token = randomBytes(32).toString('hex');
+    db.prepare('UPDATE admin_access_code_reset_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL').run(now, owner.userId);
+    db.prepare('INSERT INTO admin_access_code_reset_tokens(token_hash,user_id,expires_at) VALUES(?,?,?)').run(hash(token), owner.userId, now + activationMs);
+    try { await sendOwnerAccessCodeRecoveryEmail(owner.verifiedEmail, owner.displayName, token); auditEvent('system-owner-recovery', 'owner-access-code-recovery-issued', owner.userId); }
+    catch (error) { db.prepare('UPDATE admin_access_code_reset_tokens SET used_at=? WHERE token_hash=?').run(Date.now(), hash(token)); console.error('[email] owner access-code recovery failed', error instanceof Error ? error.message : 'unknown error'); }
+    return c.json(generic, 202);
+  } finally { db.close(); }
+});
+
+accessRoutes.post('/admin-code/recovery/complete', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const token = typeof body?.token === 'string' ? body.token.trim().toLowerCase() : '';
+  const accessCode = typeof body?.accessCode === 'string' ? body.accessCode.trim() : '';
+  const confirmAccessCode = typeof body?.confirmAccessCode === 'string' ? body.confirmAccessCode.trim() : '';
+  if (!/^[a-f0-9]{64}$/.test(token) || !accessCodePattern.test(accessCode) || accessCode !== confirmAccessCode) return c.json({ error: 'A valid matching 10-digit administrator access code is required.' }, 400);
+  const db = database();
+  try {
+    const row = db.prepare('SELECT user_id AS userId,expires_at AS expiresAt,used_at AS usedAt FROM admin_access_code_reset_tokens WHERE token_hash=?').get(hash(token)) as { userId: string; expiresAt: number; usedAt: number | null } | undefined;
+    if (!row || row.usedAt || row.expiresAt <= Date.now()) return c.json({ error: 'Recovery link is invalid or expired.' }, 400);
+    const codeHash = await hashAccessCode(accessCode);
+    db.transaction(() => {
+      db.prepare("UPDATE app_users SET admin_access_code_hash=?,status='active',enabled=1 WHERE user_id=? AND organization_id='platform-owner' AND role='owner'").run(codeHash, row.userId);
+      db.prepare('DELETE FROM app_sessions WHERE user_id=?').run(row.userId);
+      db.prepare('UPDATE admin_access_code_reset_tokens SET used_at=? WHERE token_hash=?').run(Date.now(), hash(token));
+    })();
+    auditEvent('system-owner-recovery', 'owner-access-code-recovery-completed', row.userId);
+    return c.json({ accessCodeReset: true });
+  } finally { db.close(); }
+});
+
 accessRoutes.post('/recovery/request', async (c) => {
   const body = await c.req.json().catch(() => null);
   const requestedEmail = typeof body?.email === 'string' ? normalizedUsername(body.email) : '';
@@ -448,6 +546,28 @@ accessRoutes.post('/password', async (c) => {
   } finally { db.close(); }
 });
 
+accessRoutes.post('/admin-code/change', async (c) => {
+  if (!required()) return c.json({ error: 'Account access is not enabled on this deployment' }, 409);
+  const account = session(getCookie(c, cookieName));
+  if (!account || account.role !== 'owner' || account.organizationId !== 'platform-owner') return c.json({ error: 'Platform Owner authorization required' }, 403);
+  if (c.req.header('X-EMERGENZ-CSRF') !== account.csrf) return c.json({ error: 'Session verification required' }, 403);
+  const body = await c.req.json().catch(() => null);
+  const currentCode = typeof body?.currentAccessCode === 'string' ? body.currentAccessCode.trim() : '';
+  const nextCode = typeof body?.accessCode === 'string' ? body.accessCode.trim() : '';
+  const confirmCode = typeof body?.confirmAccessCode === 'string' ? body.confirmAccessCode.trim() : '';
+  if (!accessCodePattern.test(currentCode) || !accessCodePattern.test(nextCode) || nextCode !== confirmCode) return c.json({ error: 'Use matching 10-digit administrator access codes.' }, 400);
+  const db = database();
+  try {
+    const row = db.prepare("SELECT admin_access_code_hash AS adminAccessCodeHash FROM app_users WHERE user_id=? AND role='owner' AND organization_id='platform-owner' AND enabled=1").get(account.userId) as { adminAccessCodeHash: string | null } | undefined;
+    if (!row || !await matchesAccessCode(currentCode, row.adminAccessCodeHash)) return c.json({ error: 'Current administrator access code is incorrect.' }, 401);
+    db.prepare('UPDATE app_users SET admin_access_code_hash=? WHERE user_id=?').run(await hashAccessCode(nextCode), account.userId);
+    db.prepare('DELETE FROM app_sessions WHERE user_id=?').run(account.userId);
+    auditEvent(account.username, 'owner-access-code-changed', account.userId);
+    deleteCookie(c, cookieName, { path: '/api' });
+    return c.json({ accessCodeChanged: true, signedOut: true });
+  } finally { db.close(); }
+});
+
 accessRoutes.patch('/username', async (c) => {
   if (!required()) return c.json({ error: 'Account access is not enabled on this deployment' }, 409);
   const account = session(getCookie(c, cookieName));
@@ -469,14 +589,27 @@ accessRoutes.patch('/username', async (c) => {
     } finally { db.close(); }
 });
 
+accessRoutes.get('/activation-info', (c) => {
+  const token = (c.req.query('token') || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(token)) return c.json({ valid: false }, 400);
+  const db = database();
+  try {
+    const activation = db.prepare('SELECT request_id AS requestId,expires_at AS expiresAt,used_at AS usedAt FROM account_activation_tokens WHERE token_hash=?').get(hash(token)) as { requestId: string; expiresAt: number; usedAt: number | null } | undefined;
+    if (!activation || activation.usedAt || activation.expiresAt <= Date.now()) return c.json({ valid: false }, 400);
+    return c.json({ valid: true, owner: activation.requestId.startsWith('owner-bootstrap:') });
+  } finally { db.close(); }
+});
+
 accessRoutes.post('/activate', async (c) => {
   const body = await c.req.json().catch(() => null);
   const token = typeof body?.token === 'string' ? body.token.trim().toLowerCase() : '';
   const displayName = typeof body?.displayName === 'string' ? body.displayName.trim() : '';
   const requestedUsername = typeof body?.username === 'string' ? normalizedUsername(body.username) : '';
   const password = typeof body?.password === 'string' ? body.password : '';
-  if (!/^[a-f0-9]{64}$/.test(token) || !displayName || displayName.length > 120 || password.length < 14 || password.length > 256) {
-    return c.json({ error: 'A valid activation token, display name, and 14–256 character password are required.' }, 400);
+  const accessCode = typeof body?.accessCode === 'string' ? body.accessCode.trim() : '';
+  const confirmAccessCode = typeof body?.confirmAccessCode === 'string' ? body.confirmAccessCode.trim() : '';
+  if (!/^[a-f0-9]{64}$/.test(token) || !displayName || displayName.length > 120) {
+    return c.json({ error: 'A valid activation token and display name are required.' }, 400);
   }
   const db = database();
   try {
@@ -489,21 +622,28 @@ accessRoutes.post('/activate', async (c) => {
     const now = Date.now();
     if (!activation || activation.usedAt || activation.expiresAt <= now) return c.json({ error: 'Activation link is invalid or expired.' }, 400);
     const isOwnerActivation = activation.requestId.startsWith('owner-bootstrap:');
+    if (isOwnerActivation && (!accessCodePattern.test(accessCode) || accessCode !== confirmAccessCode)) {
+      return c.json({ error: 'Choose and confirm a 10-digit administrator access code.' }, 400);
+    }
+    if (!isOwnerActivation && (password.length < 14 || password.length > 256)) {
+      return c.json({ error: 'A 14–256 character password is required.' }, 400);
+    }
     const activatedUsername = requestedUsername || normalizedUsername(activation.username);
     if (!/^[a-z0-9._@+-]{3,120}$/.test(activatedUsername)) return c.json({ error: 'Use a valid username for this agency.' }, 400);
-    const salt = randomBytes(32).toString('hex');
-    const key = await derive(password, salt, 64) as Buffer;
+    const passwordSalt = randomBytes(32).toString('hex');
+    const passwordKey = await derive(isOwnerActivation ? randomBytes(32).toString('hex') : password, passwordSalt, 64) as Buffer;
+    const adminAccessCodeHash = isOwnerActivation ? await hashAccessCode(accessCode) : null;
     db.transaction(() => {
       const existing = db.prepare('SELECT user_id FROM app_users WHERE organization_id=? AND normalized_username=?').get(activation.organizationId, activatedUsername);
       if (existing) throw new Error('ACCOUNT_EXISTS');
       db.prepare('INSERT OR IGNORE INTO organizations(id,name,plan,status,trial_ends_at) VALUES(?,?,?,?,?)')
         .run(activation.organizationId, isOwnerActivation ? 'EMERGENZ Platform' : activation.organizationId, isOwnerActivation ? 'commander' : 'commander_trial', 'active', isOwnerActivation ? null : activation.trialEndsAt);
       ensureAgencyId(db, activation.organizationId, isOwnerActivation ? 'EMERGENZ Platform' : activation.organizationId);
-      db.prepare(`INSERT INTO app_users(user_id,username,normalized_username,display_name,password_hash,organization_id,role,plan,status,trial_ends_at,verified_email,email_verified)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(userIdFor(activation.organizationId, activatedUsername), activatedUsername, activatedUsername, displayName || activation.requestedDisplayName, `${salt}:${key.toString('hex')}`,
+      db.prepare(`INSERT INTO app_users(user_id,username,normalized_username,display_name,password_hash,organization_id,role,plan,status,trial_ends_at,verified_email,email_verified,admin_access_code_hash)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(userIdFor(activation.organizationId, activatedUsername), activatedUsername, activatedUsername, displayName || activation.requestedDisplayName, `${passwordSalt}:${passwordKey.toString('hex')}`,
         activation.organizationId, isOwnerActivation ? 'owner' : 'commander', isOwnerActivation ? 'commander' : 'commander_trial', 'active', isOwnerActivation ? null : activation.trialEndsAt,
         isOwnerActivation ? (activatedUsername.includes('@') ? activatedUsername : activation.username) : (activation.username.includes('@') ? normalizedUsername(activation.username) : null),
-        isOwnerActivation || activation.username.includes('@') ? 1 : 0);
+        isOwnerActivation || activation.username.includes('@') ? 1 : 0, adminAccessCodeHash);
       db.prepare('UPDATE account_activation_tokens SET used_at=? WHERE token_hash=?').run(now, activation.tokenHash);
       if (!isOwnerActivation) db.prepare(`UPDATE customer_requests SET status='account_activated', activation_username=? WHERE id=?`).run(activatedUsername, activation.requestId);
     })();
