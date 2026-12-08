@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appVersion, offlineWorker, stampBuild } from './pwa.js';
-import { accessGuard, accessRoutes, accountForRequest, approveCustomerRequest, denyCustomerRequest, listAllOrganizationAccounts, listOrganizationAccounts, listOrganizations, listSecurityAuditEvents, ownerForRequest, updateAnyOrganizationAccount, updateOrganizationAccount, updateOrganizationRecord } from './access.js';
+import { accessGuard, accessRoutes, accountForRequest, approveCustomerRequest, auditEvent, denyCustomerRequest, listAllOrganizationAccounts, listOrganizationAccounts, listOrganizations, listSecurityAuditEvents, ownerForRequest, updateAnyOrganizationAccount, updateOrganizationAccount, updateOrganizationRecord } from './access.js';
 // Hono REST API for the Hazmat Response Support backend.
 //
 // Routes:
@@ -406,6 +406,112 @@ app.get("/api/admin/audit", (c) => {
   return c.json({ events: listSecurityAuditEvents(Number(c.req.query("limit") || 200)) });
 });
 
+// Support is a persisted, tenant-scoped record rather than an email-only
+// workflow. Email delivery is best-effort after the database commit so a
+// Resend outage never loses the customer's request or creates a duplicate.
+const supportCategories = ["Technical Issue", "Account or Login Assistance", "Feature Question", "Subscription or Billing", "Feature Request or Suggestion", "Other"] as const;
+const supportStatuses = ["new", "in_progress", "awaiting_customer", "resolved", "archived"] as const;
+const supportPriorities = ["low", "normal", "high"] as const;
+function supportText(value: unknown, max: number) { return typeof value === "string" ? value.trim().slice(0, max) : ""; }
+function supportReference() { return `SUP-${new Date().getUTCFullYear()}-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`; }
+function supportRequestVisibleTo(account: ReturnType<typeof accountForRequest>, request: { requesterUserId: string | null; organizationId: string | null }) {
+  // A customer may review only requests they created. Organization membership
+  // is not enough: support records can contain account, billing, or incident
+  // context that must not be disclosed to another agency member.
+  return Boolean(account && (account.role === "owner" || request.requesterUserId === account.userId));
+}
+
+app.get("/api/support/requests", (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const db = getDb();
+  const rows = account.role === "owner"
+    ? db.select().from(schema.customerRequests).where(eq(schema.customerRequests.requestType, "support")).orderBy(desc(schema.customerRequests.updatedAt)).all()
+    : db.select().from(schema.customerRequests).where(and(eq(schema.customerRequests.requestType, "support"), eq(schema.customerRequests.requesterUserId, account.userId))).orderBy(desc(schema.customerRequests.updatedAt)).all();
+  return c.json({ requests: rows.map((request) => ({ ...request, message: undefined })) });
+});
+
+app.post("/api/support/requests", async (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const name = supportText(body?.name, 120) || account.displayName;
+  const organization = supportText(body?.organization, 160) || account.agencyName || account.organizationId;
+  const email = supportText(body?.email, 254).toLowerCase() || account.verifiedEmail || "";
+  const category = supportText(body?.category, 80);
+  const subject = supportText(body?.subject, 180);
+  const description = supportText(body?.description, 8_000);
+  if (!email || !category || !supportCategories.includes(category as typeof supportCategories[number]) || !subject || !description) return c.json({ error: "Complete the support category, subject, and description." }, 400);
+  const fingerprint = requestFingerprint({ requestType: "support", email, organization, message: `${subject}\n${description}` });
+  const idempotencyKey = `support:${account.userId}:${fingerprint}`;
+  const db = getDb();
+  const prior = db.select().from(schema.customerRequests).where(eq(schema.customerRequests.idempotencyKey, idempotencyKey)).get();
+  if (prior) return c.json({ request: { reference: prior.id, status: prior.status }, duplicate: true }, 200);
+  const id = randomUUID(); const reference = supportReference();
+  db.insert(schema.customerRequests).values({ id: reference, requestType: "support", name, email, organization, phone: "", message: `${subject}\n\n${description}`, source: "authenticated-support", idempotencyKey, status: "new", organizationId: account.organizationId, requesterUserId: account.userId, priority: "normal", unread: 1, updatedAt: new Date().toISOString() }).run();
+  db.insert(schema.supportMessages).values({ id, requestId: reference, authorType: "customer", authorUserId: account.userId, body: description, privateNote: 0 }).run();
+  let emailStatus = "not_configured";
+  try {
+    const delivery = await sendCustomerRequestEmails({ id: reference, requestType: "support", name, email, organization, phone: "", message: `${subject}\n\n${description}`, source: "authenticated-support" });
+    emailStatus = delivery.errors.length ? "delivery_failed" : delivery.configured ? "sent" : "not_configured";
+  } catch { emailStatus = "delivery_failed"; }
+  auditEvent(account.username, "support-request-created", reference, { organizationId: account.organizationId, category });
+  return c.json({ request: { reference, status: "new", emailStatus }, message: "SUPPORT REQUEST RECEIVED" }, 202);
+});
+
+app.get("/api/support/requests/:requestId", (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const request = getDb().select().from(schema.customerRequests).where(and(eq(schema.customerRequests.id, c.req.param("requestId")), eq(schema.customerRequests.requestType, "support"))).get();
+  if (!request || !supportRequestVisibleTo(account, request)) return c.json({ error: "Support request not found" }, 404);
+  const messages = getDb().select().from(schema.supportMessages).where(eq(schema.supportMessages.requestId, request.id)).orderBy(asc(schema.supportMessages.createdAt)).all().filter((message) => account.role === "owner" || !message.privateNote);
+  return c.json({ request: { ...request, message: undefined }, messages });
+});
+
+app.post("/api/support/requests/:requestId/messages", async (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const db = getDb();
+  const request = db.select().from(schema.customerRequests).where(and(eq(schema.customerRequests.id, c.req.param("requestId")), eq(schema.customerRequests.requestType, "support"))).get();
+  if (!request || !supportRequestVisibleTo(account, request)) return c.json({ error: "Support request not found" }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const message = supportText(body?.message, 8_000); const privateNote = account.role === "owner" && body?.privateNote === true;
+  if (!message) return c.json({ error: "A message is required." }, 400);
+  db.insert(schema.supportMessages).values({ id: randomUUID(), requestId: request.id, authorType: privateNote ? "owner_private" : account.role === "owner" ? "owner" : "customer", authorUserId: account.userId, body: message, privateNote: privateNote ? 1 : 0 }).run();
+  db.update(schema.customerRequests).set({ status: privateNote ? request.status : account.role === "owner" ? "awaiting_customer" : "new", unread: account.role === "owner" ? 0 : 1, updatedAt: new Date().toISOString() }).where(eq(schema.customerRequests.id, request.id)).run();
+  auditEvent(account.username, privateNote ? "support-private-note-added" : "support-message-added", request.id);
+  return c.json({ saved: true });
+});
+
+app.patch("/api/support/requests/:requestId", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Platform Owner authorization required" }, 403);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const status = typeof body?.status === "string" && supportStatuses.includes(body.status as typeof supportStatuses[number]) ? body.status : undefined;
+  const priority = typeof body?.priority === "string" && supportPriorities.includes(body.priority as typeof supportPriorities[number]) ? body.priority : undefined;
+  if (!status && !priority) return c.json({ error: "Provide a valid status or priority." }, 400);
+  const updated = getDb().update(schema.customerRequests).set({ ...(status ? { status } : {}), ...(priority ? { priority } : {}), unread: 0, updatedAt: new Date().toISOString() }).where(and(eq(schema.customerRequests.id, c.req.param("requestId")), eq(schema.customerRequests.requestType, "support"))).run();
+  if (!updated.changes) return c.json({ error: "Support request not found" }, 404);
+  auditEvent(owner.username, "support-request-updated", c.req.param("requestId"), { status, priority });
+  return c.json({ updated: true });
+});
+
+app.get("/api/admin/dashboard", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  const db = getDb();
+  const support = db.select().from(schema.customerRequests).where(eq(schema.customerRequests.requestType, "support")).orderBy(desc(schema.customerRequests.updatedAt)).all();
+  const requests = db.select().from(schema.customerRequests).orderBy(desc(schema.customerRequests.createdAt)).all();
+  const organizations = listOrganizations() as Array<{ id: string; name: string; agencyId: string | null; plan: string; status: string; seatLimit: number; trialEndsAt: number | null }>;
+  const accounts = listAllOrganizationAccounts() as Array<{ role: string; plan: string }>;
+  const audit = listSecurityAuditEvents(200);
+  return c.json({
+    attention: { requests: requests.filter((item) => ["received", "notified", "approved", "new"].includes(item.status)).length, support: support.filter((item) => item.unread).length, expiringTrials: organizations.filter((item) => item.trialEndsAt && item.trialEndsAt > Date.now() && item.trialEndsAt < Date.now() + 7 * 86400000).length },
+    overview: { agencies: organizations.filter((item) => item.id !== "platform-owner").length, accounts: accounts.filter((item) => item.role !== "owner").length, activeTrials: organizations.filter((item) => item.plan === "commander_trial" && item.status === "active").length, pilotPartners: accounts.filter((item) => item.plan === "pilot").length },
+    requests: requests.slice(0, 100), support: support.slice(0, 100), organizations, accounts: accounts.slice(0, 200), audit, health: { application: "Operational", database: "Operational", authentication: "Operational", email: process.env.RESEND_API_KEY ? "Configured" : "Not Configured", synchronization: "Operational", version: (await appVersion(publicDirectory)).commit },
+  });
+});
+
 // ─── Preparedness workspaces ────────────────────────────────────────────
 // Planning data is deliberately separate from incidents. A saved plan,
 // exercise, or map can be reused by an agency without changing live command
@@ -600,7 +706,12 @@ app.use("/service-worker.js", async (c, next) => { c.header("Cache-Control", "no
 const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDirectory = path.join(serverDirectory, "public");
 const publicIndexPath = path.join(publicDirectory, "index.html");
+const adminIndexPath = path.join(publicDirectory, "admin.html");
 const serveHazardIdWorkspace = async (c: Context) => {
+  if (new URL(c.req.url).hostname.toLowerCase().startsWith("admin.")) {
+    c.header("Cache-Control", "no-store");
+    return c.html(await readFile(adminIndexPath, "utf8"));
+  }
   const { build } = await appVersion(publicDirectory);
   c.header("Cache-Control", "no-cache");
   return c.html(stampBuild(await readFile(publicIndexPath, "utf8"), build));
@@ -609,6 +720,8 @@ app.get("/", serveHazardIdWorkspace);
 app.get("/index.html", serveHazardIdWorkspace);
 app.get("/hazard-id", serveHazardIdWorkspace);
 app.get("/chemical-id", serveHazardIdWorkspace);
+app.get("/admin", async (c) => { c.header("Cache-Control", "no-store"); return c.html(await readFile(adminIndexPath, "utf8")); });
+app.get("/admin/", async (c) => { c.header("Cache-Control", "no-store"); return c.html(await readFile(adminIndexPath, "utf8")); });
 app.get("/admin-login", serveHazardIdWorkspace);
 app.get("/activate", serveHazardIdWorkspace);
 app.get("/reset-password", serveHazardIdWorkspace);

@@ -203,6 +203,17 @@ export function getDb(): DbClient {
       activation_username TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS support_messages (
+      id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL,
+      author_type TEXT NOT NULL,
+      author_user_id TEXT,
+      body TEXT NOT NULL,
+      private_note INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_support_messages_request ON support_messages(request_id);
+    CREATE INDEX IF NOT EXISTS idx_support_messages_created ON support_messages(created_at);
     CREATE INDEX IF NOT EXISTS idx_customer_requests_email ON customer_requests(email);
     CREATE INDEX IF NOT EXISTS idx_customer_requests_created ON customer_requests(created_at);
     CREATE TABLE IF NOT EXISTS email_deliveries (
@@ -242,6 +253,10 @@ export function getDb(): DbClient {
   ensureColumn("customer_requests", "denial_reason", "TEXT");
   ensureColumn("customer_requests", "trial_ends_at", "INTEGER");
   ensureColumn("customer_requests", "activation_username", "TEXT");
+  ensureColumn("customer_requests", "requester_user_id", "TEXT");
+  ensureColumn("customer_requests", "priority", "TEXT NOT NULL DEFAULT 'normal'");
+  ensureColumn("customer_requests", "unread", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn("customer_requests", "updated_at", "TEXT NOT NULL DEFAULT (datetime('now'))");
   const chemicalColumns = conn.prepare("PRAGMA table_info(tier2_chemicals)").all() as Array<{ name: string }>;
   if (!chemicalColumns.some((column) => column.name === "facility_id")) {
     conn.exec("ALTER TABLE tier2_chemicals ADD COLUMN facility_id TEXT REFERENCES tier2_facilities(id) ON DELETE CASCADE");

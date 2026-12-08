@@ -152,6 +152,39 @@
       if (status) status.textContent = `Owner administration refreshed · ${new Date().toLocaleTimeString()}. Customer passwords, raw tokens, and secrets are never displayed.`;
     } catch { if (status) status.textContent = 'Administrative data could not be refreshed. No access was granted or changed.'; }
   }
+  function openSupportDialog() {
+    if (!account) { void signIn(); return; }
+    const existing = document.querySelector('.em-support-dialog');
+    if (existing) { existing.showModal(); return; }
+    const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog em-support-dialog';
+    dialog.innerHTML = '<form method="dialog"><h2>Help &amp; Support</h2><p class="em-support-notice">Submit a support request or review your requests. This is not a real-time emergency or dispatch service.</p><div class="em-support-facts"></div><label>Category<select name="category" required><option value="">Select a category</option><option>Technical Issue</option><option>Account or Login Assistance</option><option>Feature Question</option><option>Subscription or Billing</option><option>Feature Request or Suggestion</option><option>Other</option></select></label><label>Subject<input name="subject" maxlength="180" required></label><label>Description<textarea name="description" rows="6" maxlength="8000" required></textarea></label><p class="em-support-status" role="status" aria-live="polite"></p><div class="em-support-history"><h3>My Support Requests</h3><div data-support-history>Loading…</div></div><div class="em-support-actions"><button type="button" data-support-submit class="primary-btn">Submit Support Request</button><button type="button" data-support-close class="ghost-btn">Close</button></div></form>';
+    document.body.append(dialog);
+    const form = dialog.querySelector('form'); const statusNote = dialog.querySelector('.em-support-status'); const history = dialog.querySelector('[data-support-history]');
+    const facts = dialog.querySelector('.em-support-facts');
+    facts.textContent = `${account.displayName || 'Account'} · ${account.agencyName || account.organizationId || 'Agency'} · ${account.verifiedEmail || 'Verified email unavailable'}`;
+    const loadHistory = async () => {
+      try {
+        const response = await nativeFetch('/api/support/requests', { headers: { 'X-EMERGENZ-CSRF': account?.csrf || '' }, cache: 'no-store' });
+        const data = response.ok ? await response.json() : { requests: [] }; history.replaceChildren();
+        const requests = Array.isArray(data.requests) ? data.requests : [];
+        if (!requests.length) { history.textContent = 'No support requests yet.'; return; }
+        requests.slice(0, 20).forEach((request) => { const row = document.createElement('div'); row.className = 'em-support-history-row'; const reference = document.createElement('strong'); reference.textContent = request.id || 'Support request'; const detail = document.createElement('span'); detail.textContent = `${request.status || 'new'} · ${request.updatedAt ? new Date(request.updatedAt).toLocaleString() : 'recently updated'}`; row.append(reference, detail); history.append(row); });
+      } catch { history.textContent = 'Support history is unavailable. Try again when connected.'; }
+    };
+    dialog.querySelector('[data-support-submit]').addEventListener('click', async () => {
+      const button = dialog.querySelector('[data-support-submit]'); button.disabled = true; statusNote.textContent = '';
+      try {
+        const response = await nativeFetch('/api/support/requests', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-EMERGENZ-CSRF': account?.csrf || '' }, body: JSON.stringify({ name: account.displayName, organization: account.agencyName || account.organizationId, email: account.verifiedEmail, category: form.elements.category.value, subject: form.elements.subject.value, description: form.elements.description.value }) });
+        const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Support request could not be saved.');
+        statusNote.textContent = `${data.message || 'SUPPORT REQUEST RECEIVED'} · Reference ${data.request?.reference || 'saved'}.`;
+        form.reset(); await loadHistory();
+      } catch (error) { statusNote.textContent = error instanceof Error ? error.message : 'Support request could not be saved.'; }
+      finally { button.disabled = false; }
+    });
+    dialog.querySelector('[data-support-close]').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.showModal(); void loadHistory();
+  }
   async function signIn() {
     await domReady;
     if (!login) {
@@ -360,13 +393,16 @@
       else window.alert('Use your browser’s Install App or Add to Home Screen option. On iPhone/iPad, open Share, then Add to Home Screen.');
     });
     updateButton = document.createElement('button'); updateButton.type = 'button'; updateButton.hidden = true; updateButton.className = 'em-platform-update'; updateButton.textContent = 'Update Available · Tap to Install'; updateButton.setAttribute('aria-label', 'A new EMERGENZ version is available. Install the update and reload.');
-    const settingsButton = document.createElement('button'); settingsButton.type = 'button'; settingsButton.className = 'em-platform-settings-link'; settingsButton.textContent = 'Details'; settingsButton.setAttribute('aria-label', 'Open connection and app settings');
-    settingsButton.addEventListener('click', () => { window.HazMatIQ?.showView?.('settings'); document.getElementById('platform-settings-title')?.scrollIntoView({ block: 'nearest' }); });
+    const settingsButton = document.createElement('button'); settingsButton.type = 'button'; settingsButton.className = 'em-platform-settings-link'; settingsButton.textContent = 'Help & Support'; settingsButton.setAttribute('aria-label', 'Open Help and Support');
+    settingsButton.addEventListener('click', () => openSupportDialog());
     postponeButton = document.createElement('button'); postponeButton.type = 'button'; postponeButton.hidden = true; postponeButton.className = 'em-platform-postpone'; postponeButton.textContent = 'Postpone';
     postponeButton.setAttribute('aria-label', 'Postpone the automatic update for 30 minutes');
     postponeButton.addEventListener('click', () => { stopCountdown(); updatePostponedUntil = Date.now() + 30 * 60 * 1000; draw(); });
     updateButton.addEventListener('click', () => requestUpdate(true));
-    bar.append(status, warning, conflictButton, updateButton, postponeButton, settingsButton); document.body.prepend(bar); mountSettingsControls(); draw();
+    bar.append(status, warning, conflictButton, updateButton, postponeButton, settingsButton); document.body.prepend(bar); mountSettingsControls();
+    const settingsSupportButton = typeof document.getElementById === 'function' ? document.getElementById('settings-open-support') : null;
+    settingsSupportButton?.addEventListener('click', () => openSupportDialog());
+    draw();
     // Long-running scene tabs never reload on their own: check for a new deploy
     // shortly after load, every 5 minutes, when the tab is shown again and when
     // the device comes back online.
