@@ -49,7 +49,7 @@ html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar-spacer{vis
 
 /* Authentication landing page: no operational chrome is visible before sign-in. */
 html.em-auth-pending { min-height:100%; overflow:hidden; background:#061827 url('/assets/emergenz-smoke-background-v2.webp') center/cover fixed no-repeat; }
-html.em-auth-pending body { min-height:100vh; overflow:hidden; background:transparent; }
+html.em-auth-pending body { min-height:100vh; overflow:hidden; background:transparent!important; }
 html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar,html.em-auth-pending .em-platform-bar-spacer { display:none!important; visibility:hidden; }
 .em-platform-auth-page { inset:0; width:100vw; max-width:none; height:100vh; max-height:none; margin:0; padding:0; border:0; border-radius:0; background:transparent; color:#f4f7fa; overflow:hidden; }
 .em-platform-auth-page::backdrop { background:transparent; }
