@@ -47,24 +47,44 @@ html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar-spacer{vis
 .em-platform-settings button:disabled{opacity:.55;cursor:not-allowed}
 @media (max-width:480px){.em-platform-bar[data-updating="countdown"] .em-platform-settings-link{display:none}.em-platform-bar[data-updating="countdown"]{gap:6px}}
 
-/* Authentication landing page: the operational shell remains inaccessible until sign-in. */
-html.em-auth-pending { min-height:100%; overflow:auto; }
-html.em-auth-pending body { min-height:100vh; overflow:auto; }
-.em-platform-auth-page { inset:0; width:100vw; max-width:none; height:100vh; max-height:none; margin:0; padding:0; border:0; border-radius:0; background:transparent; color:#f4f7fa; overflow:auto; }
+/* Authentication landing page: no operational chrome is visible before sign-in. */
+html.em-auth-pending { min-height:100%; overflow:hidden; background:#061827 url('/assets/emergenz-smoke-background-v2.webp') center/cover fixed no-repeat; }
+html.em-auth-pending body { min-height:100vh; overflow:hidden; background:transparent; }
+html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar,html.em-auth-pending .em-platform-bar-spacer { display:none!important; visibility:hidden; }
+.em-platform-auth-page { inset:0; width:100vw; max-width:none; height:100vh; max-height:none; margin:0; padding:0; border:0; border-radius:0; background:transparent; color:#f4f7fa; overflow:hidden; }
 .em-platform-auth-page::backdrop { background:transparent; }
-.em-platform-auth-shell { box-sizing:border-box; min-height:100vh; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:clamp(12px,2.4vh,24px); padding:clamp(24px,6vh,68px) 18px 24px; }
-.em-platform-auth-logo { display:block; width:min(620px,82vw); max-height:clamp(90px,17vh,180px); object-fit:contain; filter:drop-shadow(0 9px 18px rgba(0,0,0,.52)); }
-.em-platform-login-card { box-sizing:border-box; width:min(520px,94vw); padding:clamp(20px,3vw,30px) clamp(20px,4vw,38px); border:1px solid rgba(212,175,55,.8); border-radius:10px; background:linear-gradient(145deg,rgba(11,36,57,.98),rgba(5,24,40,.97)); box-shadow:0 18px 60px rgba(0,0,0,.5), inset 0 1px rgba(255,255,255,.06); }
-.em-platform-login-card form { display:grid; gap:10px; }
-.em-platform-login-card h1 { margin:0; color:#d7b34a; font:700 clamp(24px,3vw,32px)/1.15 Arial,sans-serif; letter-spacing:.02em; text-align:center; }
-.em-platform-login-card p { margin:0 0 2px; text-align:center; }
-.em-platform-login-card label { margin:0; }
-.em-platform-login-card label span { color:#b9c9d7; font-size:.82em; font-weight:400; }
-.em-platform-login-card > form > button[type="submit"] { width:100%; min-height:46px; margin:4px 0 0; background:linear-gradient(180deg,#e4c15b,#b98a1d); border-color:#f3d270; color:#071827; font-size:16px; box-shadow:0 5px 14px rgba(0,0,0,.26); }
-.em-platform-login-card .em-platform-recovery { margin:0 auto!important; }
+.em-platform-auth-shell { box-sizing:border-box; min-height:100vh; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:clamp(12px,2vh,22px); padding:clamp(16px,3vh,38px) 18px 20px; }
+.em-platform-auth-logo { display:block; width:min(1100px,86vw); height:auto; max-height:clamp(120px,24vh,220px); object-fit:contain; filter:drop-shadow(0 10px 20px rgba(0,0,0,.58)); }
+.em-platform-login-card { box-sizing:border-box; width:min(980px,calc(100vw - 36px)); min-height:320px; padding:18px clamp(28px,4vw,52px); border:1px solid #d4af37; border-radius:10px; background:linear-gradient(145deg,rgba(11,36,57,.98),rgba(5,24,40,.97)); box-shadow:0 18px 60px rgba(0,0,0,.52),inset 0 1px rgba(255,255,255,.08); }
+.em-platform-login-card form { display:grid; align-content:center; gap:10px; min-height:0; }
+.em-platform-login-card h1 { margin:0 0 2px; color:transparent; background:linear-gradient(105deg,#9d7620 0%,#f7e6a0 22%,#fff8cf 42%,#d4af37 59%,#8d6519 100%); background-clip:text;-webkit-background-clip:text; font:900 clamp(36px,3.1vw,44px)/1 var(--hazmatiq-font-heading,"Bahnschrift Condensed","Arial Narrow",sans-serif); letter-spacing:.045em; text-align:center; text-transform:uppercase; }
+.em-platform-login-card p { margin:0; text-align:center; }
+.em-platform-credential-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; align-items:start; }
+.em-platform-login-card label { display:flex; flex-direction:column; gap:6px; margin:0; color:#f4f7fa; font:800 15px/1.1 var(--hazmatiq-font-body,"Arial Narrow",Arial,sans-serif); letter-spacing:.035em; }
+.em-platform-login-card label > span:not(.em-platform-input-wrap) { color:#f4f7fa; font-size:1em; font-weight:800; letter-spacing:.035em; }
+.em-platform-label-line { display:block; height:16px; color:#f4f7fa; }
+.em-platform-label-line em { color:#b9c9d7; font-size:.8em; font-style:normal; font-weight:500; letter-spacing:0; }
+.em-platform-login-card input { width:100%; height:48px; min-height:48px; box-sizing:border-box; margin:0; padding:0 14px; border:1px solid #a8bccd; border-radius:5px; background:#f4f7fa; color:#0b1f33; font:600 16px/48px var(--hazmatiq-font-body,"Arial Narrow",Arial,sans-serif); }
+.em-platform-login-card input:focus { outline:3px solid rgba(243,210,112,.45); outline-offset:1px; border-color:#f3d270; }
+.em-platform-input-wrap { position:relative; display:block; width:100%; }
+.em-platform-input-wrap input { padding-right:48px; }
+.em-platform-password-toggle { position:absolute; top:50%; right:8px; width:32px; height:32px; margin:0!important; padding:5px!important; transform:translateY(-50%); background:transparent!important; border:0!important; color:#31536d!important; }
+.em-platform-password-toggle svg { display:block; width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.8; }
+.em-platform-remember { flex-direction:row!important; align-items:center; justify-content:center; gap:8px; color:#e4edf4!important; font-size:14px!important; letter-spacing:0!important; }
+.em-platform-remember input { width:18px; height:18px; min-height:18px; padding:0; accent-color:#d4af37; }
+.em-platform-login-card > form > .em-platform-submit { justify-self:center; width:300px; height:52px; min-height:52px; margin:0; background:linear-gradient(105deg,#a77b1d 0%,#f0d16b 28%,#fff0a6 50%,#c69b2f 76%,#8d6317 100%); border:1px solid #f5dd86; border-radius:6px; color:#071827; font:900 16px/1 var(--hazmatiq-font-heading,"Bahnschrift Condensed",Arial,sans-serif); letter-spacing:.08em; text-transform:uppercase; box-shadow:0 5px 16px rgba(0,0,0,.28); }
+.em-platform-login-card > form > .em-platform-submit:hover,.em-platform-login-card > form > .em-platform-submit:focus-visible { filter:brightness(1.08); box-shadow:0 0 0 3px rgba(243,210,112,.22),0 7px 18px rgba(0,0,0,.34); }
+.em-platform-auth-links { display:flex; align-items:center; justify-content:center; gap:18px; min-height:18px; color:#f3d270; font:800 14px/1 var(--hazmatiq-font-body,"Arial Narrow",Arial,sans-serif); }
+.em-platform-auth-links > span { width:1px; height:18px; background:rgba(243,210,112,.52); }
+.em-platform-auth-links a,.em-platform-auth-links button { display:inline-flex; align-items:center; height:18px; margin:0!important; padding:0!important; color:#f3d270!important; background:transparent!important; border:0!important; font:inherit; line-height:18px; text-decoration:none; }
+.em-platform-auth-links a:hover,.em-platform-auth-links button:hover { text-decoration:underline; }
 .em-platform-mfa-panel { padding:10px 12px; border:1px solid #476276; border-radius:6px; background:rgba(4,20,34,.55); }
-.em-platform-mfa-panel small { display:block; color:#b9c9d7; }
-.em-platform-login-card .em-platform-admin-link { margin:4px 0 0!important; }
-@media (max-width:600px) { .em-platform-auth-shell { justify-content:flex-start; padding-top:7vh; } .em-platform-auth-logo { width:min(500px,88vw); max-height:18vh; } .em-platform-login-card { width:min(520px,96vw); } }
-@media (max-height:680px) and (min-width:601px) { .em-platform-auth-shell { justify-content:flex-start; padding-top:16px; } .em-platform-auth-logo { max-height:24vh; } }
+.em-platform-mfa-panel small { display:block; margin-top:5px; color:#b9c9d7; text-align:center; }
+.em-platform-admin-code-field { width:min(420px,100%); justify-self:center; }
+.em-platform-copyright { color:#8ea5b7; font-size:11px!important; }
+.em-platform-dialog:not(.em-platform-auth-page) { border-color:#d4af37; background:linear-gradient(145deg,#0b2439,#051828); }
+.em-platform-dialog:not(.em-platform-auth-page) h2 { font-family:var(--hazmatiq-font-heading,"Bahnschrift Condensed",Arial,sans-serif); text-transform:uppercase; }
+@media (max-width:1100px) and (min-width:901px) { .em-platform-auth-logo { width:min(900px,82vw); } .em-platform-login-card { width:min(980px,calc(100vw - 32px)); } }
+@media (max-width:900px) { html.em-auth-pending,html.em-auth-pending body { overflow:auto; } .em-platform-auth-page { overflow:auto; } .em-platform-auth-shell { justify-content:flex-start; gap:16px; padding:7vh 12px 28px; } .em-platform-auth-logo { width:min(720px,92vw); max-height:19vh; } .em-platform-login-card { width:min(520px,calc(100vw - 24px)); min-height:0; padding:24px 18px; } .em-platform-login-card form { min-height:0; gap:13px; } .em-platform-credential-grid { grid-template-columns:1fr; gap:12px; } .em-platform-login-card > form > .em-platform-submit { width:min(300px,100%); } }
+@media (max-height:700px) and (min-width:601px) { .em-platform-auth-shell { gap:10px; padding-top:10px; padding-bottom:10px; } .em-platform-auth-logo { max-height:20vh; } .em-platform-login-card { min-height:300px; padding-top:16px; padding-bottom:16px; } .em-platform-login-card form { min-height:0; gap:8px; } }
 .em-account-card[hidden]{display:none!important}.em-account-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px 14px;margin:14px 0}.em-account-facts div{padding:10px 12px;border:1px solid rgba(215,166,42,.22);border-radius:8px;background:rgba(8,25,42,.32)}.em-account-facts dt{color:#a8b8c7;font-size:11px;text-transform:uppercase;letter-spacing:.08em}.em-account-facts dd{margin:4px 0 0;color:#fff;overflow-wrap:anywhere}.em-account-card form{display:grid;gap:8px;margin-top:14px;max-width:560px}.em-account-card form h3{margin:4px 0 0}.em-account-card form [role=status]{min-height:1.2em;color:#d7a62a}
