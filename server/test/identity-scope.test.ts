@@ -46,8 +46,8 @@ describe('organization-scoped usernames and agency authentication', () => {
 
   it('supports scoped recovery and username changes without changing the account identity', async () => {
     const signedIn = await login('wsimmons', passwordA, 'PELHAMFD');
-    const userId = signedIn.body.user.userId as string;
-    const csrf = signedIn.body.user.csrf as string;
+    const userId = signedIn.body.user!.userId as string;
+    const csrf = signedIn.body.user!.csrf as string;
     const cookie = signedIn.response.headers.get('Set-Cookie')!.split(';')[0];
     const generic = await app.request('/api/auth/recovery/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agencyId: 'PELHAMFD', username: 'wsimmons' }) });
     expect(generic.status).toBe(202);
@@ -55,6 +55,6 @@ describe('organization-scoped usernames and agency authentication', () => {
     expect(renamed.status).toBe(200);
     const restored = await login('wade.simmons', passwordA, 'PELHAMFD');
     expect(restored.response.status).toBe(200);
-    expect(restored.body.user.userId).toBe(userId);
+    expect(restored.body.user!.userId).toBe(userId);
   });
 });
