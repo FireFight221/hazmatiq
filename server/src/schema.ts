@@ -372,12 +372,30 @@ export const customerRequests = sqliteTable(
     trialEndsAt: integer("trial_ends_at"),
     activationUsername: text("activation_username"),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    requesterUserId: text("requester_user_id"),
+    priority: text("priority").notNull().default("normal"),
+    unread: integer("unread").notNull().default(1),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
   },
   (t) => ({
     emailIdx: index("idx_customer_requests_email").on(t.email),
     createdIdx: index("idx_customer_requests_created").on(t.createdAt),
     idempotencyIdx: uniqueIndex("uq_customer_requests_idempotency").on(t.idempotencyKey),
   }),
+);
+
+export const supportMessages = sqliteTable(
+  "support_messages",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id").notNull(),
+    authorType: text("author_type").notNull(),
+    authorUserId: text("author_user_id"),
+    body: text("body").notNull(),
+    privateNote: integer("private_note").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ requestIdx: index("idx_support_messages_request").on(t.requestId), createdIdx: index("idx_support_messages_created").on(t.createdAt) }),
 );
 
 export const emailDeliveries = sqliteTable(
@@ -529,6 +547,7 @@ export type FacilityChemicalRow = typeof facilityChemicals.$inferSelect;
 export type DataSourceRow = typeof dataSources.$inferSelect;
 export type SyncStateRow = typeof syncState.$inferSelect;
 export type CustomerRequestRow = typeof customerRequests.$inferSelect;
+export type SupportMessageRow = typeof supportMessages.$inferSelect;
 export type EmailDeliveryRow = typeof emailDeliveries.$inferSelect;
 export type EmailEventRow = typeof emailEvents.$inferSelect;
 export type IncidentRow = typeof incidents.$inferSelect;

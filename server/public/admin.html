@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow,noarchive" />
+  <title>EMERGENZ Platform Administration</title>
+  <link rel="icon" href="/assets/emergenz-app-32-v2.png" />
+  <link rel="stylesheet" href="/admin.css?v=1" />
+</head>
+<body>
+  <main id="admin-root" class="admin-root">
+    <section id="admin-login" class="admin-login" aria-labelledby="admin-login-title">
+      <img src="/assets/emergenz-logo-transparent.webp" alt="EMERGENZ" class="admin-logo" />
+      <div class="admin-login-card">
+        <p class="admin-kicker">PLATFORM OWNER</p>
+        <h1 id="admin-login-title">Administration</h1>
+        <p>Use the established private administrator access code.</p>
+        <form id="admin-login-form">
+          <label>Administrator access code<input name="accessCode" type="password" inputmode="numeric" pattern="[0-9]{10}" minlength="10" maxlength="10" required autocomplete="one-time-code" /></label>
+          <label class="mfa-field" hidden>Verification code<input name="mfaCode" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" /></label>
+          <label class="remember"><input name="remember" type="checkbox" /> Trust this device for 30 days</label>
+          <button class="button gold" type="submit">Sign in to Administration</button>
+          <p class="form-status" role="alert"></p>
+        </form>
+        <a class="back-link" href="https://app.getemergenz.com/">Return to EMERGENZ</a>
+      </div>
+    </section>
+    <section id="admin-app" hidden>
+      <header class="admin-header">
+        <div class="brand"><img src="/assets/emergenz-logo-transparent.webp" alt="EMERGENZ" /><div><span>PLATFORM OWNER</span><h1>Administration</h1></div></div>
+        <div class="header-actions"><a class="button gold" href="https://app.getemergenz.com/">Launch EMERGENZ</a><button class="button light" id="admin-signout" type="button">Sign out</button></div>
+      </header>
+      <div class="admin-layout">
+        <nav class="admin-nav" aria-label="Administration sections">
+          <button class="active" data-section="dashboard">Dashboard</button><button data-section="requests">Demo &amp; Trial Requests</button><button data-section="accounts">Customer Accounts</button><button data-section="agencies">Agencies &amp; Subscriptions</button><button data-section="pilots">Pilot Partners</button><button data-section="support">Support Requests</button><button data-section="billing">Billing &amp; Payments</button><button data-section="security">Security &amp; Activity</button><button data-section="health">System Health</button><button data-section="settings">Administrator Settings</button>
+        </nav>
+        <section class="admin-content">
+          <div id="admin-status" class="admin-status" role="status"></div>
+          <section data-panel="dashboard" class="admin-panel"></section>
+          <section data-panel="requests" class="admin-panel" hidden></section>
+          <section data-panel="accounts" class="admin-panel" hidden></section>
+          <section data-panel="agencies" class="admin-panel" hidden></section>
+          <section data-panel="pilots" class="admin-panel" hidden></section>
+          <section data-panel="support" class="admin-panel" hidden></section>
+          <section data-panel="billing" class="admin-panel" hidden></section>
+          <section data-panel="security" class="admin-panel" hidden></section>
+          <section data-panel="health" class="admin-panel" hidden></section>
+          <section data-panel="settings" class="admin-panel" hidden></section>
+        </section>
+      </div>
+    </section>
+  </main>
+  <script src="/admin.js?v=1"></script>
+</body>
+</html>
