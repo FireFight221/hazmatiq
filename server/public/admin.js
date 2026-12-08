@@ -84,4 +84,16 @@
     } catch (error) { status.textContent = error.message; }
   });
   document.querySelector('#admin-signout').addEventListener('click', async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); location.reload(); });
+  async function bootstrap() {
+    try {
+      const response = await fetch('/api/auth/session', { cache: 'no-store' });
+      const data = await response.json();
+      if (data.user?.role !== 'owner') return;
+      csrf = data.user.csrf || '';
+      login.hidden = true;
+      app.hidden = false;
+      await load();
+    } catch { /* Keep the owner login form visible when no valid session exists. */ }
+  }
+  void bootstrap();
 })();

@@ -218,12 +218,13 @@ body,
 .settings-source-note { margin: 3px 0 0; color: var(--text-muted); font-size: .7rem; }
 
 /* Settings is an administrative workspace, not an operational command surface. */
-.settings-page { background: #f5f7f8; color: #183247; padding: 0 18px 28px; }
+.settings-page { background: #f5f7f8 !important; color: #183247 !important; padding: 0 18px 28px; }
 .settings-page .settings-hero { background: linear-gradient(112deg, #ffffff, #edf3f6); border: 1px solid #cbd8df; box-shadow: 0 4px 14px rgba(11,31,51,.08); }
 .settings-page .settings-hero .hazmat-hero-title { color: #102c40; }
 .settings-page .settings-hero .hazmat-hero-subtitle { color: #5b7181; }
 .settings-page .settings-workspace-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 1280px; gap: 14px; }
-.settings-page .settings-card { background: #ffffff; border-color: #cbd8df; box-shadow: 0 4px 14px rgba(11,31,51,.08); color: #183247; }
+.settings-page .settings-card { background: #ffffff !important; border-color: #cbd8df !important; box-shadow: 0 4px 14px rgba(11,31,51,.08); color: #183247 !important; }
+body #settings.settings-page .settings-card { background: #ffffff !important; background-image: none !important; }
 .settings-page .settings-card h2 { color: #102c40; }
 .settings-page .settings-card .eyebrow { color: #806019; }
 .settings-page .settings-card-intro,
