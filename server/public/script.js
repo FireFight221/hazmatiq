@@ -1543,9 +1543,12 @@ const incidentContainerFieldIds = [
   'container-release-location',
   'container-release-phase',
 ];
-const incidentsStorageKey = 'hazmatiq_incidents';
-const incidentDeletionMarkersStorageKey = 'hazmatiq_incident_deletion_markers';
-const activeIncidentIdStorageKey = 'hazmatiq_active_incident_id';
+const legacyIncidentsStorageKey = 'hazmatiq_incidents';
+const legacyIncidentDeletionMarkersStorageKey = 'hazmatiq_incident_deletion_markers';
+const legacyActiveIncidentIdStorageKey = 'hazmatiq_active_incident_id';
+const incidentStoragePrefix = 'hazmatiq_incidents.v2:';
+const incidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v2:';
+const activeIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
 const incidentSnapshotDbName = 'hazmatiq_incident_snapshots';
 const incidentSnapshotStoreName = 'map_snapshots';
 const systemModeStorageKey = 'hazmatiq_system_mode';
@@ -1640,8 +1643,54 @@ let incidentSyncBusy = false;
 let incidentRestoreBusy = false;
 let volatileIncidentRecords = null;
 let incidentLocalSaveFailed = false;
-const incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage);
+let incidentStorageScope = 'default-org';
+let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, 'emergenz.incident-outbox.v1');
 let incidentConflicts = [];
+
+function normalizeIncidentScope(value) {
+  const normalized = String(value || 'default-org').trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').slice(0, 120);
+  return normalized || 'default-org';
+}
+function currentIncidentScope() {
+  return normalizeIncidentScope(window.EMERGENZPlatform?.user?.()?.organizationId || 'default-org');
+}
+function incidentStorageKey() { return `${incidentStoragePrefix}${incidentStorageScope}`; }
+function incidentDeletionMarkersStorageKey() { return `${incidentDeletionMarkersPrefix}${incidentStorageScope}`; }
+function activeIncidentIdStorageKey() { return `${activeIncidentIdPrefix}${incidentStorageScope}`; }
+function incidentSnapshotKey(incidentId) { return `${incidentStorageScope}:${incidentId}`; }
+function migrateLegacyIncidentStorage() {
+  if (incidentStorageScope !== 'default-org') return;
+  try {
+    if (!window.localStorage.getItem(incidentStorageKey()) && window.localStorage.getItem(legacyIncidentsStorageKey)) {
+      window.localStorage.setItem(incidentStorageKey(), window.localStorage.getItem(legacyIncidentsStorageKey));
+    }
+    if (!window.localStorage.getItem(incidentDeletionMarkersStorageKey()) && window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey)) {
+      window.localStorage.setItem(incidentDeletionMarkersStorageKey(), window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey));
+    }
+    if (!window.localStorage.getItem(activeIncidentIdStorageKey()) && window.localStorage.getItem(legacyActiveIncidentIdStorageKey)) {
+      window.localStorage.setItem(activeIncidentIdStorageKey(), window.localStorage.getItem(legacyActiveIncidentIdStorageKey));
+    }
+  } catch { /* private mode or storage unavailable */ }
+}
+function switchIncidentStorageScope(scope) {
+  const nextScope = normalizeIncidentScope(scope);
+  if (nextScope === incidentStorageScope) return false;
+  incidentStorageScope = nextScope;
+  incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, incidentStorageScope === 'default-org' ? 'emergenz.incident-outbox.v1' : '');
+  volatileIncidentRecords = null;
+  incidentConflicts = [];
+  migrateLegacyIncidentStorage();
+  return true;
+}
+function syncIncidentStorageScope() {
+  const changed = switchIncidentStorageScope(currentIncidentScope());
+  migrateLegacyIncidentStorage();
+  return changed;
+}
+window.addEventListener('emergenz:signed-in', () => {
+  if (syncIncidentStorageScope()) void restoreIncidentsFromBackend();
+});
+syncIncidentStorageScope();
 window.EMERGENZPendingIncidentCount = () => incidentOutbox.count();
 // Queue entries for incidents that were deleted on this device, or that no
 // longer exist locally, have nothing to send and would otherwise sit in the
@@ -1662,15 +1711,26 @@ function showIncidentSyncStatus(message, connection) {
   window.EMERGENZPlatform?.status(message, connection);
 }
 function showIncidentSyncConflicts(conflicts) {
-  incidentConflicts = conflicts;
-  window.EMERGENZPlatform?.conflicts(conflicts, (conflict, keepLocal) => {
+  const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
+  incidentConflicts = conflicts.map((conflict) => ({ ...conflict, local: conflict.local || localById.get(conflict.incidentId) }));
+  window.EMERGENZPlatform?.conflicts(incidentConflicts, (conflict, keepLocal) => {
     const incidentId = conflict.incidentId;
+    const serverRevision = Number(conflict.server?._syncRevision);
+    const local = readIncidents().find((item) => item.incidentId === incidentId);
     if (!keepLocal) {
       if (conflict.server.status === 'Deleted') setIncidentDeletionMarker(incidentId);
       writeIncidents([...readIncidents().filter((item) => item.incidentId !== incidentId), conflict.server]
         .filter((item) => item.status !== 'Deleted'), { sync: false });
+    } else if (local && Number.isFinite(serverRevision)) {
+      // The local payload remains authoritative for Keep My Changes, but its
+      // base must move to the server revision before it is retried. Without
+      // this write, a reload could reconstruct the old revision from the
+      // record body even though the queue had already acknowledged it.
+      writeIncidents(readIncidents().map((item) => item.incidentId === incidentId
+        ? { ...item, _syncRevision: serverRevision }
+        : item), { sync: false });
     }
-    incidentOutbox.resolve(incidentId, conflict.server._syncRevision, keepLocal);
+    incidentOutbox.resolve(incidentId, serverRevision, keepLocal);
     showIncidentSyncConflicts(incidentConflicts.filter((item) => item.incidentId !== incidentId));
     renderIncidentLists();
     if (keepLocal) void syncIncidentsToBackend();
@@ -1701,7 +1761,7 @@ function persistIncidentMapSnapshot(incidentId, imageData) {
     request.onsuccess = () => {
       const database = request.result;
       const transaction = database.transaction(incidentSnapshotStoreName, 'readwrite');
-      transaction.objectStore(incidentSnapshotStoreName).put({ incidentId, imageData, savedAt: new Date().toISOString() });
+      transaction.objectStore(incidentSnapshotStoreName).put({ incidentId: incidentSnapshotKey(incidentId), imageData, savedAt: new Date().toISOString() });
       transaction.oncomplete = () => database.close();
       transaction.onerror = () => database.close();
     };
@@ -1724,7 +1784,7 @@ function readIncidentMapSnapshot(incidentId) {
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction(incidentSnapshotStoreName, 'readonly');
-        const getRequest = transaction.objectStore(incidentSnapshotStoreName).get(incidentId);
+        const getRequest = transaction.objectStore(incidentSnapshotStoreName).get(incidentSnapshotKey(incidentId));
         getRequest.onsuccess = () => {
           database.close();
           resolve(getRequest.result?.imageData || '');
@@ -1753,7 +1813,7 @@ function deleteIncidentMapSnapshot(incidentId) {
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction(incidentSnapshotStoreName, 'readwrite');
-        transaction.objectStore(incidentSnapshotStoreName).delete(incidentId);
+        transaction.objectStore(incidentSnapshotStoreName).delete(incidentSnapshotKey(incidentId));
         transaction.oncomplete = () => { database.close(); resolve(true); };
         transaction.onerror = () => { database.close(); resolve(false); };
         transaction.onabort = () => { database.close(); resolve(false); };
@@ -1767,7 +1827,7 @@ function deleteIncidentMapSnapshot(incidentId) {
 
 function readIncidentDeletionMarkers() {
   try {
-    const markers = JSON.parse(window.localStorage.getItem(incidentDeletionMarkersStorageKey) || '{}');
+    const markers = JSON.parse(window.localStorage.getItem(incidentDeletionMarkersStorageKey()) || '{}');
     return markers && typeof markers === 'object' && !Array.isArray(markers) ? markers : {};
   } catch {
     return {};
@@ -1778,7 +1838,7 @@ function setIncidentDeletionMarker(incidentId) {
   try {
     const markers = readIncidentDeletionMarkers();
     markers[incidentId] = new Date().toISOString();
-    window.localStorage.setItem(incidentDeletionMarkersStorageKey, JSON.stringify(markers));
+    window.localStorage.setItem(incidentDeletionMarkersStorageKey(), JSON.stringify(markers));
     return true;
   } catch {
     return false;
@@ -1789,7 +1849,7 @@ function clearIncidentDeletionMarker(incidentId) {
   try {
     const markers = readIncidentDeletionMarkers();
     delete markers[incidentId];
-    window.localStorage.setItem(incidentDeletionMarkersStorageKey, JSON.stringify(markers));
+    window.localStorage.setItem(incidentDeletionMarkersStorageKey(), JSON.stringify(markers));
   } catch {
     // A deletion marker is best effort after a failed server deletion.
   }
@@ -1851,9 +1911,10 @@ function repairIncidentChemicalIdentity(incident) {
 }
 
 function readIncidents() {
+  syncIncidentStorageScope();
   if (volatileIncidentRecords) return volatileIncidentRecords.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)).map(repairIncidentChemicalIdentity);
   try {
-    const incidents = JSON.parse(window.localStorage.getItem(incidentsStorageKey) || '[]');
+    const incidents = JSON.parse(window.localStorage.getItem(incidentStorageKey()) || '[]');
     return Array.isArray(incidents) ? incidents.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)).map(repairIncidentChemicalIdentity) : [];
   } catch {
     return [];
@@ -1861,12 +1922,13 @@ function readIncidents() {
 }
 
 function writeIncidents(incidents, { sync = true } = {}) {
+  syncIncidentStorageScope();
   const previous = new Map(readIncidents().map((item) => [item.incidentId, JSON.stringify(item)]));
   const retainedIncidents = incidents.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId));
   const localIncidents = retainedIncidents.map(compactIncidentForLocalStorage);
   let savedLocally = false;
   try {
-    window.localStorage.setItem(incidentsStorageKey, JSON.stringify(localIncidents));
+    window.localStorage.setItem(incidentStorageKey(), JSON.stringify(localIncidents));
     savedLocally = true;
     if (sync) localIncidents.forEach((incident) => {
       if (previous.get(incident.incidentId) !== JSON.stringify(incident) && !incidentOutbox.enqueue(incident.incidentId)) savedLocally = false;
@@ -1907,9 +1969,19 @@ async function syncIncidentsToBackend() {
     });
     if (!response.ok && response.status !== 409) throw new Error(`Server sync unavailable (${response.status})`);
     const result = await response.json();
+    const acceptedRevisions = new Map();
     for (const accepted of result.accepted || []) {
       const sent = batch.find((item) => item.id === accepted.incidentId);
-      if (sent) incidentOutbox.acknowledge(sent.id, sent.mutation, accepted.revision);
+      if (sent) {
+        incidentOutbox.acknowledge(sent.id, sent.mutation, accepted.revision);
+        acceptedRevisions.set(sent.id, accepted.revision);
+      }
+    }
+    if (acceptedRevisions.size && typeof writeIncidents === 'function') {
+      const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
+        ? { ...incident, _syncRevision: acceptedRevisions.get(incident.incidentId) }
+        : incident);
+      writeIncidents(acknowledged, { sync: false });
     }
     showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
     showIncidentSyncStatus(incidentConflicts.length ? 'Saved on this device · sync conflict needs review' : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Saved to server', true);
@@ -1921,6 +1993,19 @@ async function syncIncidentsToBackend() {
 
 function incidentModifiedAt(incident) {
   return Date.parse(incident.updatedAt || incident.completedAt || incident.startedAt || '') || 0;
+}
+
+function incidentSyncComparable(value) {
+  if (Array.isArray(value)) return value.map(incidentSyncComparable);
+  if (!value || typeof value !== 'object') return value;
+  return Object.keys(value).filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key)).sort().reduce((result, key) => {
+    result[key] = incidentSyncComparable(value[key]);
+    return result;
+  }, {});
+}
+
+function incidentContentMatches(left, right) {
+  return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
 }
 
 async function restoreIncidentsFromBackend() {
@@ -1942,15 +2027,31 @@ async function restoreIncidentsFromBackend() {
         else merged.set(local.incidentId, local);
         continue;
       }
-      if (incidentOutbox.has(local.incidentId)) merged.set(local.incidentId, local);
-      else if (!remote || incidentModifiedAt(local) > incidentModifiedAt(remote)) {
+      if (incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)) {
+        // A legacy queue entry can survive a successful save or a browser
+        // restart. If the local payload is already exactly the server payload,
+        // acknowledge that queue entry at the server's current revision. This
+        // is safe because content equality is checked before the queue is
+        // removed; a genuine local edit still goes through conflict review.
+        const pending = incidentOutbox.batch().find((item) => item.id === local.incidentId);
+        incidentOutbox.acknowledge(local.incidentId, pending?.mutation, remote._syncRevision);
+        merged.set(local.incidentId, { ...local, _syncRevision: remote._syncRevision, _syncUpdatedAt: remote._syncUpdatedAt });
+      } else if (incidentOutbox.has(local.incidentId)) merged.set(local.incidentId, local);
+      else if (remote && incidentOutbox.wasResolved(local.incidentId, remote._syncRevision)) {
+        // A durable resolution is authoritative for this exact server
+        // revision. Do not recreate an outbox item just because SQLite's
+        // second-resolution updated_at is older than the browser timestamp.
+      } else if (!remote || incidentModifiedAt(local) > incidentModifiedAt(remote)) {
+        // A legacy local record has no trustworthy base revision. Queue it
+        // explicitly for conflict review rather than silently overwriting the
+        // server copy.
         incidentOutbox.enqueue(local.incidentId, Boolean(remote)); merged.set(local.incidentId, local);
       }
     }
     const next = [...merged.values()];
     if (JSON.stringify(next) !== JSON.stringify(localRecords)) {
       writeIncidents(next, { sync: false });
-      const pointer = window.localStorage.getItem(activeIncidentIdStorageKey);
+      const pointer = window.localStorage.getItem(activeIncidentIdStorageKey());
       if (pointer && !getActiveIncident()) clearActiveIncidentState();
       if (!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')) renderIncidentLists();
     }
@@ -1967,7 +2068,7 @@ window.addEventListener('emergenz:signed-in', () => { void restoreIncidentsFromB
 window.setInterval(() => { if (!document.hidden) void restoreIncidentsFromBackend(); }, 15000);
 
 function getActiveIncident() {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   return readIncidents().find((incident) => incident.incidentId === activeId && incident.status !== 'Completed') || null;
 }
 
@@ -2003,7 +2104,7 @@ function switchActiveIncident(incidentId) {
   if (current) updateActiveIncidentRecord();
   clearActiveIncidentState();
   try {
-    window.localStorage.setItem(activeIncidentIdStorageKey, target.incidentId);
+    window.localStorage.setItem(activeIncidentIdStorageKey(), target.incidentId);
   } catch {
     // The target remains available for this session even if the pointer cannot persist.
   }
@@ -2340,7 +2441,7 @@ function invalidateIncidentChemicalOutputs(incident, previousIdentity, changedAt
 }
 
 function persistCanonicalIncidentChemicalSelection(chemical, profileRecord = null) {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   if (!activeId || !isChemicalCompanionSelection(chemical)) return null;
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
@@ -3144,7 +3245,7 @@ function clearLiveMapIncidentState() {
 function clearActiveIncidentState() {
   removeIncidentTransientStorage();
   try {
-    window.localStorage.removeItem(activeIncidentIdStorageKey);
+    window.localStorage.removeItem(activeIncidentIdStorageKey());
   } catch {
     // The active pointer is cleared whenever browser storage is available.
   }
@@ -3225,7 +3326,7 @@ function createIncidentRecord() {
   };
   writeIncidents([incident, ...incidents]);
   try {
-    window.localStorage.setItem(activeIncidentIdStorageKey, incident.incidentId);
+    window.localStorage.setItem(activeIncidentIdStorageKey(), incident.incidentId);
   } catch (error) {
     setIncidentStatus(isQuotaExceededError(error)
       ? 'Incident created in this session, but browser storage is full. Preserve/export the report before closing this tab.'
@@ -3364,7 +3465,7 @@ function getIncidentFormData() {
 }
 
 function updateActiveIncidentRecord() {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   if (!activeId) return;
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
@@ -3408,7 +3509,7 @@ function updateActiveIncidentRecord() {
 // Complete the active incident without removing its saved record.
 function completeActiveIncident() {
   updateActiveIncidentRecord();
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
   if (index < 0) return;
@@ -3473,7 +3574,7 @@ function renderIncidentCard(container, incident, activeId, { deletable = false }
 }
 
 function renderIncidentLists({ renderCommand = true } = {}) {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   const incidents = readIncidents();
   const currentContainer = document.getElementById('current-incident-list');
   const previousContainer = document.getElementById('previous-incident-list');
@@ -3993,7 +4094,7 @@ function closeOpenIcsForm({ returnToSummary = true } = {}) {
 window.HazMatIQ.reportsApi = {
   closeIncidentSummary,
   closeOpenIcsForm,
-  getActiveIncidentId: () => window.localStorage.getItem(activeIncidentIdStorageKey),
+  getActiveIncidentId: () => window.localStorage.getItem(activeIncidentIdStorageKey()),
   getIncidentById: (incidentId) => readIncidents().find((incident) => incident.incidentId === incidentId),
   prepareCompletedIncidentDeletion,
   deleteCompletedIncident,
@@ -10557,7 +10658,7 @@ function buildIncidentProtectiveActionSummary() {
 }
 
 function saveIncidentGuidance(ppeSummary, medicalSummary, chemicalSources, protectiveActionSummary) {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
   if (index < 0) return;
@@ -18169,7 +18270,7 @@ function saveLatestPlumeOverlay({ location, releaseType, windSpeed, windDirectio
     || Boolean(currentErgIsolationGeoJson?.features?.length);
   const overlay = {
     id: `plume-${Date.now()}`,
-    incidentId: window.localStorage.getItem(activeIncidentIdStorageKey) || null,
+    incidentId: window.localStorage.getItem(activeIncidentIdStorageKey()) || null,
     masterChemicalId: chemicalContext.chemical?.selectedChemicalId ?? chemicalContext.chemical?.id ?? null,
     chemicalName: activeIncident?.chemicalName || chemicalContext.chemical?.name || '',
     releaseType,

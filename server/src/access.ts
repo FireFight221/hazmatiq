@@ -27,6 +27,7 @@ const normalizedUsername = (value: string) => value.trim().toLowerCase();
 const normalizedAgencyId = (value: string) => value.trim().toUpperCase();
 const userIdFor = (organizationId: string, username: string) => `usr-${hash(`${organizationId}:${normalizedUsername(username)}`).slice(0, 32)}`;
 const accessCodePattern = /^\d{10}$/;
+export type AccountPlan = 'pilot' | 'commander_trial' | 'commander';
 async function hashAccessCode(code: string) {
   const salt = randomBytes(32).toString('hex');
   const key = await derive(code, salt, 64) as Buffer;
@@ -706,14 +707,14 @@ export function listOrganizationAccounts(organizationId: string) {
   } finally { db.close(); }
 }
 
-export function updateOrganizationAccount(organizationId: string, username: string, status: 'active' | 'suspended' | 'revoked', trialEndsAt?: number | null) {
+export function updateOrganizationAccount(organizationId: string, username: string, status: 'active' | 'suspended' | 'revoked', trialEndsAt?: number | null, plan?: AccountPlan) {
   const db = database();
   try {
-    const result = db.prepare(`UPDATE app_users SET status=?, enabled=?, trial_ends_at=COALESCE(?, trial_ends_at)
-      WHERE (user_id=? OR username=?) AND organization_id=?`).run(status, status === 'revoked' ? 0 : 1, trialEndsAt ?? null, username, username, organizationId);
+    const result = db.prepare(`UPDATE app_users SET status=?, enabled=?, trial_ends_at=COALESCE(?, trial_ends_at), plan=COALESCE(?, plan)
+      WHERE (user_id=? OR username=?) AND organization_id=?`).run(status, status === 'revoked' ? 0 : 1, trialEndsAt ?? null, plan ?? null, username, username, organizationId);
     if (!result.changes) return false;
     if (status !== 'active') db.prepare('DELETE FROM app_sessions WHERE user_id=(SELECT user_id FROM app_users WHERE (user_id=? OR username=?) AND organization_id=?) OR (user_id IS NULL AND username=?)').run(username, username, organizationId, username);
-    auditEvent('owner', 'organization-account-updated', username, { organizationId, status, trialEndsAt: trialEndsAt ?? null });
+    auditEvent('owner', 'organization-account-updated', username, { organizationId, status, trialEndsAt: trialEndsAt ?? null, plan: plan ?? null });
     return true;
   } finally { db.close(); }
 }
@@ -724,7 +725,7 @@ export function listAllOrganizationAccounts() {
   finally { db.close(); }
 }
 
-export function updateAnyOrganizationAccount(userId: string, status: 'active' | 'suspended' | 'revoked', trialEndsAt?: number | null) {
+export function updateAnyOrganizationAccount(userId: string, status: 'active' | 'suspended' | 'revoked', trialEndsAt?: number | null, plan?: AccountPlan) {
   const db = database();
   try {
     const matches = userId.startsWith('usr-')
@@ -732,10 +733,10 @@ export function updateAnyOrganizationAccount(userId: string, status: 'active' | 
       : db.prepare('SELECT user_id AS userId,username FROM app_users WHERE username=?').all(userId);
     if (matches.length !== 1) return false;
     const target = matches[0] as { userId: string; username: string };
-    const result = db.prepare(`UPDATE app_users SET status=?, enabled=?, trial_ends_at=COALESCE(?, trial_ends_at) WHERE user_id=?`).run(status, status === 'revoked' ? 0 : 1, trialEndsAt ?? null, target.userId);
+    const result = db.prepare(`UPDATE app_users SET status=?, enabled=?, trial_ends_at=COALESCE(?, trial_ends_at), plan=COALESCE(?, plan) WHERE user_id=?`).run(status, status === 'revoked' ? 0 : 1, trialEndsAt ?? null, plan ?? null, target.userId);
     if (!result.changes) return false;
     if (status !== 'active') db.prepare('DELETE FROM app_sessions WHERE user_id=?').run(target.userId);
-    auditEvent('owner', 'platform-account-updated', target.userId, { status, trialEndsAt: trialEndsAt ?? null });
+    auditEvent('owner', 'platform-account-updated', target.userId, { status, trialEndsAt: trialEndsAt ?? null, plan: plan ?? null });
     return true;
   } finally { db.close(); }
 }

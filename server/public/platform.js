@@ -263,6 +263,29 @@
       reload();
     }
   }
+  function conflictRecord(conflict) { return conflict?.server || conflict?.local || {}; }
+  function conflictName(conflict) {
+    const record = conflictRecord(conflict);
+    return String(record.incidentName || record.facilityName || 'Unnamed incident').trim() || 'Unnamed incident';
+  }
+  function conflictDate(conflict) {
+    const value = conflictRecord(conflict)._syncUpdatedAt || conflictRecord(conflict).updatedAt || conflictRecord(conflict).completedAt || conflictRecord(conflict).startedAt;
+    if (!value) return 'Modification date unavailable';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? 'Modification date unavailable' : `Modified ${date.toLocaleString()}`;
+  }
+  function conflictExplanation(conflict) {
+    const record = conflictRecord(conflict);
+    if (conflict.reason === 'deleted' || record.status === 'Deleted') return 'The server copy was deleted. Keeping your changes is disabled to protect the completed record lifecycle.';
+    if (conflict.reason === 'not-authorized') return 'This device is not authorized to modify the server copy. Organization and incident membership safeguards preserved it.';
+    if (record.status === 'Completed') return 'The server copy is completed. It is protected from an active-device edit unless you explicitly use the server copy.';
+    return 'Another saved revision reached the server first. Choose which complete record should become the base for future edits.';
+  }
+  function isDemonstrationConflict(conflict) {
+    const record = conflictRecord(conflict);
+    if (record.demonstration === true || record.trainingRecord === true) return true;
+    return /^(?:new incident|qa(?:\b|[-_ ])|codex(?:\b|[-_ ])|runtime(?:\b|[-_ ])|test(?:\b|[-_ ])|demo(?:\b|[-_ ])|training(?:\b|[-_ ])|preview(?:\b|[-_ ])|disposable(?:\b|[-_ ]))/i.test(String(record.incidentName || '').trim());
+  }
   async function syncNow() {
     if (syncBusy || typeof window.EMERGENZSyncIncidentsNow !== 'function') return { pending: window.EMERGENZPendingIncidentCount?.() || 0, conflicts: conflicts.length };
     syncBusy = true; draw();
@@ -363,15 +386,34 @@
     conflictButton.addEventListener('click', () => {
       const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog';
       const heading = document.createElement('h2'); heading.textContent = 'Review Unsynced Changes'; dialog.append(heading);
+      const intro = document.createElement('p'); intro.textContent = 'These incident records have different local and server revisions. Your local copy remains protected until you choose an action.'; dialog.append(intro);
+      const demonstrationConflicts = conflicts.filter(isDemonstrationConflict);
+      if (demonstrationConflicts.length > 1) {
+        const bulk = document.createElement('button'); bulk.type = 'button'; bulk.textContent = `Use Server Copy for ${demonstrationConflicts.length} verified demonstration records`;
+        bulk.addEventListener('click', () => {
+          const names = demonstrationConflicts.map(conflictName).join(', ');
+          if (!window.confirm(`Confirm these verified demonstration records are obsolete or duplicates and replace them with the server copies?\n\n${names}`)) return;
+          demonstrationConflicts.forEach((conflict) => resolver?.(conflict, false));
+          dialog.close();
+        });
+        dialog.append(bulk);
+      }
       for (const conflict of conflicts) {
         const article = document.createElement('article'); const text = document.createElement('p');
-        text.textContent = `${conflict.server.incidentName || conflict.incidentId}: the server record changed. Your device’s edits have been preserved.`;
-        article.append(text);
+        const title = document.createElement('h3'); title.textContent = conflictName(conflict);
+        const number = document.createElement('p'); number.textContent = `Incident number: ${conflictRecord(conflict).incidentNumber || 'Not assigned'}`;
+        const modified = document.createElement('p'); modified.textContent = conflictDate(conflict);
+        text.textContent = conflictExplanation(conflict);
+        article.append(title, number, modified, text);
+        const technical = document.createElement('details'); const technicalSummary = document.createElement('summary'); technicalSummary.textContent = 'Technical sync details';
+        const technicalText = document.createElement('p'); technicalText.textContent = `Conflict type: ${conflict.reason || 'revision mismatch'} · Server revision ${conflictRecord(conflict)._syncRevision ?? 'unknown'}`;
+        technical.append(technicalSummary, technicalText); article.append(technical);
         for (const [label, keep] of [['Use Server Copy', false], ['Keep My Changes', true]]) {
           if (keep && ['Deleted', 'Completed'].includes(conflict.server.status)) continue;
           const button = document.createElement('button'); button.textContent = label;
           button.addEventListener('click', () => { if (keep && !window.confirm('Replace the server record with this device’s saved version? Review other users’ changes first.')) return; resolver?.(conflict, keep); article.remove(); }); article.append(button);
         }
+        const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Review Later'; later.addEventListener('click', () => { article.remove(); }); article.append(later);
         dialog.append(article);
       }
       const close = document.createElement('button'); close.textContent = 'Close'; close.addEventListener('click', () => dialog.close()); dialog.append(close);

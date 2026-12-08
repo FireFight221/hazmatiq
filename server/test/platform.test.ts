@@ -82,6 +82,17 @@ describe('single-agency account and shared incident safeguards', () => {
     const forgedRetry = await post({ incidents: [{ ...incident, incidentName: 'Different content' }] });
     expect(forgedRetry.status).toBe(409);
   });
+  it('treats server hydration as a no-op instead of a new or stale edit', async () => {
+    const original = { incidentId: 'hydration-fixture', status: 'Active', incidentName: 'Hydrated record', notes: { source: 'server' } };
+    expect((await post({ incidents: [original] })).status).toBe(200);
+    const restored = await app.request('/api/incidents', { headers: { Cookie: cookie } });
+    const hydrated = (await restored.json() as { incidents: Array<Record<string, unknown>> }).incidents.find((item) => item.incidentId === original.incidentId)!;
+    const replay = await post({ incidents: [{ ...hydrated, _syncRevision: undefined, _syncUpdatedAt: new Date().toISOString() }] });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ accepted: [{ incidentId: original.incidentId, revision: 1 }], conflicts: [] });
+    const changed = await post({ incidents: [{ ...hydrated, incidentName: 'Unrelated local edit', _syncRevision: undefined }] });
+    expect(changed.status).toBe(409);
+  });
   it('does not reopen completed incidents through sync', async () => {
     expect((await post({ incidents: [{ incidentId: 'shared-pilot', status: 'Completed', _syncRevision: 2 }] })).status).toBe(200);
     expect((await post({ incidents: [{ incidentId: 'shared-pilot', status: 'Active', _syncRevision: 3 }] })).status).toBe(409);
