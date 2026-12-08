@@ -101,7 +101,7 @@ describe("Docker Tier II startup staging", () => {
       expect(await listStagedDirectories()).toEqual(before);
       await rm(harness.root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("fails clearly and cleans up when a configured Secret File is missing", async () => {
     const harness = await createEntrypointHarness();

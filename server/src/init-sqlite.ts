@@ -268,9 +268,49 @@ CREATE TABLE IF NOT EXISTS incidents (
   id TEXT PRIMARY KEY,
   status TEXT NOT NULL,
   report TEXT NOT NULL,
+  organization_id TEXT NOT NULL DEFAULT 'default-org',
+  revision INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
+
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  plan TEXT NOT NULL DEFAULT 'pilot',
+  status TEXT NOT NULL DEFAULT 'active',
+  trial_ends_at INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT OR IGNORE INTO organizations(id, name, plan, status) VALUES ('default-org', 'Default organization', 'pilot', 'active');
+
+CREATE TABLE IF NOT EXISTS app_users (
+  username TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  organization_id TEXT NOT NULL DEFAULT 'default-org',
+  role TEXT NOT NULL DEFAULT 'commander',
+  plan TEXT NOT NULL DEFAULT 'pilot',
+  status TEXT NOT NULL DEFAULT 'active',
+  trial_ends_at INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS app_sessions (
+  token_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  csrf TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_activation_tokens (
+  token_hash TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL UNIQUE,
+  username TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  trial_ends_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
 
 CREATE TABLE IF NOT EXISTS customer_requests (
   id TEXT PRIMARY KEY,
@@ -284,6 +324,12 @@ CREATE TABLE IF NOT EXISTS customer_requests (
   idempotency_key TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL DEFAULT 'received',
   ip_hash TEXT,
+  organization_id TEXT,
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  denial_reason TEXT,
+  trial_ends_at INTEGER,
+  activation_username TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_customer_requests_email ON customer_requests(email);
@@ -312,6 +358,20 @@ CREATE TABLE IF NOT EXISTS email_events (
 CREATE INDEX IF NOT EXISTS idx_email_events_email ON email_events(email_id);
 CREATE INDEX IF NOT EXISTS idx_email_events_type ON email_events(event_type);
 `);
+
+const ensureColumn = (table: string, column: string, definition: string) => {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((entry) => entry.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+};
+ensureColumn("incidents", "organization_id", "TEXT NOT NULL DEFAULT 'default-org'");
+ensureColumn("incidents", "revision", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("customer_requests", "organization_id", "TEXT");
+ensureColumn("customer_requests", "reviewed_by", "TEXT");
+ensureColumn("customer_requests", "reviewed_at", "TEXT");
+ensureColumn("customer_requests", "denial_reason", "TEXT");
+ensureColumn("customer_requests", "trial_ends_at", "INTEGER");
+ensureColumn("customer_requests", "activation_username", "TEXT");
+db.exec("CREATE INDEX IF NOT EXISTS idx_incidents_organization ON incidents(organization_id)");
 
 console.log("[init-sqlite] tables created");
 db.close();

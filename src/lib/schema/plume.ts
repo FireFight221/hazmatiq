@@ -37,7 +37,7 @@ export const PlumeSourceRecord = z.object({
   sourceName: z.string().min(1),
   sourceRecordId: z.string().min(1),
   fields: z.array(z.string().min(1)).min(1),
-  values: z.record(z.unknown()),
+  values: z.record(z.string(), z.unknown()),
   approved: z.literal(true),
   sourceVersion: z.string().min(1).optional(),
   sourceLocator: z.string().min(1).optional(),
