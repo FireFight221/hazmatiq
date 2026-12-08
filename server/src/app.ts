@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appVersion, offlineWorker, stampBuild } from './pwa.js';
-import { accessGuard, accessRoutes, accountForRequest } from './access.js';
+import { accessGuard, accessRoutes, accountForRequest, approveCustomerRequest, denyCustomerRequest, listOrganizationAccounts, ownerForRequest, updateOrganizationAccount } from './access.js';
 // Hono REST API for the Hazmat Response Support backend.
 //
 // Routes:
@@ -24,7 +24,7 @@ import { logger } from "hono/logger";
 import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { compress } from "hono/compress";
-import { asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -231,6 +231,11 @@ app.use("/assets/*", async (c, next) => {
 });
 app.use("/api/*", accessGuard);
 app.route("/api/auth", accessRoutes);
+app.use("/api/tier2/*", async (c, next) => {
+  const account = accountForRequest(c);
+  if (account?.plan === "commander_trial") return c.json({ error: "Tier II data requires an authorized production account", code: "TIER2_AUTHORIZATION_REQUIRED" }, 403);
+  await next();
+});
 
 // The marketing site is hosted separately from the application. Allow only
 // the explicitly configured public origins to preflight and submit intake
@@ -311,6 +316,65 @@ app.post("/api/customer-requests", async (c) => {
   }
   db.update(schema.customerRequests).set({ status: "notified" }).where(eq(schema.customerRequests.id, request.id)).run();
   return c.json({ accepted: true, requestId: request.id }, 202);
+});
+
+app.get("/api/commercial/requests", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const requests = getDb().select({
+    id: schema.customerRequests.id,
+    requestType: schema.customerRequests.requestType,
+    name: schema.customerRequests.name,
+    email: schema.customerRequests.email,
+    organization: schema.customerRequests.organization,
+    phone: schema.customerRequests.phone,
+    message: schema.customerRequests.message,
+    source: schema.customerRequests.source,
+    status: schema.customerRequests.status,
+    organizationId: schema.customerRequests.organizationId,
+    reviewedBy: schema.customerRequests.reviewedBy,
+    reviewedAt: schema.customerRequests.reviewedAt,
+    denialReason: schema.customerRequests.denialReason,
+    trialEndsAt: schema.customerRequests.trialEndsAt,
+    activationUsername: schema.customerRequests.activationUsername,
+    createdAt: schema.customerRequests.createdAt,
+  }).from(schema.customerRequests).orderBy(desc(schema.customerRequests.createdAt)).all();
+  return c.json({ requests });
+});
+
+app.post("/api/commercial/requests/:requestId/approve", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const result = approveCustomerRequest(c.req.param("requestId"), owner.username);
+  return "error" in result ? c.json({ error: result.error }, result.status as 404 | 409) : c.json(result);
+});
+
+app.post("/api/commercial/requests/:requestId/deny", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const body = await c.req.json().catch(() => null) as { reason?: unknown } | null;
+  const reason = typeof body?.reason === "string" ? body.reason : "Request denied by owner.";
+  const result = denyCustomerRequest(c.req.param("requestId"), owner.username, reason);
+  return "error" in result ? c.json({ error: result.error }, result.status as 404 | 409) : c.json(result);
+});
+
+app.get("/api/admin/accounts", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  return c.json({ accounts: listOrganizationAccounts(owner.organizationId) });
+});
+
+app.patch("/api/admin/accounts/:username", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const username = c.req.param("username").trim().toLowerCase();
+  if (username === owner.username) return c.json({ error: "The active owner cannot be disabled here" }, 409);
+  const body = await c.req.json().catch(() => null) as { status?: unknown; trialEndsAt?: unknown } | null;
+  const status = body?.status;
+  if (status !== "active" && status !== "suspended" && status !== "revoked") return c.json({ error: "status must be active, suspended, or revoked" }, 400);
+  const trialEndsAt = body?.trialEndsAt === null ? null : typeof body?.trialEndsAt === "number" && Number.isFinite(body.trialEndsAt) ? body.trialEndsAt : undefined;
+  if (!updateOrganizationAccount(owner.organizationId, username, status, trialEndsAt)) return c.json({ error: "Account not found" }, 404);
+  return c.json({ updated: true, username, status });
 });
 
 // Resend signs webhook requests with Svix headers. Always verify the raw body
@@ -2633,6 +2697,12 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
   const incident = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!incident || typeof incident !== "object")
     return c.json({ error: "incident is required" }, 400);
+  const account = accountForRequest(c);
+  if (account && typeof incident.incidentId === "string") {
+    const owned = getDb().select({ id: schema.incidents.id }).from(schema.incidents)
+      .where(and(eq(schema.incidents.id, incident.incidentId), eq(schema.incidents.organizationId, account.organizationId))).get();
+    if (!owned) return c.json({ error: "Incident is not available to this organization" }, 404);
+  }
   const savedFields =
     (incident.icsForms as Record<string, { fields?: Record<string, unknown> }> | undefined)?.[
       loaded.definition[0]
@@ -2662,6 +2732,12 @@ app.post("/api/ics-forms/:formId/pdf", async (c) => {
   const incident = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!incident || typeof incident !== "object")
     return c.json({ error: "incident is required" }, 400);
+  const account = accountForRequest(c);
+  if (account && typeof incident.incidentId === "string") {
+    const owned = getDb().select({ id: schema.incidents.id }).from(schema.incidents)
+      .where(and(eq(schema.incidents.id, incident.incidentId), eq(schema.incidents.organizationId, account.organizationId))).get();
+    if (!owned) return c.json({ error: "Incident is not available to this organization" }, 404);
+  }
   const bytes = await fillIcsPdf(loaded.pdf, loaded.definition[0], incident,
     (name) => automaticIcsValue(name, incident, loaded.definition[0]));
   const safeName =
@@ -2678,7 +2754,9 @@ app.post("/api/ics-forms/:formId/pdf", async (c) => {
 
 // ─── Durable incident reports ──────────────────────────────────────────
 app.get("/api/incidents", async (c) => {
-  const rows = await getDb().select().from(schema.incidents);
+  const account = accountForRequest(c);
+  const rows = await getDb().select().from(schema.incidents)
+    .where(eq(schema.incidents.organizationId, account?.organizationId || "default-org"));
   const incidents = rows.filter((row) => row.status !== "Deleted").flatMap((row) => {
     try {
       return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision }];
@@ -2704,6 +2782,7 @@ app.post("/api/incidents", async (c) => {
   const conflicts: Array<{ incidentId: string; reason: string; server: Record<string, unknown> }> = [];
   let ignored = 0;
   const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
   getDb().transaction((tx) => {
     for (const incident of incidents) {
       const id = incident.incidentId as string;
@@ -2711,6 +2790,11 @@ app.post("/api/incidents", async (c) => {
       const { _syncRevision: _baseRevision, _syncFingerprint: _oldFingerprint, ...incomingContent } = incident;
       void _baseRevision; void _oldFingerprint;
       const fingerprint = createHash('sha256').update(JSON.stringify(incomingContent)).digest('hex');
+      if (existing && existing.organizationId !== organizationId) {
+        conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision } });
+        ignored += 1;
+        continue;
+      }
       if (existing) {
         let previous: Record<string, unknown> = {};
         try { previous = JSON.parse(existing.report); } catch { /* retain recoverable record */ }
@@ -2736,9 +2820,9 @@ app.post("/api/incidents", async (c) => {
         if (!record.preparedBy) { record.preparedBy = account.displayName; record.preparedByUserId = account.username; record.preparedBySource = 'account-profile'; }
       }
       const status = typeof record.status === "string" ? record.status : "Active";
-      tx.insert(schema.incidents).values({ id, status, report: JSON.stringify(record), revision })
+      tx.insert(schema.incidents).values({ id, organizationId, status, report: JSON.stringify(record), revision })
         .onConflictDoUpdate({ target: schema.incidents.id,
-          set: { status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
+          set: { organizationId, status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
       accepted.push({ incidentId: id, revision });
     }
   });
@@ -2747,7 +2831,8 @@ app.post("/api/incidents", async (c) => {
 
 app.delete("/api/incidents/:incidentId", async (c) => {
   const incidentId = c.req.param("incidentId");
-  const [incident] = await getDb().select().from(schema.incidents).where(eq(schema.incidents.id, incidentId));
+  const organizationId = accountForRequest(c)?.organizationId || "default-org";
+  const [incident] = await getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId)));
   if (!incident) return c.json({ error: "Incident report not found" }, 404);
   if (incident.status !== "Completed") return c.json({ error: "Active incident reports cannot be deleted" }, 409);
   await getDb().update(schema.incidents).set({
@@ -2755,7 +2840,7 @@ app.delete("/api/incidents/:incidentId", async (c) => {
     revision: sql`${schema.incidents.revision} + 1`,
     report: JSON.stringify({ incidentId, status: "Deleted" }),
     updatedAt: sql`(datetime('now'))`,
-  }).where(eq(schema.incidents.id, incidentId));
+  }).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId)));
   return c.json({ deleted: incidentId });
 });
 
@@ -2763,13 +2848,14 @@ app.delete("/api/incidents/:incidentId", async (c) => {
 app.get("/api/sync/:clientId", async (c) => {
   const db = getDb();
   const clientId = c.req.param("clientId");
+  const organizationId = accountForRequest(c)?.organizationId || "default-org";
   const _since = c.req.query("since"); // ISO timestamp (reserved for future delta sync)
   void _since;
 
   // Update sync state
   await db
     .insert(schema.syncState)
-    .values({ clientId })
+    .values({ clientId: `${organizationId}:${clientId}` })
     .onConflictDoUpdate({
       target: schema.syncState.clientId,
       set: { lastSyncAt: sql`(datetime('now'))` },

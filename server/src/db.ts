@@ -34,6 +34,7 @@ export function getDb(): DbClient {
       id TEXT PRIMARY KEY,
       status TEXT NOT NULL,
       report TEXT NOT NULL,
+      organization_id TEXT NOT NULL DEFAULT 'default-org',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
@@ -111,6 +112,12 @@ export function getDb(): DbClient {
       idempotency_key TEXT NOT NULL UNIQUE,
       status TEXT NOT NULL DEFAULT 'received',
       ip_hash TEXT,
+      organization_id TEXT,
+      reviewed_by TEXT,
+      reviewed_at TEXT,
+      denial_reason TEXT,
+      trial_ends_at INTEGER,
+      activation_username TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_customer_requests_email ON customer_requests(email);
@@ -137,6 +144,17 @@ export function getDb(): DbClient {
     CREATE INDEX IF NOT EXISTS idx_email_events_email ON email_events(email_id);
     CREATE INDEX IF NOT EXISTS idx_email_events_type ON email_events(event_type);
   `);
+  const ensureColumn = (table: string, column: string, definition: string) => {
+    const columns = conn.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((entry) => entry.name === column)) conn.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  };
+  ensureColumn("incidents", "organization_id", "TEXT NOT NULL DEFAULT 'default-org'");
+  ensureColumn("customer_requests", "organization_id", "TEXT");
+  ensureColumn("customer_requests", "reviewed_by", "TEXT");
+  ensureColumn("customer_requests", "reviewed_at", "TEXT");
+  ensureColumn("customer_requests", "denial_reason", "TEXT");
+  ensureColumn("customer_requests", "trial_ends_at", "INTEGER");
+  ensureColumn("customer_requests", "activation_username", "TEXT");
   const chemicalColumns = conn.prepare("PRAGMA table_info(tier2_chemicals)").all() as Array<{ name: string }>;
   if (!chemicalColumns.some((column) => column.name === "facility_id")) {
     conn.exec("ALTER TABLE tier2_chemicals ADD COLUMN facility_id TEXT REFERENCES tier2_facilities(id) ON DELETE CASCADE");
