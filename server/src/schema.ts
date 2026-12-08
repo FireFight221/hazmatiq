@@ -428,6 +428,91 @@ export const incidents = sqliteTable(
   (t) => ({ statusIdx: index("idx_incidents_status").on(t.status) }),
 );
 
+// Agency-owned preparedness records. The JSON payload keeps the existing
+// offline-first editor extensible while the envelope provides tenant,
+// authorization, revision, and audit boundaries on the server.
+export const preIncidentPlans = sqliteTable(
+  "pre_incident_plans",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("default-org"),
+    ownerUsername: text("owner_username"),
+    name: text("name").notNull(),
+    planType: text("plan_type").notNull(),
+    status: text("status").notNull().default("Draft"),
+    payload: text("payload").notNull().default("{}"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ organizationIdx: index("idx_preplans_organization").on(t.organizationId), updatedIdx: index("idx_preplans_updated").on(t.updatedAt) }),
+);
+
+export const planningExercises = sqliteTable(
+  "planning_exercises",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("default-org"),
+    ownerUsername: text("owner_username"),
+    name: text("name").notNull(),
+    planType: text("plan_type").notNull().default("Tabletop Readiness Exercise"),
+    status: text("status").notNull().default("Draft"),
+    payload: text("payload").notNull().default("{}"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ organizationIdx: index("idx_exercises_organization").on(t.organizationId), updatedIdx: index("idx_exercises_updated").on(t.updatedAt) }),
+);
+
+export const planningMaps = sqliteTable(
+  "planning_maps",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("default-org"),
+    ownerUsername: text("owner_username"),
+    name: text("name").notNull(),
+    planType: text("plan_type").notNull().default("Planning Map"),
+    status: text("status").notNull().default("Draft"),
+    payload: text("payload").notNull().default("{}"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ organizationIdx: index("idx_planning_maps_organization").on(t.organizationId), updatedIdx: index("idx_planning_maps_updated").on(t.updatedAt) }),
+);
+
+export const incidentMembers = sqliteTable(
+  "incident_members",
+  {
+    incidentId: text("incident_id").notNull(),
+    organizationId: text("organization_id").notNull(),
+    username: text("username").notNull(),
+    role: text("role").notNull().default("member"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ membershipIdx: uniqueIndex("uq_incident_member").on(t.incidentId, t.username), organizationIdx: index("idx_incident_members_organization").on(t.organizationId) }),
+);
+
+export const incidentJoinRequests = sqliteTable(
+  "incident_join_requests",
+  {
+    id: text("id").primaryKey(),
+    incidentId: text("incident_id").notNull(),
+    organizationId: text("organization_id").notNull(),
+    requesterUsername: text("requester_username").notNull(),
+    requesterName: text("requester_name").notNull(),
+    incidentName: text("incident_name").notNull(),
+    address: text("address").notNull(),
+    incidentNumber: text("incident_number"),
+    status: text("status").notNull().default("pending"),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: text("reviewed_at"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ incidentIdx: index("idx_incident_join_requests_incident").on(t.incidentId), organizationIdx: index("idx_incident_join_requests_organization").on(t.organizationId) }),
+);
+
 export type ChemicalRow = typeof chemicals.$inferSelect;
 export type TransportationIdentifierRow = typeof transportationIdentifiers.$inferSelect;
 export type ChemicalTransportLinkRow = typeof chemicalTransportLinks.$inferSelect;
@@ -447,3 +532,8 @@ export type CustomerRequestRow = typeof customerRequests.$inferSelect;
 export type EmailDeliveryRow = typeof emailDeliveries.$inferSelect;
 export type EmailEventRow = typeof emailEvents.$inferSelect;
 export type IncidentRow = typeof incidents.$inferSelect;
+export type PreIncidentPlanRow = typeof preIncidentPlans.$inferSelect;
+export type PlanningExerciseRow = typeof planningExercises.$inferSelect;
+export type PlanningMapRow = typeof planningMaps.$inferSelect;
+export type IncidentMemberRow = typeof incidentMembers.$inferSelect;
+export type IncidentJoinRequestRow = typeof incidentJoinRequests.$inferSelect;

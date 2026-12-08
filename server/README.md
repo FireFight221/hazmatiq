@@ -80,6 +80,9 @@ Browser ──> Hono (Node 20) ──┬──> serves server/public/ (static UI
 |----------|---------|-------------|
 | `PORT` | `3000` | Server port |
 | `SQLITE_PATH` | `./local.db` | SQLite database file path |
+| `EMERGENZ_AUTH_MODE` | `off` | Set to `required` for production application authentication |
+| `EMERGENZ_OWNER_EMAIL` | `getemergenz@gmail.com` | Fixed Platform Owner identity; bootstrap rejects other addresses |
+| `EMERGENZ_OWNER_BOOTSTRAP_SECRET` | empty | Render-only secret for the protected one-time owner activation request; never expose or commit it |
 | `NASA_FIRMS_MAP_KEY` | empty | Server-only NASA FIRMS key; empty means active fire detections report `NOT CONFIGURED` |
 | `RESEND_API_KEY` | empty | Server-only domain-restricted Resend sending key; empty disables customer-request email delivery |
 | `RESEND_FROM` | `EMERGENZ <hello@getemergenz.com>` | Verified sender identity |

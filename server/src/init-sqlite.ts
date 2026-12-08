@@ -273,6 +273,85 @@ CREATE TABLE IF NOT EXISTS incidents (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  token_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  user_id TEXT,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS security_audit_events (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS pre_incident_plans (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT 'default-org',
+  owner_username TEXT,
+  name TEXT NOT NULL,
+  plan_type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Draft',
+  payload TEXT NOT NULL DEFAULT '{}',
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_preplans_organization ON pre_incident_plans(organization_id);
+CREATE TABLE IF NOT EXISTS planning_exercises (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT 'default-org',
+  owner_username TEXT,
+  name TEXT NOT NULL,
+  plan_type TEXT NOT NULL DEFAULT 'Tabletop Readiness Exercise',
+  status TEXT NOT NULL DEFAULT 'Draft',
+  payload TEXT NOT NULL DEFAULT '{}',
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_exercises_organization ON planning_exercises(organization_id);
+CREATE TABLE IF NOT EXISTS planning_maps (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT 'default-org',
+  owner_username TEXT,
+  name TEXT NOT NULL,
+  plan_type TEXT NOT NULL DEFAULT 'Planning Map',
+  status TEXT NOT NULL DEFAULT 'Draft',
+  payload TEXT NOT NULL DEFAULT '{}',
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_planning_maps_organization ON planning_maps(organization_id);
+CREATE TABLE IF NOT EXISTS incident_members (
+  incident_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  username TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (incident_id, username)
+);
+CREATE INDEX IF NOT EXISTS idx_incident_members_organization ON incident_members(organization_id);
+CREATE TABLE IF NOT EXISTS incident_join_requests (
+  id TEXT PRIMARY KEY,
+  incident_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  requester_username TEXT NOT NULL,
+  requester_name TEXT NOT NULL,
+  incident_name TEXT NOT NULL,
+  address TEXT NOT NULL,
+  incident_number TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_incident_join_requests_incident ON incident_join_requests(incident_id);
 
 CREATE TABLE IF NOT EXISTS organizations (
   id TEXT PRIMARY KEY,
@@ -280,12 +359,16 @@ CREATE TABLE IF NOT EXISTS organizations (
   plan TEXT NOT NULL DEFAULT 'pilot',
   status TEXT NOT NULL DEFAULT 'active',
   trial_ends_at INTEGER,
+  seat_limit INTEGER NOT NULL DEFAULT 25,
+  agency_id TEXT UNIQUE,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-INSERT OR IGNORE INTO organizations(id, name, plan, status) VALUES ('default-org', 'Default organization', 'pilot', 'active');
+INSERT OR IGNORE INTO organizations(id, name, plan, status, agency_id) VALUES ('default-org', 'Default organization', 'pilot', 'active', 'DEFAULTORG');
 
 CREATE TABLE IF NOT EXISTS app_users (
-  username TEXT PRIMARY KEY,
+  user_id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  normalized_username TEXT NOT NULL,
   display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   organization_id TEXT NOT NULL DEFAULT 'default-org',
@@ -293,11 +376,15 @@ CREATE TABLE IF NOT EXISTS app_users (
   plan TEXT NOT NULL DEFAULT 'pilot',
   status TEXT NOT NULL DEFAULT 'active',
   trial_ends_at INTEGER,
-  enabled INTEGER NOT NULL DEFAULT 1
+  enabled INTEGER NOT NULL DEFAULT 1,
+  verified_email TEXT,
+  email_verified INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(organization_id, normalized_username)
 );
 CREATE TABLE IF NOT EXISTS app_sessions (
   token_hash TEXT PRIMARY KEY,
   username TEXT NOT NULL,
+  user_id TEXT,
   csrf TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
@@ -365,6 +452,13 @@ const ensureColumn = (table: string, column: string, definition: string) => {
 };
 ensureColumn("incidents", "organization_id", "TEXT NOT NULL DEFAULT 'default-org'");
 ensureColumn("incidents", "revision", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("organizations", "seat_limit", "INTEGER NOT NULL DEFAULT 25");
+ensureColumn("organizations", "agency_id", "TEXT");
+ensureColumn("app_sessions", "user_id", "TEXT");
+ensureColumn("password_reset_tokens", "user_id", "TEXT");
+ensureColumn("planning_exercises", "plan_type", "TEXT NOT NULL DEFAULT 'Tabletop Readiness Exercise'");
+ensureColumn("planning_maps", "plan_type", "TEXT NOT NULL DEFAULT 'Planning Map'");
+ensureColumn("planning_maps", "status", "TEXT NOT NULL DEFAULT 'Draft'");
 ensureColumn("customer_requests", "organization_id", "TEXT");
 ensureColumn("customer_requests", "reviewed_by", "TEXT");
 ensureColumn("customer_requests", "reviewed_at", "TEXT");

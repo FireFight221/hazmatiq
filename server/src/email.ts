@@ -246,6 +246,43 @@ export async function sendCustomerRequestEmails(request: CustomerRequestInput) {
   };
 }
 
+function secureAccountEmail(title: string, content: string, values: ReturnType<typeof config>) {
+  return shell(title, content, values.logoUrl, values.siteUrl, values.support);
+}
+
+export async function sendOwnerActivationEmail(email: string, displayName: string, token: string) {
+  const values = config();
+  if (!values.apiKey) throw new Error("Resend is not configured");
+  const activationUrl = `${values.appUrl.replace(/\/$/, "")}/activate?token=${encodeURIComponent(token)}`;
+  const greeting = escapeHtml(displayName || "Platform Owner");
+  const subject = "EMERGENZ — establish your Platform Owner account";
+  const html = secureAccountEmail(subject, `<p style="margin:0 0 18px;font-size:18px;font-weight:700">Welcome to EMERGENZ, ${greeting}.</p><p style="margin:0 0 18px;line-height:1.7">Use the secure link below to establish your permanent Platform Owner account. The link expires in 30 minutes and can be used once.</p><p style="margin:0 0 24px"><a href="${escapeHtml(activationUrl)}" style="display:inline-block;padding:13px 18px;background:#d7a62a;color:#102c40;text-decoration:none;border-radius:6px;font-weight:700">Establish Owner Access</a></p><p style="margin:0;color:#506579;font-size:12px;line-height:1.6">If you did not request this, do not use the link and contact ${escapeHtml(values.support)}. EMERGENZ will never ask you to send a password by email.</p>`, values);
+  const result = await new Resend(values.apiKey).emails.send({ from: values.from, to: [email], replyTo: values.support, subject, html, text: `Welcome to EMERGENZ, ${displayName || "Platform Owner"}.\n\nEstablish your permanent Platform Owner account using this one-time link (expires in 30 minutes):\n${activationUrl}\n\nEMERGENZ will never ask you to send a password by email.` }, { idempotencyKey: `owner-activation/${createHash("sha256").update(token).digest("hex")}` });
+  if (result.error) throw result.error;
+  return result.data?.id || "accepted";
+}
+
+export async function sendPasswordRecoveryEmail(email: string, displayName: string, token: string) {
+  const values = config();
+  if (!values.apiKey) throw new Error("Resend is not configured");
+  const resetUrl = `${values.appUrl.replace(/\/$/, "")}/reset-password?token=${encodeURIComponent(token)}`;
+  const subject = "EMERGENZ — reset your password";
+  const html = secureAccountEmail(subject, `<p style="margin:0 0 18px;font-size:18px;font-weight:700">Reset your EMERGENZ password, ${escapeHtml(displayName || "responder")}.</p><p style="margin:0 0 18px;line-height:1.7">Use this one-time link to establish a new password. It expires in 30 minutes.</p><p style="margin:0 0 24px"><a href="${escapeHtml(resetUrl)}" style="display:inline-block;padding:13px 18px;background:#d7a62a;color:#102c40;text-decoration:none;border-radius:6px;font-weight:700">Reset Password</a></p><p style="margin:0;color:#506579;font-size:12px;line-height:1.6">If you did not request this, ignore this message. EMERGENZ will never ask you to send a password by email.</p>`, values);
+  const result = await new Resend(values.apiKey).emails.send({ from: values.from, to: [email], replyTo: values.support, subject, html, text: `Reset your EMERGENZ password using this one-time link (expires in 30 minutes):\n${resetUrl}` }, { idempotencyKey: `password-recovery/${createHash("sha256").update(token).digest("hex")}` });
+  if (result.error) throw result.error;
+  return result.data?.id || "accepted";
+}
+
+export async function sendOwnerMfaCode(email: string, displayName: string, code: string) {
+  const values = config();
+  if (!values.apiKey) throw new Error("Resend is not configured");
+  const subject = "EMERGENZ — Platform Owner verification code";
+  const html = secureAccountEmail(subject, `<p style="margin:0 0 18px;font-size:18px;font-weight:700">Verify administrative access, ${escapeHtml(displayName || "Platform Owner")}.</p><p style="margin:0 0 18px;line-height:1.7">Your one-time EMERGENZ Platform Owner verification code is:</p><p style="margin:0 0 24px;font-size:28px;letter-spacing:7px;font-weight:800;color:#102c40">${escapeHtml(code)}</p><p style="margin:0;color:#506579;font-size:12px;line-height:1.6">The code expires in 10 minutes. If you did not request this, contact ${escapeHtml(values.support)}.</p>`, values);
+  const result = await new Resend(values.apiKey).emails.send({ from: values.from, to: [email], replyTo: values.support, subject, html, text: `Your EMERGENZ Platform Owner verification code is ${code}. It expires in 10 minutes.` }, { idempotencyKey: `owner-mfa/${createHash("sha256").update(`${email}:${code}`).digest("hex")}` });
+  if (result.error) throw result.error;
+  return result.data?.id || "accepted";
+}
+
 export function requestFingerprint(request: Pick<CustomerRequestInput, "requestType" | "email" | "organization" | "message">) {
   return createHash("sha256").update(`${request.requestType}|${request.email}|${request.organization}|${request.message}`).digest("hex");
 }

@@ -1,5 +1,6 @@
 (function () {
   'use strict';
+  document.documentElement?.classList?.add('em-auth-pending');
   const nativeFetch = window.fetch.bind(window);
   let account = null, required = null, installPrompt = null, releaseAccess;
   let syncText = 'Checking connection…', conflicts = [], resolver = null;
@@ -7,7 +8,7 @@
   const accessReady = new Promise((resolve) => { releaseAccess = resolve; });
   const domReady = document.readyState === 'loading' ? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true })) : Promise.resolve();
   let bar, status, connectionDot, connectionLabel, warning, signButton, installButton, updateButton, conflictButton, login;
-  let connectionDetail, accountDetail, installDetail;
+  let connectionDetail, accountDetail, installDetail, ownerAdminCard, accountCard;
   let checkForUpdate = () => {};
   // App updates: the served page carries its build id; /app-version.json reports
   // the build now deployed. A difference means this open tab is stale.
@@ -20,6 +21,7 @@
   let updateDetail, updateStatusDetail, checkUpdateButton, installUpdateButton, autoUpdateInput, syncNowButton, syncBusy = false;
   function storageGet(key) { try { return window.localStorage?.getItem(key) ?? null; } catch { return null; } }
   function storageSet(key, value) { try { window.localStorage?.setItem(key, value); } catch { /* private mode */ } }
+  function queryParam(name) { try { return typeof URLSearchParams === 'function' ? new URLSearchParams(location.search).get(name) || '' : ''; } catch { return ''; } }
   function autoUpdateEnabled() { return storageGet(AUTO_UPDATE_KEY) !== 'off'; }
   function shortBuild(version) { return version ? [version.build, version.commit ? `commit ${version.commit}` : ''].filter(Boolean).join(' · ') : ''; }
   function connectionState() {
@@ -28,6 +30,8 @@
   }
   function draw() {
     if (!bar) return;
+    document.documentElement?.classList?.toggle('em-auth-pending', required === true && !account);
+    if (account?.role === 'owner') mountOwnerAdministration();
     const connection = connectionState();
     status.dataset.connection = connection.state;
     connectionLabel.textContent = connection.label;
@@ -44,6 +48,18 @@
     installButton.hidden = installed;
     if (connectionDetail) connectionDetail.textContent = `${connection.label} · ${syncText.replace(/^Connected · /, '')}${verifiedAt ? ` · Last server response: ${new Date(verifiedAt).toLocaleTimeString()}` : ''}`;
     if (accountDetail) accountDetail.textContent = account ? `Signed in as ${account.displayName}` : required === null ? 'Account status unavailable. Reconnect to verify access.' : required ? 'Agency sign-in required.' : 'Pilot access: sign-in not enabled. This preview does not require an account.';
+    if (accountCard) {
+      accountCard.hidden = !account;
+      if (account) {
+        accountCard.querySelector('[data-account-name]').textContent = account.displayName || '—';
+        accountCard.querySelector('[data-account-agency]').textContent = account.agencyName || account.organizationId || '—';
+        accountCard.querySelector('[data-account-agency-id]').textContent = account.agencyId || '—';
+        accountCard.querySelector('[data-account-email]').textContent = account.verifiedEmail || 'Not available';
+        accountCard.querySelector('[data-account-status]').textContent = account.status || '—';
+        accountCard.querySelector('[data-account-entitlement]').textContent = account.role === 'owner' ? 'Permanent Commander / Platform Owner' : account.plan === 'commander_trial' ? `Commander trial${account.trialEndsAt ? ` · expires ${new Date(account.trialEndsAt).toLocaleDateString()}` : ''}` : account.plan || '—';
+        const usernameInput = accountCard.querySelector('input[name="accountUsername"]'); if (document.activeElement !== usernameInput) usernameInput.value = account.username || '';
+      }
+    }
     if (updateButton) {
       updateButton.hidden = !updateReady;
       updateButton.textContent = countdownTimer ? `Updating in ${countdownLeft}s · Update Now` : 'Update Available · Tap to Install';
@@ -93,29 +109,98 @@
     installUpdateButton = document.createElement('button'); installUpdateButton.type = 'button'; installUpdateButton.id = 'platform-install-update'; installUpdateButton.textContent = 'Install Update';
     installUpdateButton.addEventListener('click', () => requestUpdate(true));
     const updateActions = document.createElement('div'); updateActions.className = 'settings-actions'; updateActions.append(checkUpdateButton, installUpdateButton);
-    card.append(connectionDetail, accountDetail, installDetail, actions, updatesTitle, updateDetail, updateStatusDetail, autoLabel, updateActions); grid.append(card); draw();
+    card.append(connectionDetail, accountDetail, installDetail, actions, updatesTitle, updateDetail, updateStatusDetail, autoLabel, updateActions); grid.append(card);
+    accountCard = document.createElement('section'); accountCard.className = 'settings-card em-account-card'; accountCard.hidden = true;
+    accountCard.innerHTML = '<header><div><p class="eyebrow">MY ACCOUNT</p><h2>Account Settings</h2></div><button type="button" class="ghost-btn" data-change-agency>Change Agency</button></header><dl class="em-account-facts"><div><dt>Full name</dt><dd data-account-name>—</dd></div><div><dt>Agency</dt><dd data-account-agency>—</dd></div><div><dt>Agency ID</dt><dd data-account-agency-id>—</dd></div><div><dt>Verified email</dt><dd data-account-email>—</dd></div><div><dt>Status</dt><dd data-account-status>—</dd></div><div><dt>Entitlement</dt><dd data-account-entitlement>—</dd></div></dl><form data-username-form><label>Username<input name="accountUsername" autocomplete="username" required maxlength="120"></label><button type="submit" class="primary-btn">Save username</button><p role="status"></p></form><form data-password-form><h3>Change password</h3><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required minlength="14"></label><label>New password<input name="newPassword" type="password" autocomplete="new-password" required minlength="14" maxlength="256"></label><label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="14" maxlength="256"></label><button type="submit" class="primary-btn">Change password</button><p role="status"></p></form>';
+    grid.append(accountCard);
+    if (typeof accountCard.querySelector !== 'function') { accountCard = null; draw(); return; }
+    accountCard.querySelector('[data-change-agency]').addEventListener('click', () => { storageSet('emergenz.agency', ''); location.reload(); });
+    accountCard.querySelector('[data-username-form]').addEventListener('submit', async (event) => { event.preventDefault(); const form = event.currentTarget; const note = form.querySelector('[role="status"]'); try { const response = await nativeFetch('/api/auth/username', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-EMERGENZ-CSRF': account?.csrf || '' }, body: JSON.stringify({ username: form.elements.accountUsername.value }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Username could not be changed.'); account.username = data.username; note.textContent = 'Username updated.'; } catch (error) { note.textContent = error.message; } });
+    accountCard.querySelector('[data-password-form]').addEventListener('submit', async (event) => { event.preventDefault(); const form = event.currentTarget; const note = form.querySelector('[role="status"]'); if (form.elements.newPassword.value !== form.elements.confirmPassword.value) { note.textContent = 'Passwords do not match.'; return; } try { const response = await nativeFetch('/api/auth/password', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-EMERGENZ-CSRF': account?.csrf || '' }, body: JSON.stringify({ currentPassword: form.elements.currentPassword.value, newPassword: form.elements.newPassword.value }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Password could not be changed.'); note.textContent = 'Password changed. Sign in again on this device.'; setTimeout(() => location.reload(), 800); } catch (error) { note.textContent = error.message; } });
+    accountCard.querySelectorAll('input[type="password"]').forEach((input) => { const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'em-platform-password-toggle'; toggle.textContent = 'Show password'; toggle.addEventListener('click', () => { const visible = input.type === 'text'; input.type = visible ? 'password' : 'text'; toggle.textContent = visible ? 'Show password' : 'Hide password'; }); input.parentElement.append(toggle); });
+    draw();
+  }
+  function mountOwnerAdministration() {
+    const grid = document.querySelector('#settings .settings-workspace-grid');
+    if (!grid || ownerAdminCard) return;
+    ownerAdminCard = document.createElement('section'); ownerAdminCard.className = 'settings-card em-owner-admin'; ownerAdminCard.setAttribute('aria-labelledby', 'owner-admin-title');
+    ownerAdminCard.innerHTML = '<header><div><p class="eyebrow">OWNER CONTROL PLANE</p><h2 id="owner-admin-title">Platform Administration</h2></div><button type="button" class="primary-btn em-owner-launch">Launch EMERGENZ</button></header><p class="em-owner-admin-status" role="status" aria-live="polite">Owner authorization is active. Administrative actions are audited.</p><div class="em-owner-admin-actions"><button type="button" class="ghost-btn" data-owner-refresh>Refresh admin data</button></div><div class="em-owner-admin-grid"><div><h3>Demo &amp; trial requests</h3><div data-owner-requests></div></div><div><h3>Customer accounts</h3><div data-owner-accounts></div></div><div data-owner-organizations-wrap hidden><h3>Organizations &amp; seats</h3><div data-owner-organizations></div></div><div><h3>Security audit</h3><div data-owner-audit></div></div></div>';
+    grid.prepend(ownerAdminCard);
+    ownerAdminCard.querySelector('.em-owner-launch').addEventListener('click', () => { window.location.assign('/'); });
+    ownerAdminCard.querySelector('[data-owner-refresh]').addEventListener('click', () => { void refreshOwnerAdministration(); });
+    void refreshOwnerAdministration();
+  }
+  async function refreshOwnerAdministration() {
+    if (!ownerAdminCard || !account?.csrf) return;
+    const headers = { 'X-EMERGENZ-CSRF': account.csrf }; const status = ownerAdminCard.querySelector('.em-owner-admin-status');
+    try {
+      const [requestsResponse, accountsResponse, auditResponse, organizationsResponse] = await Promise.all([
+        nativeFetch('/api/commercial/requests', { headers }), nativeFetch('/api/admin/accounts', { headers }), nativeFetch('/api/admin/audit', { headers }), nativeFetch('/api/admin/organizations', { headers }),
+      ]);
+      const requests = requestsResponse.ok ? (await requestsResponse.json()).requests || [] : [];
+      const accounts = accountsResponse.ok ? (await accountsResponse.json()).accounts || [] : [];
+      const audit = auditResponse.ok ? (await auditResponse.json()).events || [] : [];
+      const organizations = organizationsResponse.ok ? (await organizationsResponse.json()).organizations || [] : [];
+      const requestsEl = ownerAdminCard.querySelector('[data-owner-requests]'); requestsEl.replaceChildren();
+      if (!requests.length) requestsEl.textContent = 'No customer requests.';
+      requests.slice(0, 20).forEach((request) => { const row = document.createElement('div'); row.className = 'em-owner-row'; const label = document.createElement('span'); label.textContent = `${request.name} · ${request.organization} · ${request.status}`; row.append(label); if (['received', 'notified', 'email_not_configured', 'email_delivery_failed'].includes(request.status)) { const approve = document.createElement('button'); approve.className = 'primary-btn'; approve.type = 'button'; approve.textContent = 'Approve'; approve.addEventListener('click', async () => { await nativeFetch(`/api/commercial/requests/${encodeURIComponent(request.id)}/approve`, { method: 'POST', headers }); refreshOwnerAdministration(); }); const deny = document.createElement('button'); deny.className = 'ghost-btn'; deny.type = 'button'; deny.textContent = 'Deny'; deny.addEventListener('click', async () => { const reason = window.prompt('Reason for denial:', 'Request denied by Platform Owner.'); if (reason === null) return; await nativeFetch(`/api/commercial/requests/${encodeURIComponent(request.id)}/deny`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) }); refreshOwnerAdministration(); }); row.append(approve, deny); } requestsEl.append(row); });
+      const accountsEl = ownerAdminCard.querySelector('[data-owner-accounts]'); accountsEl.replaceChildren(); if (!accounts.length) accountsEl.textContent = 'No accounts.'; accounts.slice(0, 30).forEach((item) => { const row = document.createElement('div'); row.className = 'em-owner-row'; const label = document.createElement('span'); label.textContent = `${item.displayName} · ${item.username} · ${item.organizationId || ''} · ${item.status}`; row.append(label); if (item.role !== 'owner') { const suspend = document.createElement('button'); suspend.className = 'ghost-btn'; suspend.type = 'button'; suspend.textContent = item.status === 'suspended' ? 'Restore' : 'Suspend'; suspend.addEventListener('click', async () => { await nativeFetch(`/api/admin/accounts/${encodeURIComponent(item.userId)}`, { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: item.status === 'suspended' ? 'active' : 'suspended' }) }); refreshOwnerAdministration(); }); const revoke = document.createElement('button'); revoke.className = 'ghost-btn'; revoke.type = 'button'; revoke.textContent = 'Revoke'; revoke.addEventListener('click', async () => { if (!window.confirm(`Revoke ${item.username}?`)) return; await nativeFetch(`/api/admin/accounts/${encodeURIComponent(item.userId)}`, { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'revoked' }) }); refreshOwnerAdministration(); }); row.append(suspend, revoke); } accountsEl.append(row); });
+      const organizationsWrap = ownerAdminCard.querySelector('[data-owner-organizations-wrap]'); const organizationsEl = ownerAdminCard.querySelector('[data-owner-organizations]'); organizationsWrap.hidden = !organizationsResponse.ok; organizationsEl.replaceChildren(); organizations.forEach((item) => { const row = document.createElement('div'); row.className = 'em-owner-row'; const label = document.createElement('span'); label.textContent = `${item.name} · ${item.agencyId || '—'} · ${item.plan} · ${item.status} · ${item.seatLimit} seats`; row.append(label); if (item.id !== 'platform-owner') { const button = document.createElement('button'); button.className = 'ghost-btn'; button.type = 'button'; button.textContent = item.status === 'suspended' ? 'Restore' : 'Suspend'; button.addEventListener('click', async () => { await nativeFetch(`/api/admin/organizations/${encodeURIComponent(item.id)}`, { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: item.status === 'suspended' ? 'active' : 'suspended' }) }); refreshOwnerAdministration(); }); const agencyButton = document.createElement('button'); agencyButton.className = 'ghost-btn'; agencyButton.type = 'button'; agencyButton.textContent = 'Set Agency ID'; agencyButton.addEventListener('click', async () => { const agencyId = window.prompt('Agency ID (3–20 letters/numbers):', item.agencyId || ''); if (!agencyId) return; await nativeFetch(`/api/admin/organizations/${encodeURIComponent(item.id)}`, { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ agencyId }) }); refreshOwnerAdministration(); }); row.append(button, agencyButton); } organizationsEl.append(row); });
+      const auditEl = ownerAdminCard.querySelector('[data-owner-audit]'); auditEl.replaceChildren(); audit.slice(0, 20).forEach((item) => { const row = document.createElement('div'); row.className = 'em-owner-audit-row'; row.textContent = `${item.createdAt} · ${item.action} · ${item.target}`; auditEl.append(row); }); if (!audit.length) auditEl.textContent = 'No audit events.';
+      if (status) status.textContent = `Owner administration refreshed · ${new Date().toLocaleTimeString()}. Customer passwords, raw tokens, and secrets are never displayed.`;
+    } catch { if (status) status.textContent = 'Administrative data could not be refreshed. No access was granted or changed.'; }
   }
   async function signIn() {
     await domReady;
     if (!login) {
       login = document.createElement('dialog'); login.className = 'em-platform-dialog';
-      login.innerHTML = '<form><h2>Sign In to EMERGENZ</h2><p>Use your agency-issued account.</p><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><p role="alert"></p><button type="submit">Sign In</button></form>';
+      const adminMode = location.pathname === '/admin-login';
+      login.innerHTML = `<form><img class="em-platform-logo" src="/assets/emergenz-logo-transparent.webp" alt="EMERGENZ"><h2>${adminMode ? 'Platform Owner Administration' : 'Welcome to EMERGENZ'}</h2><p>${adminMode ? 'Authorized Platform Owner access only.' : 'Sign in to access your emergency response platform.'}</p><label>Agency ID (optional)<input name="agencyId" type="text" autocomplete="organization" maxlength="24" placeholder="e.g. PELHAMFD"></label><label>Username or verified email<input name="username" type="text" autocomplete="username" required maxlength="120"></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><label class="em-platform-remember"><input name="remember" type="checkbox"> Trust this device for 30 days</label><p role="alert"></p><button type="submit">Sign In</button><button type="button" class="em-platform-recovery">Forgot Password?</button>${adminMode ? '<p class="em-platform-admin-note">Administrative actions are audited and owner authorization is enforced on the server.</p>' : '<p class="em-platform-admin-link"><a href="/admin-login"><span aria-hidden="true">🔒</span> Admin Login</a></p>'}<p class="em-platform-copyright">© EMERGENZ</p></form>`;
       document.body.append(login);
+      const loginAgency = queryParam('agency') || storageGet('emergenz.agency') || '';
+      login.querySelector('input[name="agencyId"]').value = loginAgency.toUpperCase();
+      const loginPassword = login.querySelector('input[name="password"]'); const loginToggle = document.createElement('button'); loginToggle.type = 'button'; loginToggle.className = 'em-platform-password-toggle'; loginToggle.textContent = 'Show password'; loginToggle.addEventListener('click', () => { const visible = loginPassword.type === 'text'; loginPassword.type = visible ? 'password' : 'text'; loginToggle.textContent = visible ? 'Show password' : 'Hide password'; }); loginPassword.parentElement.append(loginToggle);
       login.addEventListener('cancel', (event) => event.preventDefault());
       login.querySelector('form').addEventListener('submit', async (event) => {
         event.preventDefault(); const form = event.currentTarget;
         const submit = form.querySelector('button'); submit.disabled = true;
         try {
-          const response = await nativeFetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: form.elements.username.value, password: form.elements.password.value }) });
-          const data = await response.json();
+          let response = await nativeFetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agencyId: form.elements.agencyId.value, username: form.elements.username.value, password: form.elements.password.value, remember: form.elements.remember.checked, administrative: adminMode }) });
+          let data = await response.json();
           if (!response.ok) throw new Error(data.error || 'Sign-in failed');
-          account = data.user; form.elements.password.value = ''; login.close(); releaseAccess(); draw();
+          if (data.mfaRequired) { const code = window.prompt('Enter the six-digit Platform Owner verification code sent to your verified email:'); if (!code) throw new Error('Administrative verification is required.'); response = await nativeFetch('/api/auth/admin-mfa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId: data.challengeId, code, remember: form.elements.remember.checked }) }); data = await response.json(); if (!response.ok) throw new Error(data.error || 'Administrative verification failed.'); }
+          if (adminMode && data.user?.role !== 'owner') { await nativeFetch('/api/auth/logout', { method: 'POST', headers: { 'X-EMERGENZ-CSRF': data.user?.csrf || '' } }); throw new Error('Platform Owner authorization required.'); }
+          account = data.user; if (data.user?.agencyId) localStorage.setItem('emergenz.agency', data.user.agencyId); form.elements.password.value = ''; login.close(); releaseAccess(); draw();
+          if (adminMode) window.setTimeout(() => window.HazMatIQ?.showView?.('settings'), 0);
           window.dispatchEvent(new Event('emergenz:signed-in'));
         } catch (error) { form.querySelector('[role="alert"]').textContent = error.message; }
         finally { submit.disabled = false; }
       });
+      login.querySelector('.em-platform-recovery').addEventListener('click', async () => {
+        const email = window.prompt('Enter your verified EMERGENZ email address (Cancel to use Agency ID and username):');
+        const body = email ? { email } : { agencyId: window.prompt('Enter your Agency ID:') || '', username: window.prompt('Enter your username:') || '' };
+        const response = await nativeFetch('/api/auth/recovery/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+        const data = await response.json().catch(() => ({}));
+        login.querySelector('[role="alert"]').textContent = data.message || 'If that account exists, a password recovery link has been sent.';
+      });
     }
     if (!login.open) login.showModal();
+  }
+  async function activationDialog(token, reset = false) {
+    await domReady;
+    const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog';
+    const title = reset ? 'Reset your EMERGENZ password' : 'Establish your EMERGENZ account';
+    dialog.innerHTML = `<form><h2>${title}</h2><p>${reset ? 'Choose a new password. The one-time link expires shortly.' : 'Choose your display name, agency-scoped username, and a strong password. This one-time link expires shortly.'}</p>${reset ? '' : '<label>Display name<input name="displayName" autocomplete="name" required maxlength="120"></label><label>Username<input name="username" autocomplete="username" required maxlength="120"><small>Suggested formats: first.last or first initial + last name. Usernames are unique only within your agency.</small></label>'}<label>New password<input name="password" type="password" autocomplete="new-password" required minlength="14" maxlength="256"></label><label>Confirm password<input name="confirm" type="password" autocomplete="new-password" required minlength="14" maxlength="256"></label><p role="alert"></p><button type="submit">${reset ? 'Reset Password' : 'Establish Account'}</button></form>`;
+    document.body.append(dialog);
+    if (!reset) { const display = dialog.querySelector('input[name="displayName"]'); const username = dialog.querySelector('input[name="username"]'); display.addEventListener('input', () => { if (username.dataset.edited) return; const words = display.value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean); if (words.length >= 2) username.value = `${words[0]}.${words[words.length - 1]}`; else if (words.length === 1) username.value = words[0]; }); username.addEventListener('input', () => { username.dataset.edited = 'true'; }); }
+    dialog.querySelectorAll('input[type="password"]').forEach((input) => { const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'em-platform-password-toggle'; toggle.textContent = 'Show password'; toggle.addEventListener('click', () => { const visible = input.type === 'text'; input.type = visible ? 'password' : 'text'; toggle.textContent = visible ? 'Show password' : 'Hide password'; }); input.parentElement.append(toggle); });
+    dialog.querySelector('form').addEventListener('submit', async (event) => {
+      event.preventDefault(); const form = event.currentTarget; const alert = form.querySelector('[role="alert"]');
+      if (form.elements.password.value !== form.elements.confirm.value) { alert.textContent = 'Passwords do not match.'; return; }
+      const endpoint = reset ? '/api/auth/recovery/complete' : '/api/auth/activate'; const body = { token, password: form.elements.password.value, ...(reset ? {} : { displayName: form.elements.displayName.value, username: form.elements.username.value }) };
+      try { const response = await nativeFetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'The secure link could not be used.'); dialog.close(); dialog.remove(); if (reset) window.alert('Password reset complete. Sign in with your new password.'); await signIn(); } catch (error) { alert.textContent = error.message; }
+    });
+    dialog.addEventListener('close', () => dialog.remove(), { once: true }); dialog.showModal();
   }
   function stopCountdown() {
     if (countdownTimer) clearInterval(countdownTimer);
@@ -214,8 +299,13 @@
   };
   void nativeFetch('/api/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(10000) }).then((r) => { if (!r.ok) throw new Error('Session unavailable'); return r.json(); }).then((data) => {
     required = data.required; account = data.user; serverConnected = true; verifiedAt = Date.now();
-    if (required && !account) void signIn(); else releaseAccess(); draw();
+    const adminPage = location.pathname === '/admin-login';
+    if (adminPage && account && account.role !== 'owner') { void nativeFetch('/api/auth/logout', { method: 'POST', headers: { 'X-EMERGENZ-CSRF': account.csrf } }); account = null; }
+    const activationToken = queryParam('token');
+    if (required && !account && activationToken && location.pathname === '/activate') void activationDialog(activationToken);
+    else if (required && !account) void signIn(); else { releaseAccess(); draw(); if (adminPage && account?.role === 'owner') window.setTimeout(() => window.HazMatIQ?.showView?.('settings'), 500); }
   }).catch(() => { serverConnected = false; syncText = 'Connection unavailable · using this device’s saved work'; releaseAccess(); draw(); });
+  void domReady.then(() => { const token = queryParam('token'); if (token && location.pathname === '/reset-password') void activationDialog(token, true); });
   window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); installPrompt = event; draw(); });
   window.addEventListener('online', () => { serverConnected = null; draw(); checkForUpdate(); }); window.addEventListener('offline', () => { serverConnected = false; draw(); });
   window.addEventListener('appinstalled', () => { installPrompt = null; draw(); });
