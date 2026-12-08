@@ -67,7 +67,7 @@ describe('compact platform status and Settings actions', () => {
     expect(script).not.toContain('the server record changed. Your device’s edits have been preserved.');
   });
   it('keeps Settings light and routes owner administration to the separate portal', () => {
-    expect(settingsCss).toContain('.settings-page { background: #f5f7f8;');
+    expect(settingsCss).toContain('.settings-page { background: #f5f7f8 !important;');
     expect(settingsCss).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
     expect(script).toContain('data-owner-admin-portal');
     expect(script).not.toContain("if (account?.role === 'owner') mountOwnerAdministration();");
