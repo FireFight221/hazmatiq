@@ -55,6 +55,15 @@ const findId = (root: Element, id: string): Element | undefined => {
   return undefined;
 };
 describe('compact platform status and Settings actions', () => {
+  it('renders conflict context without exposing raw UUIDs and keeps the dialog non-blocking', () => {
+    expect(script).toContain('Incident number:');
+    expect(script).toContain('Modification date unavailable');
+    expect(script).toContain('Review Later');
+    expect(script).toContain('Use Server Copy');
+    expect(script).toContain('Keep My Changes');
+    expect(script).toContain('Technical sync details');
+    expect(script).not.toContain('the server record changed. Your device’s edits have been preserved.');
+  });
   it('keeps install and account detail in Settings and the update action in the top bar', async () => {
     const f = await fixture();
     const bar = f.body.children[0];

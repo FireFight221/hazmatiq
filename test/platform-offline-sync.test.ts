@@ -4,11 +4,11 @@ import vm from 'node:vm';
 
 function trackerFixture() {
   const values = new Map<string, string>();
-  const storage = { getItem: (key: string) => values.get(key), setItem: (key: string, value: string) => values.set(key, value) };
+  const storage = { getItem: (key: string) => values.get(key), setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) };
   const context = vm.createContext({});
   vm.runInContext(readFileSync(new URL('../server/public/incident-sync.js', import.meta.url), 'utf8'), context);
   const create = () => context.EMERGENZSync.createTracker(storage);
-  return { create };
+  return { create, storage, context };
 }
 describe('durable incident outbox', () => {
   it('restores pending writes after a page restart', () => {
@@ -45,10 +45,35 @@ describe('durable incident outbox', () => {
     expect(tracker.count()).toBe(1);
     expect(create().batch().map((item: { id: string }) => item.id)).toEqual(['kept']);
   });
+  it('persists a resolution so restore cannot recreate the same conflict', () => {
+    const { create } = trackerFixture(); const tracker = create();
+    tracker.observe('incident', 12); tracker.enqueue('incident', true);
+    tracker.resolve('incident', 12, false);
+    const restored = create();
+    expect(restored.count()).toBe(0);
+    expect(restored.wasResolved('incident', 12)).toBe(true);
+    expect(restored.wasResolved('incident', 13)).toBe(false);
+  });
+  it('keeps queue state independent when a separate scoped tracker is used', () => {
+    const { create, context, storage } = trackerFixture(); const agencyA = create();
+    agencyA.enqueue('incident-a');
+    const agencyB = context.EMERGENZSync.createTracker(storage, 'emergenz.incident-outbox.v2:agency-b');
+    expect(agencyB.count()).toBe(0);
+    expect(agencyA.count()).toBe(1);
+  });
+  it('migrates the legacy queue once into the scoped v2 key', () => {
+    const { context, storage } = trackerFixture();
+    const legacy = context.EMERGENZSync.createTracker(storage);
+    legacy.enqueue('legacy-incident');
+    const migrated = context.EMERGENZSync.createTracker(storage, 'emergenz.incident-outbox.v2:default-org', 'emergenz.incident-outbox.v1');
+    expect(migrated.batch().map((item: { id: string }) => item.id)).toEqual(['legacy-incident']);
+    expect(storage.getItem('emergenz.incident-outbox.v1')).toBeUndefined();
+  });
 });
 
 describe('stuck unsynced-change cleanup', () => {
   const script = readFileSync(new URL('../server/public/script.js', import.meta.url), 'utf8');
+  const server = readFileSync(new URL('../server/src/app.ts', import.meta.url), 'utf8');
   const platform = readFileSync(new URL('../server/public/platform.js', import.meta.url), 'utf8');
   it('prunes only ids that are missing locally or deletion-marked, before every sync and restore', () => {
     expect(script).toMatch(/incidentOutbox\.prune\(\(id\) => localIds\.has\(id\) && !isIncidentDeletionMarked\(id\)\)/);
@@ -59,6 +84,15 @@ describe('stuck unsynced-change cleanup', () => {
     expect(platform).toContain("syncNowButton.id = 'platform-sync-now'");
     expect(platform).toMatch(/async function requestUpdate\(manual\) \{\n {4}if \(blockedByPendingWork\(\) && manual\) \{\n {6}stopCountdown\(\);\n {6}const result = await syncNow\(\);/);
     expect(platform).toMatch(/local save failed/);
+  });
+  it('reconciles stale local queue metadata only when content already matches the server', () => {
+    expect(script).toContain('function incidentSyncComparable(value)');
+    expect(script).toContain('incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)');
+    expect(script).toContain('else if (incidentOutbox.has(local.incidentId)) merged.set(local.incidentId, local);');
+    expect(script).toContain('else if (!remote || incidentModifiedAt(local) > incidentModifiedAt(remote))');
+    expect(server).toContain('_syncUpdatedAt: _updatedAt');
+    expect(server).toContain('canonicalIncidentContent(incomingContent)');
+    expect(server).toContain('existing.status !== \'Deleted\' && canonicalIncoming');
   });
 });
 

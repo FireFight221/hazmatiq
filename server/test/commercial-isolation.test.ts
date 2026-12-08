@@ -99,6 +99,9 @@ describe('commercial lifecycle and tenant isolation', () => {
     expect(ownerExport.status).toBe(200);
     const trialExport = await app.request('/api/ics-forms/201/prepare', { method: 'POST', headers: { ...headers(trialCookie, trialCsrf), 'Content-Type': 'application/json' }, body: JSON.stringify({ incidentId: 'org-owned-incident', incidentName: 'Owner record' }) });
     expect(trialExport.status).toBe(404);
+    const pilotUpdate = await app.request(`/api/admin/accounts/${encodeURIComponent(teammate.username)}`, { method: 'PATCH', headers: { ...headers(ownerCookie, ownerCsrf), 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'active', plan: 'pilot' }) });
+    expect(pilotUpdate.status).toBe(200);
+    expect((await (await app.request('/api/admin/accounts', { headers: headers(ownerCookie) })).json() as { accounts: Array<{ username: string; plan: string }> }).accounts.find((account) => account.username === teammate.username)?.plan).toBe('pilot');
   });
 
   it('supports owner denial and account revocation, and expires trials without deleting records', async () => {

@@ -83,6 +83,18 @@ function numericValue(value: unknown): number | null {
   return match ? Number(match[0]) : null;
 }
 
+function canonicalIncidentContent(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalIncidentContent);
+  if (!value || typeof value !== "object") return value;
+  return Object.keys(value as Record<string, unknown>)
+    .filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key))
+    .sort()
+    .reduce<Record<string, unknown>>((result, key) => {
+      result[key] = canonicalIncidentContent((value as Record<string, unknown>)[key]);
+      return result;
+    }, {});
+}
+
 type CanonicalChemicalRow = typeof schema.chemicals.$inferSelect;
 
 function parsedStringList(value: unknown): string[] {
@@ -370,15 +382,16 @@ app.patch("/api/admin/accounts/:userId", async (c) => {
   if (!owner) return c.json({ error: "Owner authorization required" }, 403);
   const userId = c.req.param("userId").trim();
   if (userId === owner.userId || userId === owner.username) return c.json({ error: "The active owner cannot be disabled here" }, 409);
-  const body = await c.req.json().catch(() => null) as { status?: unknown; trialEndsAt?: unknown } | null;
+  const body = await c.req.json().catch(() => null) as { status?: unknown; trialEndsAt?: unknown; plan?: unknown } | null;
   const status = body?.status;
   if (status !== "active" && status !== "suspended" && status !== "revoked") return c.json({ error: "status must be active, suspended, or revoked" }, 400);
   const trialEndsAt = body?.trialEndsAt === null ? null : typeof body?.trialEndsAt === "number" && Number.isFinite(body.trialEndsAt) ? body.trialEndsAt : undefined;
+  const plan = body?.plan === "pilot" || body?.plan === "commander_trial" || body?.plan === "commander" ? body.plan : undefined;
   const updated = owner.organizationId === "platform-owner"
-    ? updateAnyOrganizationAccount(userId, status, trialEndsAt)
-    : updateOrganizationAccount(owner.organizationId, userId, status, trialEndsAt);
+    ? updateAnyOrganizationAccount(userId, status, trialEndsAt, plan)
+    : updateOrganizationAccount(owner.organizationId, userId, status, trialEndsAt, plan);
   if (!updated) return c.json({ error: "Account not found" }, 404);
-  return c.json({ updated: true, userId, status });
+  return c.json({ updated: true, userId, status, plan });
 });
 
 app.get("/api/admin/organizations", (c) => {
@@ -3067,7 +3080,7 @@ app.get("/api/incidents", async (c) => {
   const restrictedIncidentIds = new Set(members.map((member) => member.incidentId));
   const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id))).flatMap((row) => {
     try {
-      return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision }];
+      return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }];
     } catch {
       return [];
     }
@@ -3095,9 +3108,16 @@ app.post("/api/incidents", async (c) => {
     for (const incident of incidents) {
       const id = incident.incidentId as string;
       const existing = tx.select().from(schema.incidents).where(eq(schema.incidents.id, id)).get();
-      const { _syncRevision: _baseRevision, _syncFingerprint: _oldFingerprint, ...incomingContent } = incident;
-      void _baseRevision; void _oldFingerprint;
-      const fingerprint = createHash('sha256').update(JSON.stringify(incomingContent)).digest('hex');
+      const {
+        _syncRevision: _baseRevision,
+        _syncFingerprint: _oldFingerprint,
+        _syncMutation: mutation,
+        _syncUpdatedAt: _updatedAt,
+        ...incomingContent
+      } = incident;
+      void _baseRevision; void _oldFingerprint; void _updatedAt;
+      const canonicalIncoming = JSON.stringify(canonicalIncidentContent(incomingContent));
+      const fingerprint = createHash('sha256').update(canonicalIncoming).digest('hex');
       if (existing && existing.organizationId !== organizationId) {
         conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision } });
         ignored += 1;
@@ -3116,23 +3136,28 @@ app.post("/api/incidents", async (c) => {
             continue;
           }
         }
-        if (existing.status !== 'Deleted' && typeof incident._syncMutation === 'string'
-          && incident._syncMutation === previous._syncMutation && fingerprint === previous._syncFingerprint) {
+        const storedContent = Object.fromEntries(Object.entries(previous).filter(([key]) => !['_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key)));
+        if (existing.status !== 'Deleted' && canonicalIncoming === JSON.stringify(canonicalIncidentContent(storedContent))) {
+          accepted.push({ incidentId: id, revision: existing.revision });
+          continue;
+        }
+        if (existing.status !== 'Deleted' && typeof mutation === 'string'
+          && mutation === previous._syncMutation && fingerprint === previous._syncFingerprint) {
           accepted.push({ incidentId: id, revision: existing.revision });
           continue;
         }
         if (existing.status === "Deleted" || (existing.status === "Completed" && incident.status !== "Completed")
           || incident._syncRevision !== existing.revision) {
           conflicts.push({ incidentId: id, reason: existing.status === 'Deleted' ? 'deleted' : 'revision-changed',
-            server: { ...Object.fromEntries(Object.entries(previous).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: id, status: existing.status, _syncRevision: existing.revision } });
+            server: { ...Object.fromEntries(Object.entries(previous).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: id, status: existing.status, _syncRevision: existing.revision, _syncUpdatedAt: existing.updatedAt } });
           ignored += 1;
           continue;
         }
       }
       const revision = (existing?.revision || 0) + 1;
-      const { _syncRevision: _revision, ...record } = incident;
+      const record = { ...incomingContent };
+      if (typeof mutation === 'string') record._syncMutation = mutation;
       record._syncFingerprint = fingerprint;
-      void _revision;
       if (account) {
         record.lastSavedBy = { username: account.username, displayName: account.displayName, at: new Date().toISOString() };
         if (!record.preparedBy) { record.preparedBy = account.displayName; record.preparedByUserId = account.username; record.preparedBySource = 'account-profile'; }

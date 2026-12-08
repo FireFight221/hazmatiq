@@ -981,7 +981,7 @@ describe("API routes", () => {
     const response = await app.request("/api/incidents");
     expect(response.status).toBe(200);
     const body = (await response.json()) as { incidents: (typeof incident)[] };
-    expect(body.incidents).toContainEqual({ ...incident, _syncRevision: 1 });
+    expect(body.incidents).toContainEqual(expect.objectContaining({ ...incident, _syncRevision: 1, _syncUpdatedAt: expect.any(String) }));
   });
 
   it("deletes completed incidents while blocking stale sync and active deletion", async () => {
