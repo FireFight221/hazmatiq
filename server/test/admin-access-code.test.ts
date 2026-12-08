@@ -61,6 +61,13 @@ describe('secure Platform Owner administrator access code', () => {
     const recovered = await app.request('/api/auth/admin-code/recovery/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, accessCode: '9876543210', confirmAccessCode: '9876543210' }) });
     expect(recovered.status).toBe(200);
     expect((await app.request('/api/auth/admin-code/recovery/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, accessCode: '1111111111', confirmAccessCode: '1111111111' }) })).status).toBe(400);
+    const trustedDevice = 'a'.repeat(64);
+    const accountDb = new Database(dbPath);
+    accountDb.prepare('UPDATE app_users SET admin_trusted_device_hash=?,admin_trusted_device_expires_at=? WHERE role=\'owner\'').run(tokenHash(trustedDevice), Date.now() + 30 * 24 * 60 * 60 * 1000);
+    accountDb.close();
+    const trustedLogin = await app.request('/api/auth/admin-code', { method: 'POST', headers: { Cookie: 'emergenz_admin_trusted=' + trustedDevice, 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '9876543210', remember: true }) });
+    expect(trustedLogin.status).toBe(200);
+    expect(await trustedLogin.json()).toMatchObject({ trustedDevice: true, user: { role: 'owner' } });
     expect((await app.request('/api/auth/admin-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '9876543210' }) })).status).toBe(502);
   });
 });

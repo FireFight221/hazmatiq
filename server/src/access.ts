@@ -11,6 +11,7 @@ import { sendOwnerAccessCodeRecoveryEmail, sendOwnerActivationEmail, sendOwnerMf
 
 const derive = promisify(scrypt);
 const cookieName = 'emergenz_session';
+const trustedDeviceCookieName = 'emergenz_admin_trusted';
 const sessionMs = 8 * 60 * 60 * 1000;
 const persistentSessionMs = 30 * 24 * 60 * 60 * 1000;
 const activationMs = 30 * 60 * 1000;
@@ -134,6 +135,8 @@ function database() {
   ensureColumn('app_users', 'verified_email', 'TEXT');
   ensureColumn('app_users', 'email_verified', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('app_users', 'admin_access_code_hash', 'TEXT');
+  ensureColumn('app_users', 'admin_trusted_device_hash', 'TEXT');
+  ensureColumn('app_users', 'admin_trusted_device_expires_at', 'INTEGER');
   ensureColumn('app_sessions', 'user_id', 'TEXT');
   ensureColumn('password_reset_tokens', 'user_id', 'TEXT');
   ensureColumn('organizations', 'agency_id', 'TEXT');
@@ -356,6 +359,11 @@ accessRoutes.post('/admin-mfa', async (c) => {
     const token = randomBytes(32).toString('hex'); const expiresAt = Date.now() + (remember ? persistentSessionMs : sessionMs); const csrf = randomBytes(32).toString('hex');
     db.prepare('INSERT INTO app_sessions(token_hash,username,user_id,csrf,expires_at) VALUES(?,?,?,?,?)').run(hash(token), row.username, row.userId, csrf, expiresAt);
     setCookie(c, cookieName, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production' || new URL(c.req.url).protocol === 'https:', sameSite: 'Strict', path: '/api', maxAge: (remember ? persistentSessionMs : sessionMs) / 1000 });
+    if (remember) {
+      const trustedDeviceToken = randomBytes(32).toString('hex');
+      db.prepare('UPDATE app_users SET admin_trusted_device_hash=?,admin_trusted_device_expires_at=? WHERE user_id=?').run(hash(trustedDeviceToken), Date.now() + persistentSessionMs, row.userId);
+      setCookie(c, trustedDeviceCookieName, trustedDeviceToken, { httpOnly: true, secure: process.env.NODE_ENV === 'production' || new URL(c.req.url).protocol === 'https:', sameSite: 'Strict', path: '/api', maxAge: persistentSessionMs / 1000 });
+    }
     auditEvent(row.username, 'owner-mfa-completed', row.userId);
     return c.json({ user: safeAccount(session(token)) });
   } finally { db.close(); }
@@ -374,9 +382,9 @@ accessRoutes.post('/admin-code', async (c) => {
   adminCodeFailures.set(key, { count: (prior?.count || 0) + 1, until: prior?.until || now + 15 * 60 * 1000 });
   const db = database();
   try {
-    const owner = db.prepare(`SELECT user_id AS userId,username,display_name AS displayName,status,enabled,verified_email AS verifiedEmail,email_verified AS emailVerified,admin_access_code_hash AS adminAccessCodeHash
+    const owner = db.prepare(`SELECT user_id AS userId,username,display_name AS displayName,status,enabled,verified_email AS verifiedEmail,email_verified AS emailVerified,admin_access_code_hash AS adminAccessCodeHash,admin_trusted_device_hash AS trustedDeviceHash,admin_trusted_device_expires_at AS trustedDeviceExpiresAt
       FROM app_users WHERE organization_id='platform-owner' AND role='owner' AND enabled=1`).get() as {
-      userId: string; username: string; displayName: string; status: string; enabled: number; verifiedEmail: string | null; emailVerified: number; adminAccessCodeHash: string | null;
+      userId: string; username: string; displayName: string; status: string; enabled: number; verifiedEmail: string | null; emailVerified: number; adminAccessCodeHash: string | null; trustedDeviceHash: string | null; trustedDeviceExpiresAt: number | null;
     } | undefined;
     const validShape = accessCodePattern.test(code);
     const validCode = validShape && await matchesAccessCode(code, owner?.adminAccessCodeHash);
@@ -384,6 +392,19 @@ accessRoutes.post('/admin-code', async (c) => {
       return c.json({ error: 'Administrator access code is invalid.' }, 401);
     }
     adminCodeFailures.delete(key);
+    const trustedToken = getCookie(c, trustedDeviceCookieName);
+    const trustedHash = trustedToken ? hash(trustedToken) : '';
+    const trustedDeviceValid = Boolean(trustedHash && owner.trustedDeviceHash && owner.trustedDeviceExpiresAt && owner.trustedDeviceExpiresAt > now
+      && trustedHash === owner.trustedDeviceHash);
+    if (trustedDeviceValid) {
+      const token = randomBytes(32).toString('hex');
+      const expiresAt = now + (remember ? persistentSessionMs : sessionMs);
+      const csrf = randomBytes(32).toString('hex');
+      db.prepare('INSERT INTO app_sessions(token_hash,username,user_id,csrf,expires_at) VALUES(?,?,?,?,?)').run(hash(token), owner.username, owner.userId, csrf, expiresAt);
+      setCookie(c, cookieName, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production' || new URL(c.req.url).protocol === 'https:', sameSite: 'Strict', path: '/api', maxAge: (remember ? persistentSessionMs : sessionMs) / 1000 });
+      auditEvent(owner.username, 'owner-trusted-device-login', owner.userId);
+      return c.json({ user: safeAccount(session(token)), trustedDevice: true });
+    }
     const mfaCode = String(randomBytes(4).readUInt32BE(0) % 1000000).padStart(6, '0');
     const challengeId = randomBytes(32).toString('hex');
     ownerMfaChallenges.set(challengeId, { userId: owner.userId, codeHash: hash(mfaCode), expiresAt: now + 10 * 60 * 1000, attempts: 0 });
@@ -431,7 +452,7 @@ accessRoutes.post('/admin-code/recovery/complete', async (c) => {
     if (!row || row.usedAt || row.expiresAt <= Date.now()) return c.json({ error: 'Recovery link is invalid or expired.' }, 400);
     const codeHash = await hashAccessCode(accessCode);
     db.transaction(() => {
-      db.prepare("UPDATE app_users SET admin_access_code_hash=?,status='active',enabled=1 WHERE user_id=? AND organization_id='platform-owner' AND role='owner'").run(codeHash, row.userId);
+      db.prepare("UPDATE app_users SET admin_access_code_hash=?,admin_trusted_device_hash=NULL,admin_trusted_device_expires_at=NULL,status='active',enabled=1 WHERE user_id=? AND organization_id='platform-owner' AND role='owner'").run(codeHash, row.userId);
       db.prepare('DELETE FROM app_sessions WHERE user_id=?').run(row.userId);
       db.prepare('UPDATE admin_access_code_reset_tokens SET used_at=? WHERE token_hash=?').run(Date.now(), hash(token));
     })();
@@ -561,7 +582,7 @@ accessRoutes.post('/admin-code/change', async (c) => {
   try {
     const row = db.prepare("SELECT admin_access_code_hash AS adminAccessCodeHash FROM app_users WHERE user_id=? AND role='owner' AND organization_id='platform-owner' AND enabled=1").get(account.userId) as { adminAccessCodeHash: string | null } | undefined;
     if (!row || !await matchesAccessCode(currentCode, row.adminAccessCodeHash)) return c.json({ error: 'Current administrator access code is incorrect.' }, 401);
-    db.prepare('UPDATE app_users SET admin_access_code_hash=? WHERE user_id=?').run(await hashAccessCode(nextCode), account.userId);
+    db.prepare('UPDATE app_users SET admin_access_code_hash=?,admin_trusted_device_hash=NULL,admin_trusted_device_expires_at=NULL WHERE user_id=?').run(await hashAccessCode(nextCode), account.userId);
     db.prepare('DELETE FROM app_sessions WHERE user_id=?').run(account.userId);
     auditEvent(account.username, 'owner-access-code-changed', account.userId);
     deleteCookie(c, cookieName, { path: '/api' });
