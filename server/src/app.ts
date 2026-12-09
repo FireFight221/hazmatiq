@@ -642,19 +642,69 @@ app.get("/api/planning/pipeline-sources", (c) => c.json({ sources: [
   { name: "NPMS Government Official", url: "https://www.npms.phmsa.dot.gov/GovOfficial.aspx", limitation: "PIMMA and GIS data are subject to NPMS terms and access controls." },
 ] }));
 
+// Return only the identifying fields needed to request access to another
+// active incident in the same agency. Full incident data remains subject to
+// the membership filter in GET /api/incidents; this endpoint never grants a
+// requester local ownership or an active-incident pointer.
+app.get("/api/incidents/joinable", (c) => {
+  const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
+  const rows = getDb().select().from(schema.incidents)
+    .where(eq(schema.incidents.organizationId, organizationId)).all();
+  const memberships = account
+    ? getDb().select().from(schema.incidentMembers)
+      .where(and(eq(schema.incidentMembers.organizationId, organizationId), eq(schema.incidentMembers.username, account.username))).all()
+    : [];
+  const memberIncidentIds = new Set(memberships.map((member) => member.incidentId));
+  const requests = account
+    ? getDb().select().from(schema.incidentJoinRequests)
+      .where(and(eq(schema.incidentJoinRequests.organizationId, organizationId), eq(schema.incidentJoinRequests.requesterUsername, account.username))).all()
+    : [];
+  const requestByIncident = new Map(requests.map((request) => [request.incidentId, request]));
+  const incidents = rows.flatMap((row) => {
+    if (row.status === "Deleted" || row.status === "Completed" || memberIncidentIds.has(row.id)) return [];
+    let report: Record<string, unknown>;
+    try { report = JSON.parse(row.report) as Record<string, unknown>; } catch { return []; }
+    const request = requestByIncident.get(row.id);
+    return [{
+      incidentId: row.id,
+      status: row.status,
+      incidentName: typeof report.incidentName === "string" ? report.incidentName : "Active agency incident",
+      incidentNumber: typeof report.incidentNumber === "string" ? report.incidentNumber : "",
+      facilityName: typeof report.facilityName === "string" ? report.facilityName : "",
+      address: typeof report.address === "string" ? report.address : "",
+      city: typeof report.city === "string" ? report.city : "",
+      state: typeof report.state === "string" ? report.state : "",
+      startedAt: typeof report.startedAt === "string" ? report.startedAt : row.updatedAt,
+      updatedAt: row.updatedAt,
+      requestStatus: request?.status || null,
+    }];
+  });
+  return c.json({ incidents });
+});
+
 app.post("/api/incidents/:incidentId/join-requests", async (c) => {
   const account = accountForRequest(c);
   const organizationId = account?.organizationId || "default-org";
   const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
-  if (!incident || incident.status === "Deleted") return c.json({ error: "Incident is not available to this organization" }, 404);
+  if (!incident || incident.status === "Deleted" || incident.status === "Completed") return c.json({ error: "Incident is not available to this organization" }, 404);
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
-  const requesterName = planningText(body?.requesterName || account?.displayName || "", 120);
-  const incidentName = planningText(body?.incidentName, 180);
-  const address = planningText(body?.address, 240);
-  const incidentNumber = planningText(body?.incidentNumber, 80);
+  let report: Record<string, unknown> = {};
+  try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { /* the record remains requestable by id only if its metadata is valid */ }
+  const requesterName = planningText(account?.displayName || body?.requesterName || "", 120);
+  const incidentName = planningText(report.incidentName || body?.incidentName, 180);
+  const address = planningText(report.address || body?.address, 240);
+  const incidentNumber = planningText(report.incidentNumber || body?.incidentNumber, 80);
   if (!requesterName || !incidentName || !address) return c.json({ error: "Requester name, incident name, and address are required" }, 400);
+  const requesterUsername = account?.username || "local-user";
+  const existingRequest = getDb().select().from(schema.incidentJoinRequests).where(and(
+    eq(schema.incidentJoinRequests.incidentId, incident.id),
+    eq(schema.incidentJoinRequests.organizationId, organizationId),
+    eq(schema.incidentJoinRequests.requesterUsername, requesterUsername),
+  )).get();
+  if (existingRequest && ["pending", "approved"].includes(existingRequest.status)) return c.json({ requestId: existingRequest.id, status: existingRequest.status }, 200);
   const id = randomUUID();
-  getDb().insert(schema.incidentJoinRequests).values({ id, incidentId: incident.id, organizationId, requesterUsername: account?.username || "local-user", requesterName, incidentName, address, incidentNumber, status: "pending" }).run();
+  getDb().insert(schema.incidentJoinRequests).values({ id, incidentId: incident.id, organizationId, requesterUsername, requesterName, incidentName, address, incidentNumber, status: "pending" }).run();
   return c.json({ requestId: id, status: "pending" }, 201);
 });
 
@@ -729,13 +779,17 @@ const serveHazardIdWorkspace = async (c: Context) => {
   c.header("Cache-Control", "no-cache");
   return c.html(stampBuild(await readFile(publicIndexPath, "utf8"), build));
 };
+const serveAdminWorkspace = async (c: Context) => {
+  c.header("Cache-Control", "no-store");
+  return c.html(await readFile(adminIndexPath, "utf8"));
+};
 app.get("/", serveHazardIdWorkspace);
 app.get("/index.html", serveHazardIdWorkspace);
 app.get("/hazard-id", serveHazardIdWorkspace);
 app.get("/chemical-id", serveHazardIdWorkspace);
-app.get("/admin", async (c) => { c.header("Cache-Control", "no-store"); return c.html(await readFile(adminIndexPath, "utf8")); });
-app.get("/admin/", async (c) => { c.header("Cache-Control", "no-store"); return c.html(await readFile(adminIndexPath, "utf8")); });
-app.get("/admin-login", serveHazardIdWorkspace);
+app.get("/admin", serveAdminWorkspace);
+app.get("/admin/", serveAdminWorkspace);
+app.get("/admin-login", serveAdminWorkspace);
 app.get("/activate", serveHazardIdWorkspace);
 app.get("/reset-password", serveHazardIdWorkspace);
 app.get("/recover-admin-code", serveHazardIdWorkspace);

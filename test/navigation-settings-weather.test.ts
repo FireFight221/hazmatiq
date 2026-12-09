@@ -22,7 +22,7 @@ describe('navigation, settings, and weather workspace contract', () => {
     expect(nav).not.toMatch(/data-view="source"|data-view="planning-tools"/);
     expect(html).toContain('<section id="planning-tools"');
     expect(html).toContain('<section id="source"');
-    expect(html).toContain('<button class="module-btn overview-action-btn overview-action-planning"');
+    expect(html).toContain('id="overview-open-prepare-btn"');
   });
 
   it('provides a real persisted Settings workspace and shared theme state', () => {

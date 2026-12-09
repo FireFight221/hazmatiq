@@ -31,6 +31,7 @@
     <link rel="stylesheet" href="monitoring-console.css?v=4&gold=1" />
     <link rel="stylesheet" href="plume-layout-correction.css?v=15" />
     <link rel="stylesheet" href="dashboard-header.css?v=17&gold=1" />
+    <link rel="stylesheet" href="dashboard-respond-prepare.css?v=1" />
     <link rel="stylesheet" href="settings-preferences.css?v=1" />
     <link rel="stylesheet" href="mobile-usability.css?v=1" />
   </head>
@@ -137,36 +138,37 @@
             <article class="panel-card incident-overview-card">
               <div class="incident-overview-actions">
                 <section class="overview-action-layout">
-                  <button class="module-btn overview-action-btn overview-action-incident" type="button" data-view="incident" data-incident-entry="new">
+                  <article class="overview-action-btn overview-action-respond" aria-labelledby="overview-respond-title">
                     <span class="overview-action-copy">
-                      <span class="overview-action-title">New Incident</span>
-                      <span class="overview-action-phrase">Establish Command.</span>
-                      <span class="overview-action-description">Start Incident, Set Objectives, Control the Scene</span>
-                      <span class="overview-action-cta">Establish Command <span aria-hidden="true">&#8594;</span></span>
+                      <span class="overview-action-kicker">Emergency operations</span>
+                      <span class="overview-action-title" id="overview-respond-title">RESPOND</span>
+                      <span class="overview-action-phrase">Act with clarity.</span>
+                      <span class="overview-action-description">Start an incident, resume command, or request access to an authorized agency response.</span>
+                      <span class="overview-action-controls"><button class="overview-action-cta primary-btn" id="overview-start-incident-btn" type="button">Start Incident <span aria-hidden="true">&#8594;</span></button><button class="overview-action-cta ghost-btn" id="overview-resume-incident-btn" type="button" hidden>Resume Active Incident <span aria-hidden="true">&#8594;</span></button></span>
                     </span>
-                  </button>
+                    <section class="overview-active-incident-card" id="overview-active-incident-card" hidden aria-labelledby="overview-active-incident-title">
+                      <p class="overview-action-kicker">Current agency response</p><h2 id="overview-active-incident-title">Active incident</h2>
+                      <p id="overview-active-incident-summary">Open the incident command workspace.</p>
+                      <dl class="overview-incident-facts"><div><dt>Incident number</dt><dd id="overview-active-incident-number">Not assigned</dd></div><div><dt>Location</dt><dd id="overview-active-incident-location">Not specified</dd></div></dl>
+                    </section>
+                    <section class="overview-joinable-card" id="overview-joinable-card" hidden aria-labelledby="overview-joinable-title">
+                      <div class="overview-joinable-heading"><div><p class="overview-action-kicker">Agency incidents</p><h2 id="overview-joinable-title">Join an authorized response</h2></div><button class="overview-mini-btn" id="overview-refresh-joinable-btn" type="button">Refresh</button></div>
+                      <p id="overview-joinable-status">No joinable incidents found.</p><div id="overview-joinable-incidents"></div>
+                    </section>
+                  </article>
                 </section>
 
                 <section class="overview-action-layout">
-                  <button class="module-btn overview-action-btn overview-action-planning" data-view="planning-tools">
+                  <article class="overview-action-btn overview-action-prepare" aria-labelledby="overview-prepare-title">
                     <span class="overview-action-copy">
-                      <span class="overview-action-title">Planning Tools</span>
-                      <span class="overview-action-phrase">Plan Smarter.</span>
-                      <span class="overview-action-description">Incident Intelligence, Mapping, Event Planning</span>
-                      <span class="overview-action-cta">Open Planning Tools <span aria-hidden="true">&#8594;</span></span>
+                      <span class="overview-action-kicker">Readiness workspace</span>
+                      <span class="overview-action-title" id="overview-prepare-title">PREPARE</span>
+                      <span class="overview-action-phrase">Know the ground before the call.</span>
+                      <span class="overview-action-description">Organize facility intelligence, pre-incident plans, tabletop exercises, and verified pipeline references.</span>
+                      <span class="overview-action-controls"><button class="overview-action-cta primary-btn" id="overview-open-prepare-btn" type="button">Open Prepare <span aria-hidden="true">&#8594;</span></button><button class="overview-action-cta ghost-btn" id="overview-open-reports-btn" type="button">Reports &amp; ICS</button></span>
+                      <span class="overview-prepare-capabilities" aria-label="Prepare capabilities"><span>Facility Intelligence</span><span>Pre-Incident Planning</span><span>Training &amp; Tabletop</span><span>Pipeline Intelligence</span></span>
                     </span>
-                  </button>
-                </section>
-
-                <section class="overview-action-layout">
-                  <button class="module-btn overview-action-btn overview-action-reports" data-view="report" data-report-shortcut="library">
-                    <span class="overview-action-copy">
-                      <span class="overview-action-title">Incident Reports</span>
-                      <span class="overview-action-phrase">Document Clearly.</span>
-                      <span class="overview-action-description">Complete Reports, Access ICS Forms, Export Packages</span>
-                      <span class="overview-action-cta">Open Reports <span aria-hidden="true">&#8594;</span></span>
-                    </span>
-                  </button>
+                  </article>
                 </section>
               </div>
 
