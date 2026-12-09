@@ -12,6 +12,7 @@
     "dev": "npm --prefix server start",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
+    "plume:aloha:compare": "npm --prefix server run plume:aloha:compare --",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -25,8 +26,8 @@
     "sample:all": "node sample/mock-server/server.js & npm run sample:client"
   },
   "dependencies": {
-    "maplibre-gl": "^4.7.1",
-    "zod": "^3.23.8"
+    "maplibre-gl": "^5.24.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
@@ -38,7 +39,7 @@
     "exceljs": "^4.4.0",
     "prettier": "^3.3.3",
     "typescript": "^5.6.2",
-    "vitest": "^2.1.2",
-    "ws": "^8.21.0"
+    "vitest": "^2.1.9",
+    "ws": "^8.23.1"
   }
 }

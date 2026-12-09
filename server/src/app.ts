@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appVersion, offlineWorker, stampBuild } from './pwa.js';
-import { accessGuard, accessRoutes, accountForRequest } from './access.js';
+import { accessGuard, accessRoutes, accountForRequest, approveCustomerRequest, auditEvent, denyCustomerRequest, listAllOrganizationAccounts, listOrganizationAccounts, listOrganizations, listSecurityAuditEvents, ownerForRequest, updateAnyOrganizationAccount, updateOrganizationAccount, updateOrganizationRecord } from './access.js';
 // Hono REST API for the Hazmat Response Support backend.
 //
 // Routes:
@@ -21,9 +21,10 @@ import { accessGuard, accessRoutes, accountForRequest } from './access.js';
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { logger } from "hono/logger";
+import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { compress } from "hono/compress";
-import { asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +51,7 @@ import { calculateReleaseRate, RELEASE_RATE_REFERENCES, simulateTankDischarge, t
 import { denseGasScreen, windShiftHalfAngleDeg, type DenseGasLevel } from "../../src/lib/model/denseGasBritterMcQuaid.js";
 import { ERG_TABLE_1, getErgAdditionalTables, getErgContainerDistances, lookupErgGuideInitialIsolation } from "../../src/data/erg.js";
 import { molecularWeightOf } from "../../src/data/molecular-weight.js";
+import { resolvePlumeWorkflowCapabilities, validatePlumeWorkflowEligibility } from "../../src/lib/model/plumeWorkflow.js";
 import { searchStarterHazards } from "../../src/lib/hazard-id/hazardSearch.js";
 import { UNKNOWN_SUBSTANCE_ID, matchesUnknownSubstanceQuery, unknownSubstanceProfile, unknownSubstanceSearchResult } from "../../src/lib/hazard-id/unknownSubstanceProtocol.js";
 import { starterHazardProfile } from "../../src/lib/hazard-id/hazardProfileAdapter.js";
@@ -62,6 +64,10 @@ import { queryHms } from "./wildfire/hms.js";
 import { queryWfigs } from "./wildfire/wfigs.js";
 import { parseMapBounds } from "./wildfire/types.js";
 import { getWeatherFloodHealth, normalizeNwpsStageflow, queryNwpsGauge, queryNwpsGaugeMetadata, queryNwpsHealth, queryNwpsStageflow, queryWeatherFlood, queryWeatherWind } from "./weather/providers.js";
+import { requestFingerprint, sendCustomerRequestEmails, webhookStatus, type CustomerRequestType } from "./email.js";
+import { Resend } from "resend";
+import { honeywellSafetySuiteReadiness } from "./monitoring-readiness.js";
+import { pipelineIntelligenceContract } from "./pipeline-intelligence.js";
 
 const planningModelMode = PLUME_MODEL_MODES.HAZMATIQ_PLANNING_ESTIMATE;
 const ergModelMode = PLUME_MODEL_MODES.ERG_ISOLATION_PROTECTIVE_ACTION_OVERLAY;
@@ -77,6 +83,18 @@ function numericValue(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   const match = String(value ?? "").match(/-?\d+(?:\.\d+)?/);
   return match ? Number(match[0]) : null;
+}
+
+function canonicalIncidentContent(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalIncidentContent);
+  if (!value || typeof value !== "object") return value;
+  return Object.keys(value as Record<string, unknown>)
+    .filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key))
+    .sort()
+    .reduce<Record<string, unknown>>((result, key) => {
+      result[key] = canonicalIncidentContent((value as Record<string, unknown>)[key]);
+      return result;
+    }, {});
 }
 
 type CanonicalChemicalRow = typeof schema.chemicals.$inferSelect;
@@ -227,19 +245,580 @@ app.use("/assets/*", async (c, next) => {
 });
 app.use("/api/*", accessGuard);
 app.route("/api/auth", accessRoutes);
+app.use("/api/tier2/*", async (c, next) => {
+  const account = accountForRequest(c);
+  if (account?.plan === "commander_trial") return c.json({ error: "Tier II data requires an authorized production account", code: "TIER2_AUTHORIZATION_REQUIRED" }, 403);
+  await next();
+});
+
+// The marketing site is hosted separately from the application. Allow only
+// the explicitly configured public origins to preflight and submit intake
+// requests; all other origins receive no CORS grant and remain origin-rejected.
+app.use("/api/customer-requests", cors({
+  origin: (origin, c) => customerRequestOriginAllowed(c) ? origin : undefined,
+  allowMethods: ["POST", "OPTIONS"],
+  allowHeaders: ["Content-Type", "Idempotency-Key"],
+  maxAge: 600,
+}));
+
+// Public marketing-site intake. This route deliberately does not create an
+// operator account or grant trial access; it records a request and sends the
+// configured notification/confirmation pair.
+app.post("/api/customer-requests", async (c) => {
+  if (!customerRequestOriginAllowed(c)) return c.json({ error: "Origin is not allowed" }, 403);
+  const contentLength = Number(c.req.header("Content-Length") || 0);
+  if (contentLength > 16_384) return c.json({ error: "Request is too large" }, 413);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object") return c.json({ error: "A JSON request body is required" }, 400);
+  // Silent success prevents a simple form bot from learning that it reached a
+  // real endpoint, while the real form remains fully server-validated.
+  if (customerRequestValue(body.website, 200)) return c.json({ accepted: true }, 202);
+
+  const requestType = customerRequestValue(body.requestType, 20);
+  const name = customerRequestValue(body.name, 120);
+  const email = customerRequestValue(body.email, 254).toLowerCase();
+  const organization = customerRequestValue(body.organization, 160);
+  const phone = customerRequestValue(body.phone, 60);
+  const message = customerRequestValue(body.message, 2_000);
+  const source = customerRequestValue(body.source, 120);
+  if (!(["demo", "trial", "support"] as string[]).includes(requestType) || name.length < 2 || !validEmail(email) || organization.length < 2) {
+    return c.json({ error: "Provide a valid request type, name, work email, and organization." }, 400);
+  }
+
+  const now = Date.now();
+  for (const [key, attempt] of customerRequestAttempts) if (attempt.resetAt <= now) customerRequestAttempts.delete(key);
+  const addressHash = createHash("sha256").update(customerRequestAddress(c)).digest("hex");
+  const rateKey = `${addressHash}:${email}`;
+  const attempt = customerRequestAttempts.get(rateKey);
+  if (attempt && attempt.count >= customerRequestMaxAttempts && attempt.resetAt > now) {
+    return c.json({ error: "Too many requests. Please try again later." }, 429);
+  }
+  customerRequestAttempts.set(rateKey, { count: (attempt?.count || 0) + 1, resetAt: attempt?.resetAt || now + customerRequestWindowMs });
+
+  const request = {
+    id: randomUUID(),
+    requestType: requestType as CustomerRequestType,
+    name,
+    email,
+    organization,
+    phone,
+    message,
+    source,
+  };
+  const headerIdempotencyKey = c.req.header("Idempotency-Key")?.trim();
+  const idempotencyKey = headerIdempotencyKey && /^[A-Za-z0-9._:/-]{8,256}$/.test(headerIdempotencyKey)
+    ? headerIdempotencyKey
+    : requestFingerprint(request);
+  const db = getDb();
+  const prior = db.select().from(schema.customerRequests).where(eq(schema.customerRequests.idempotencyKey, idempotencyKey)).get();
+  if (prior) return c.json({ accepted: true, duplicate: true, requestId: prior.id }, 200);
+  db.insert(schema.customerRequests).values({
+    ...request,
+    idempotencyKey,
+    ipHash: addressHash,
+  }).run();
+
+  const delivery = await sendCustomerRequestEmails(request);
+  if (!delivery.configured) {
+    db.update(schema.customerRequests).set({ status: "email_not_configured" }).where(eq(schema.customerRequests.id, request.id)).run();
+    return c.json({ error: "Your request was recorded, but email delivery is not configured yet.", requestId: request.id }, 503);
+  }
+  if (delivery.errors.length) {
+    console.error(`[email] customer request delivery failed request=${request.id} errors=${delivery.errors.length}`);
+    db.update(schema.customerRequests).set({ status: "email_delivery_failed" }).where(eq(schema.customerRequests.id, request.id)).run();
+    return c.json({ error: "Your request was recorded, but notification delivery failed. Please try again later.", requestId: request.id }, 502);
+  }
+  db.update(schema.customerRequests).set({ status: "notified" }).where(eq(schema.customerRequests.id, request.id)).run();
+  return c.json({ accepted: true, requestId: request.id }, 202);
+});
+
+app.get("/api/commercial/requests", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const requests = getDb().select({
+    id: schema.customerRequests.id,
+    requestType: schema.customerRequests.requestType,
+    name: schema.customerRequests.name,
+    email: schema.customerRequests.email,
+    organization: schema.customerRequests.organization,
+    phone: schema.customerRequests.phone,
+    message: schema.customerRequests.message,
+    source: schema.customerRequests.source,
+    status: schema.customerRequests.status,
+    organizationId: schema.customerRequests.organizationId,
+    reviewedBy: schema.customerRequests.reviewedBy,
+    reviewedAt: schema.customerRequests.reviewedAt,
+    denialReason: schema.customerRequests.denialReason,
+    trialEndsAt: schema.customerRequests.trialEndsAt,
+    activationUsername: schema.customerRequests.activationUsername,
+    createdAt: schema.customerRequests.createdAt,
+  }).from(schema.customerRequests).orderBy(desc(schema.customerRequests.createdAt)).all();
+  return c.json({ requests });
+});
+
+app.post("/api/commercial/requests/:requestId/approve", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const result = approveCustomerRequest(c.req.param("requestId"), owner.username);
+  return "error" in result ? c.json({ error: result.error }, result.status as 404 | 409) : c.json(result);
+});
+
+app.post("/api/commercial/requests/:requestId/deny", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const body = await c.req.json().catch(() => null) as { reason?: unknown } | null;
+  const reason = typeof body?.reason === "string" ? body.reason : "Request denied by owner.";
+  const result = denyCustomerRequest(c.req.param("requestId"), owner.username, reason);
+  return "error" in result ? c.json({ error: result.error }, result.status as 404 | 409) : c.json(result);
+});
+
+app.get("/api/admin/accounts", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const accounts = owner.organizationId === "platform-owner" ? listAllOrganizationAccounts() : listOrganizationAccounts(owner.organizationId);
+  return c.json({ accounts });
+});
+
+app.patch("/api/admin/accounts/:userId", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  const userId = c.req.param("userId").trim();
+  if (userId === owner.userId || userId === owner.username) return c.json({ error: "The active owner cannot be disabled here" }, 409);
+  const body = await c.req.json().catch(() => null) as { status?: unknown; trialEndsAt?: unknown; plan?: unknown } | null;
+  const status = body?.status;
+  if (status !== "active" && status !== "suspended" && status !== "revoked") return c.json({ error: "status must be active, suspended, or revoked" }, 400);
+  const trialEndsAt = body?.trialEndsAt === null ? null : typeof body?.trialEndsAt === "number" && Number.isFinite(body.trialEndsAt) ? body.trialEndsAt : undefined;
+  const plan = body?.plan === "pilot" || body?.plan === "commander_trial" || body?.plan === "commander" ? body.plan : undefined;
+  const updated = owner.organizationId === "platform-owner"
+    ? updateAnyOrganizationAccount(userId, status, trialEndsAt, plan)
+    : updateOrganizationAccount(owner.organizationId, userId, status, trialEndsAt, plan);
+  if (!updated) return c.json({ error: "Account not found" }, 404);
+  return c.json({ updated: true, userId, status, plan });
+});
+
+app.get("/api/admin/organizations", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  return c.json({ organizations: listOrganizations() });
+});
+
+app.patch("/api/admin/organizations/:organizationId", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  const body = await c.req.json().catch(() => null) as { status?: unknown; plan?: unknown; seatLimit?: unknown; agencyId?: unknown } | null;
+  const status = body?.status === "active" || body?.status === "suspended" ? body.status : undefined;
+  const plan = body?.plan === "pilot" || body?.plan === "commander_trial" || body?.plan === "commander" ? body.plan : undefined;
+  const seatLimit = typeof body?.seatLimit === "number" && Number.isInteger(body.seatLimit) && body.seatLimit >= 1 && body.seatLimit <= 10000 ? body.seatLimit : undefined;
+  const agencyId = typeof body?.agencyId === "string" ? body.agencyId : undefined;
+  if (!status && !plan && seatLimit === undefined && agencyId === undefined) return c.json({ error: "Provide a valid organization update" }, 400);
+  if (!updateOrganizationRecord(c.req.param("organizationId"), { status, plan, seatLimit, agencyId })) return c.json({ error: "Organization not found or Agency ID is already in use" }, 409);
+  return c.json({ updated: true });
+});
+
+app.get("/api/admin/audit", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  return c.json({ events: listSecurityAuditEvents(Number(c.req.query("limit") || 200)) });
+});
+
+// Support is a persisted, tenant-scoped record rather than an email-only
+// workflow. Email delivery is best-effort after the database commit so a
+// Resend outage never loses the customer's request or creates a duplicate.
+const supportCategories = ["Technical Issue", "Account or Login Assistance", "Feature Question", "Subscription or Billing", "Feature Request or Suggestion", "Other"] as const;
+const supportStatuses = ["new", "in_progress", "awaiting_customer", "resolved", "archived"] as const;
+const supportPriorities = ["low", "normal", "high"] as const;
+function supportText(value: unknown, max: number) { return typeof value === "string" ? value.trim().slice(0, max) : ""; }
+function supportReference() { return `SUP-${new Date().getUTCFullYear()}-${randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`; }
+function supportRequestVisibleTo(account: ReturnType<typeof accountForRequest>, request: { requesterUserId: string | null; organizationId: string | null }) {
+  // A customer may review only requests they created. Organization membership
+  // is not enough: support records can contain account, billing, or incident
+  // context that must not be disclosed to another agency member.
+  return Boolean(account && (account.role === "owner" || request.requesterUserId === account.userId));
+}
+
+app.get("/api/support/requests", (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const db = getDb();
+  const rows = account.role === "owner"
+    ? db.select().from(schema.customerRequests).where(eq(schema.customerRequests.requestType, "support")).orderBy(desc(schema.customerRequests.updatedAt)).all()
+    : db.select().from(schema.customerRequests).where(and(eq(schema.customerRequests.requestType, "support"), eq(schema.customerRequests.requesterUserId, account.userId))).orderBy(desc(schema.customerRequests.updatedAt)).all();
+  return c.json({ requests: rows.map((request) => ({ ...request, message: undefined })) });
+});
+
+app.post("/api/support/requests", async (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const name = supportText(body?.name, 120) || account.displayName;
+  const organization = supportText(body?.organization, 160) || account.agencyName || account.organizationId;
+  const email = supportText(body?.email, 254).toLowerCase() || account.verifiedEmail || "";
+  const category = supportText(body?.category, 80);
+  const subject = supportText(body?.subject, 180);
+  const description = supportText(body?.description, 8_000);
+  if (!email || !category || !supportCategories.includes(category as typeof supportCategories[number]) || !subject || !description) return c.json({ error: "Complete the support category, subject, and description." }, 400);
+  const fingerprint = requestFingerprint({ requestType: "support", email, organization, message: `${subject}\n${description}` });
+  const idempotencyKey = `support:${account.userId}:${fingerprint}`;
+  const db = getDb();
+  const prior = db.select().from(schema.customerRequests).where(eq(schema.customerRequests.idempotencyKey, idempotencyKey)).get();
+  if (prior) return c.json({ request: { reference: prior.id, status: prior.status }, duplicate: true }, 200);
+  const id = randomUUID(); const reference = supportReference();
+  db.insert(schema.customerRequests).values({ id: reference, requestType: "support", name, email, organization, phone: "", message: `${subject}\n\n${description}`, source: "authenticated-support", idempotencyKey, status: "new", organizationId: account.organizationId, requesterUserId: account.userId, priority: "normal", unread: 1, updatedAt: new Date().toISOString() }).run();
+  db.insert(schema.supportMessages).values({ id, requestId: reference, authorType: "customer", authorUserId: account.userId, body: description, privateNote: 0 }).run();
+  let emailStatus = "not_configured";
+  try {
+    const delivery = await sendCustomerRequestEmails({ id: reference, requestType: "support", name, email, organization, phone: "", message: `${subject}\n\n${description}`, source: "authenticated-support" });
+    emailStatus = delivery.errors.length ? "delivery_failed" : delivery.configured ? "sent" : "not_configured";
+  } catch { emailStatus = "delivery_failed"; }
+  auditEvent(account.username, "support-request-created", reference, { organizationId: account.organizationId, category });
+  return c.json({ request: { reference, status: "new", emailStatus }, message: "SUPPORT REQUEST RECEIVED" }, 202);
+});
+
+app.get("/api/support/requests/:requestId", (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const request = getDb().select().from(schema.customerRequests).where(and(eq(schema.customerRequests.id, c.req.param("requestId")), eq(schema.customerRequests.requestType, "support"))).get();
+  if (!request || !supportRequestVisibleTo(account, request)) return c.json({ error: "Support request not found" }, 404);
+  const messages = getDb().select().from(schema.supportMessages).where(eq(schema.supportMessages.requestId, request.id)).orderBy(asc(schema.supportMessages.createdAt)).all().filter((message) => account.role === "owner" || !message.privateNote);
+  return c.json({ request: { ...request, message: undefined }, messages });
+});
+
+app.post("/api/support/requests/:requestId/messages", async (c) => {
+  const account = accountForRequest(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const db = getDb();
+  const request = db.select().from(schema.customerRequests).where(and(eq(schema.customerRequests.id, c.req.param("requestId")), eq(schema.customerRequests.requestType, "support"))).get();
+  if (!request || !supportRequestVisibleTo(account, request)) return c.json({ error: "Support request not found" }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const message = supportText(body?.message, 8_000); const privateNote = account.role === "owner" && body?.privateNote === true;
+  if (!message) return c.json({ error: "A message is required." }, 400);
+  db.insert(schema.supportMessages).values({ id: randomUUID(), requestId: request.id, authorType: privateNote ? "owner_private" : account.role === "owner" ? "owner" : "customer", authorUserId: account.userId, body: message, privateNote: privateNote ? 1 : 0 }).run();
+  db.update(schema.customerRequests).set({ status: privateNote ? request.status : account.role === "owner" ? "awaiting_customer" : "new", unread: account.role === "owner" ? 0 : 1, updatedAt: new Date().toISOString() }).where(eq(schema.customerRequests.id, request.id)).run();
+  auditEvent(account.username, privateNote ? "support-private-note-added" : "support-message-added", request.id);
+  return c.json({ saved: true });
+});
+
+app.patch("/api/support/requests/:requestId", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Platform Owner authorization required" }, 403);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  const status = typeof body?.status === "string" && supportStatuses.includes(body.status as typeof supportStatuses[number]) ? body.status : undefined;
+  const priority = typeof body?.priority === "string" && supportPriorities.includes(body.priority as typeof supportPriorities[number]) ? body.priority : undefined;
+  if (!status && !priority) return c.json({ error: "Provide a valid status or priority." }, 400);
+  const updated = getDb().update(schema.customerRequests).set({ ...(status ? { status } : {}), ...(priority ? { priority } : {}), unread: 0, updatedAt: new Date().toISOString() }).where(and(eq(schema.customerRequests.id, c.req.param("requestId")), eq(schema.customerRequests.requestType, "support"))).run();
+  if (!updated.changes) return c.json({ error: "Support request not found" }, 404);
+  auditEvent(owner.username, "support-request-updated", c.req.param("requestId"), { status, priority });
+  return c.json({ updated: true });
+});
+
+app.get("/api/admin/dashboard", async (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner || owner.organizationId !== "platform-owner") return c.json({ error: "Platform Owner authorization required" }, 403);
+  const db = getDb();
+  const support = db.select().from(schema.customerRequests).where(eq(schema.customerRequests.requestType, "support")).orderBy(desc(schema.customerRequests.updatedAt)).all();
+  const requests = db.select().from(schema.customerRequests).orderBy(desc(schema.customerRequests.createdAt)).all();
+  const organizations = listOrganizations() as Array<{ id: string; name: string; agencyId: string | null; plan: string; status: string; seatLimit: number; trialEndsAt: number | null }>;
+  const accounts = listAllOrganizationAccounts() as Array<{ role: string; plan: string }>;
+  const audit = listSecurityAuditEvents(200);
+  return c.json({
+    attention: { requests: requests.filter((item) => ["received", "notified", "approved", "new"].includes(item.status)).length, support: support.filter((item) => item.unread).length, expiringTrials: organizations.filter((item) => item.trialEndsAt && item.trialEndsAt > Date.now() && item.trialEndsAt < Date.now() + 7 * 86400000).length },
+    overview: { agencies: organizations.filter((item) => item.id !== "platform-owner").length, accounts: accounts.filter((item) => item.role !== "owner").length, activeTrials: organizations.filter((item) => item.plan === "commander_trial" && item.status === "active").length, pilotPartners: accounts.filter((item) => item.plan === "pilot").length },
+    requests: requests.slice(0, 100), support: support.slice(0, 100), organizations, accounts: accounts.slice(0, 200), audit, health: { application: "Operational", database: "Operational", authentication: "Operational", email: process.env.RESEND_API_KEY ? "Configured" : "Not Configured", synchronization: "Operational", version: (await appVersion(publicDirectory)).commit },
+  });
+});
+
+// ─── Preparedness workspaces ────────────────────────────────────────────
+// Planning data is deliberately separate from incidents. A saved plan,
+// exercise, or map can be reused by an agency without changing live command
+// state; transfer into an incident is an explicit, non-destructive operation.
+type PlanningCollection = "plans" | "exercises" | "maps";
+const planningTable = (collection: PlanningCollection) => collection === "plans"
+  ? schema.preIncidentPlans
+  : collection === "exercises" ? schema.planningExercises : schema.planningMaps;
+
+function planningOrganization(c: Context) {
+  return accountForRequest(c)?.organizationId || "default-org";
+}
+
+function planningText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function planningPayload(body: unknown): Record<string, unknown> | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const value = body as Record<string, unknown>;
+  const encoded = JSON.stringify(value);
+  if (encoded.length > 12 * 1024 * 1024) return null;
+  return value;
+}
+
+function planningAttachmentsSafe(payload: Record<string, unknown>) {
+  const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+  for (const attachment of attachments) {
+    if (!attachment || typeof attachment !== "object") return false;
+    const item = attachment as Record<string, unknown>;
+    const size = typeof item.size === "number" ? item.size : 0;
+    const name = planningText(item.fileName, 240);
+    if (!name || size < 0 || size > 3 * 1024 * 1024) return false;
+    if (typeof item.dataUrl === "string" && item.dataUrl.length > 4_500_000) return false;
+  }
+  const image = payload.siteImage;
+  if (image && typeof image === "object") {
+    const item = image as Record<string, unknown>;
+    if (typeof item.dataUrl === "string" && item.dataUrl.length > 5_500_000) return false;
+  }
+  return true;
+}
+
+function planningRecord(row: typeof schema.preIncidentPlans.$inferSelect | typeof schema.planningExercises.$inferSelect | typeof schema.planningMaps.$inferSelect) {
+  let payload: Record<string, unknown> = {};
+  try { payload = JSON.parse(row.payload) as Record<string, unknown>; } catch { /* return the envelope even if legacy payload is malformed */ }
+  return { ...payload, id: row.id, name: row.name, planType: row.planType, status: row.status, revision: row.revision, createdAt: row.createdAt, updatedAt: row.updatedAt };
+}
+
+function planningRows(collection: PlanningCollection, organizationId: string, query: string) {
+  const table = planningTable(collection);
+  const rows = getDb().select().from(table).where(eq(table.organizationId, organizationId)).all();
+  const normalized = query.toLowerCase();
+  return rows.filter((row) => !normalized || `${row.name} ${row.status} ${row.payload}`.toLowerCase().includes(normalized))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map(planningRecord);
+}
+
+for (const collection of ["plans", "exercises", "maps"] as const) {
+  app.get(`/api/planning/${collection}`, (c) => c.json({ [collection]: planningRows(collection, planningOrganization(c), planningText(c.req.query("q"), 120)) }));
+  app.post(`/api/planning/${collection}`, async (c) => {
+    const payload = planningPayload(await c.req.json().catch(() => null));
+    if (!payload || !planningAttachmentsSafe(payload)) return c.json({ error: "Planning payload is invalid or exceeds attachment limits" }, 400);
+    const table = planningTable(collection);
+    const organizationId = planningOrganization(c);
+    const id = planningText(payload.id, 120) || randomUUID();
+    const name = planningText(payload.name, 180) || (collection === "plans" ? "Untitled Pre-Plan" : collection === "exercises" ? "Untitled Tabletop Exercise" : "Untitled Planning Map");
+    const status = planningText(payload.status, 40) || "Draft";
+    const expectedRevision = typeof payload.revision === "number" ? payload.revision : null;
+    const existing = getDb().select().from(table).where(eq(table.id, id)).get();
+    if (existing && existing.organizationId !== organizationId) return c.json({ error: "Planning record is not available to this organization" }, 404);
+    if (existing && expectedRevision !== null && expectedRevision !== existing.revision) return c.json({ error: "Planning record changed by another user", code: "REVISION_CONFLICT", server: planningRecord(existing) }, 409);
+    const now = new Date().toISOString();
+    const planType = planningText(payload.planType, 120) || (collection === "plans" ? "Facility Pre-Plan" : collection === "exercises" ? "Tabletop Readiness Exercise" : "Planning Map");
+    const { revision: _incomingRevision, createdAt: _incomingCreatedAt, updatedAt: _incomingUpdatedAt, ...payloadFields } = payload;
+    void _incomingRevision; void _incomingCreatedAt; void _incomingUpdatedAt;
+    const recordPayload = { ...payloadFields, id, name, planType, status };
+    const revision = (existing?.revision || 0) + 1;
+    const ownerUsername = accountForRequest(c)?.username || existing?.ownerUsername || null;
+    getDb().insert(table).values({ id, organizationId, ownerUsername, name, planType, status, payload: JSON.stringify(recordPayload), revision, createdAt: existing?.createdAt || now, updatedAt: now })
+      .onConflictDoUpdate({ target: table.id, set: { ownerUsername, name, planType, status, payload: JSON.stringify(recordPayload), revision, updatedAt: now } }).run();
+    const saved = getDb().select().from(table).where(eq(table.id, id)).get();
+    return c.json({ [collection.slice(0, -1)]: saved ? planningRecord(saved) : recordPayload }, existing ? 200 : 201);
+  });
+}
+
+app.post("/api/planning/plans/:planId/transfer", async (c) => {
+  const organizationId = planningOrganization(c);
+  const plan = getDb().select().from(schema.preIncidentPlans).where(and(eq(schema.preIncidentPlans.id, c.req.param("planId")), eq(schema.preIncidentPlans.organizationId, organizationId))).get();
+  if (!plan) return c.json({ error: "Pre-plan not found" }, 404);
+  const body = await c.req.json().catch(() => null) as { incidentId?: unknown } | null;
+  const incidentId = typeof body?.incidentId === "string" ? body.incidentId.trim() : "";
+  const incident = incidentId ? getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId))).get() : undefined;
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  let record: Record<string, unknown> = {};
+  let planPayload: Record<string, unknown> = {};
+  try { record = JSON.parse(incident.report); planPayload = JSON.parse(plan.payload); } catch { return c.json({ error: "Incident or plan record is unreadable" }, 409); }
+  const fill = (key: string, value: unknown) => { if (!String(record[key] || "").trim() && String(value || "").trim()) record[key] = String(value).trim(); };
+  fill("facilityName", planPayload.facility || planPayload.name);
+  fill("address", planPayload.address);
+  fill("stagingResources", planPayload.resources);
+  const note = `Pre-plan attached: ${planningText(planPayload.name, 180) || plan.name}`;
+  if (!String(record.notes || "").includes(note)) record.notes = [record.notes, note].filter(Boolean).join("\n\n");
+  record.attachedPreplan = { ...planPayload, attachedAt: new Date().toISOString(), transferredBy: accountForRequest(c)?.username || "local" };
+  const revision = incident.revision + 1;
+  getDb().update(schema.incidents).set({ report: JSON.stringify(record), revision, updatedAt: new Date().toISOString() }).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId), eq(schema.incidents.revision, incident.revision))).run();
+  return c.json({ transferred: true, incidentId, revision, incident: record });
+});
+
+// Authorized NPMS references are links and provenance only. EMERGENZ never
+// scrapes NPMS/PIMMA or fabricates pipeline geometry; approved GeoJSON/KML is
+// stored as an agency attachment through the normal plan limits.
+app.get("/api/planning/pipeline-sources", (c) => c.json({ sources: [
+  { name: "PHMSA NPMS", url: "https://www.npms.phmsa.dot.gov/", limitation: "Official public reference; operator/GIS access restrictions apply." },
+  { name: "NPMS Information for Emergency Responders", url: "https://www.npms.phmsa.dot.gov/InformationForEmergencyResponders.aspx", limitation: "Use authorized responder resources and current operator confirmation." },
+  { name: "NPMS Government Official", url: "https://www.npms.phmsa.dot.gov/GovOfficial.aspx", limitation: "PIMMA and GIS data are subject to NPMS terms and access controls." },
+] }));
+
+app.get("/api/planning/pipeline-intelligence", (c) => c.json(pipelineIntelligenceContract()));
+
+app.get("/api/monitoring/integrations/readiness", (c) => c.json(honeywellSafetySuiteReadiness({
+  // These flags are intentionally opt-in. A future approved deployment can
+  // enable an authorized test without changing the default production gate.
+  endpointApproved: enabledEnvironment("EMERGENZ_HONEYWELL_ENDPOINT_APPROVED"),
+  signingApproved: enabledEnvironment("EMERGENZ_HONEYWELL_SIGNING_APPROVED"),
+  liveFeedEnabled: enabledEnvironment("EMERGENZ_HONEYWELL_LIVE_FEED_ENABLED"),
+})));
+
+function eligibleJoinableIncident(row: { status: string }, report: Record<string, unknown>) {
+  if (row.status !== "Active") return false;
+  if (report.initialized === false || report.initialized === "false") return false;
+  if ([report.training, report.isTraining, report.exercise, report.isExercise].some((value) => value === true || value === "true")) return false;
+  const mode = [report.operationalMode, report.mode, report.incidentMode, report.type, report.planType]
+    .filter((value) => typeof value === "string").join(" ").toLowerCase();
+  if (/training|tabletop|exercise|demo/.test(mode)) return false;
+  const incidentName = typeof report.incidentName === "string" ? report.incidentName.trim() : "";
+  const address = typeof report.address === "string" ? report.address.trim() : "";
+  return Boolean(incidentName && address);
+}
+
+// Return only the identifying fields needed to request access to another
+// active incident in the same agency. Full incident data remains subject to
+// the membership filter in GET /api/incidents; this endpoint never grants a
+// requester local ownership or an active-incident pointer.
+app.get("/api/incidents/joinable", (c) => {
+  const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
+  const rows = getDb().select().from(schema.incidents)
+    .where(eq(schema.incidents.organizationId, organizationId)).all();
+  const memberships = account
+    ? getDb().select().from(schema.incidentMembers)
+      .where(and(eq(schema.incidentMembers.organizationId, organizationId), eq(schema.incidentMembers.username, account.username))).all()
+    : [];
+  const memberIncidentIds = new Set(memberships.map((member) => member.incidentId));
+  const requests = account
+    ? getDb().select().from(schema.incidentJoinRequests)
+      .where(and(eq(schema.incidentJoinRequests.organizationId, organizationId), eq(schema.incidentJoinRequests.requesterUsername, account.username))).all()
+    : [];
+  const requestByIncident = new Map(requests.map((request) => [request.incidentId, request]));
+  const incidents = rows.flatMap((row) => {
+    if (memberIncidentIds.has(row.id)) return [];
+    let report: Record<string, unknown>;
+    try { report = JSON.parse(row.report) as Record<string, unknown>; } catch { return []; }
+    if (!eligibleJoinableIncident(row, report)) return [];
+    const request = requestByIncident.get(row.id);
+    return [{
+      incidentId: row.id,
+      status: row.status,
+      incidentName: typeof report.incidentName === "string" ? report.incidentName : "Active agency incident",
+      incidentNumber: typeof report.incidentNumber === "string" ? report.incidentNumber : "",
+      facilityName: typeof report.facilityName === "string" ? report.facilityName : "",
+      address: typeof report.address === "string" ? report.address : "",
+      city: typeof report.city === "string" ? report.city : "",
+      state: typeof report.state === "string" ? report.state : "",
+      startedAt: typeof report.startedAt === "string" ? report.startedAt : row.updatedAt,
+      updatedAt: row.updatedAt,
+      requestStatus: request?.status || null,
+    }];
+  });
+  return c.json({ incidents });
+});
+
+app.post("/api/incidents/:incidentId/join-requests", async (c) => {
+  const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
+  const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  let report: Record<string, unknown> = {};
+  try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { /* the record remains requestable by id only if its metadata is valid */ }
+  if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Incident is not available to this organization" }, 404);
+  const requesterName = planningText(account?.displayName || body?.requesterName || "", 120);
+  const incidentName = planningText(report.incidentName || body?.incidentName, 180);
+  const address = planningText(report.address || body?.address, 240);
+  const incidentNumber = planningText(report.incidentNumber || body?.incidentNumber, 80);
+  if (!requesterName || !incidentName || !address) return c.json({ error: "Requester name, incident name, and address are required" }, 400);
+  const requesterUsername = account?.username || "local-user";
+  const existingRequest = getDb().select().from(schema.incidentJoinRequests).where(and(
+    eq(schema.incidentJoinRequests.incidentId, incident.id),
+    eq(schema.incidentJoinRequests.organizationId, organizationId),
+    eq(schema.incidentJoinRequests.requesterUsername, requesterUsername),
+  )).get();
+  if (existingRequest && ["pending", "approved"].includes(existingRequest.status)) return c.json({ requestId: existingRequest.id, status: existingRequest.status }, 200);
+  const id = randomUUID();
+  getDb().insert(schema.incidentJoinRequests).values({ id, incidentId: incident.id, organizationId, requesterUsername, requesterName, incidentName, address, incidentNumber, status: "pending" }).run();
+  return c.json({ requestId: id, status: "pending" }, 201);
+});
+
+app.get("/api/incidents/:incidentId/join-requests", (c) => {
+  const account = accountForRequest(c);
+  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
+  const organizationId = account?.organizationId || "default-org";
+  const requests = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).all();
+  return c.json({ requests });
+});
+
+app.post("/api/incidents/:incidentId/join-requests/:requestId/:decision", (c) => {
+  const account = accountForRequest(c);
+  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
+  const organizationId = account?.organizationId || "default-org";
+  const decision = c.req.param("decision");
+  if (decision !== "approve" && decision !== "deny") return c.json({ error: "Decision must be approve or deny" }, 400);
+  const request = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.id, c.req.param("requestId")), eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).get();
+  if (!request) return c.json({ error: "Join request not found" }, 404);
+  if (request.status !== "pending") return c.json({ error: "Join request already decided" }, 409);
+  const now = new Date().toISOString();
+  getDb().transaction((tx) => {
+    tx.update(schema.incidentJoinRequests).set({ status: decision === "approve" ? "approved" : "denied", reviewedBy: account?.username || "local-owner", reviewedAt: now }).where(eq(schema.incidentJoinRequests.id, request.id)).run();
+    if (decision === "approve") tx.insert(schema.incidentMembers).values({ incidentId: request.incidentId, organizationId, username: request.requesterUsername, role: "member" }).onConflictDoNothing().run();
+  });
+  return c.json({ requestId: request.id, status: decision === "approve" ? "approved" : "denied" });
+});
+
+// Resend signs webhook requests with Svix headers. Always verify the raw body
+// before parsing it, then persist the event id so retries are harmless.
+app.post("/api/webhooks/resend", async (c) => {
+  const secret = backendEnvironment("RESEND_WEBHOOK_SECRET");
+  if (!secret) return c.json({ error: "Webhook is not configured" }, 503);
+  const rawBody = await c.req.text();
+  if (rawBody.length > 1_048_576) return c.json({ error: "Webhook is too large" }, 413);
+  const eventId = c.req.header("svix-id");
+  const timestamp = c.req.header("svix-timestamp");
+  const signature = c.req.header("svix-signature");
+  if (!eventId || !timestamp || !signature) return c.json({ error: "Missing webhook signature" }, 400);
+  let event: Record<string, unknown>;
+  try {
+    event = new Resend().webhooks.verify({
+      payload: rawBody,
+      headers: { id: eventId, timestamp, signature },
+      webhookSecret: secret,
+    }) as unknown as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid webhook signature" }, 400);
+  }
+  const eventType = typeof event.type === "string" ? event.type : "unknown";
+  const data = event.data && typeof event.data === "object" ? event.data as unknown as Record<string, unknown> : {};
+  const emailId = typeof data.email_id === "string" ? data.email_id : null;
+  const db = getDb();
+  db.insert(schema.emailEvents).values({ id: eventId, eventType, emailId, payload: rawBody }).onConflictDoNothing().run();
+  const status = webhookStatus(eventType);
+  if (status && emailId) {
+    db.update(schema.emailDeliveries).set({ status, updatedAt: sql`datetime('now')` }).where(eq(schema.emailDeliveries.resendId, emailId)).run();
+  }
+  return c.json({ received: true });
+});
 app.use("/service-worker.js", async (c, next) => { c.header("Cache-Control", "no-cache"); await next(); });
 const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDirectory = path.join(serverDirectory, "public");
 const publicIndexPath = path.join(publicDirectory, "index.html");
+const adminIndexPath = path.join(publicDirectory, "admin.html");
 const serveHazardIdWorkspace = async (c: Context) => {
+  if (new URL(c.req.url).hostname.toLowerCase().startsWith("admin.")) {
+    c.header("Cache-Control", "no-store");
+    return c.html(await readFile(adminIndexPath, "utf8"));
+  }
   const { build } = await appVersion(publicDirectory);
   c.header("Cache-Control", "no-cache");
   return c.html(stampBuild(await readFile(publicIndexPath, "utf8"), build));
+};
+const serveAdminWorkspace = async (c: Context) => {
+  c.header("Cache-Control", "no-store");
+  return c.html(await readFile(adminIndexPath, "utf8"));
 };
 app.get("/", serveHazardIdWorkspace);
 app.get("/index.html", serveHazardIdWorkspace);
 app.get("/hazard-id", serveHazardIdWorkspace);
 app.get("/chemical-id", serveHazardIdWorkspace);
+app.get("/admin", serveAdminWorkspace);
+app.get("/admin/", serveAdminWorkspace);
+app.get("/admin-login", serveAdminWorkspace);
+app.get("/activate", serveHazardIdWorkspace);
+app.get("/reset-password", serveHazardIdWorkspace);
+app.get("/recover-admin-code", serveHazardIdWorkspace);
 // Open tabs poll this to detect a new deploy; never cached.
 app.get("/app-version.json", async (c) => {
   c.header("Cache-Control", "no-store");
@@ -270,6 +849,37 @@ function radarProviderConfiguration() {
   // require the official NOAA fallback only.
   const rainViewerEnabled = configured ? enabledEnvironment("ENABLE_RAINVIEWER_RADAR", "VITE_ENABLE_RAINVIEWER_RADAR") : true;
   return { rainViewerEnabled };
+}
+
+const customerRequestAttempts = new Map<string, { count: number; resetAt: number }>();
+const customerRequestWindowMs = 15 * 60 * 1000;
+const customerRequestMaxAttempts = 5;
+
+function customerRequestAddress(c: Context) {
+  return c.req.header("CF-Connecting-IP") || c.req.header("X-Real-IP") || c.req.header("X-Forwarded-For")?.split(",")[0]?.trim() || "unknown";
+}
+
+function customerRequestOriginAllowed(c: Context) {
+  const origin = c.req.header("Origin");
+  if (!origin) return true;
+  try {
+    const requestOrigin = new URL(origin).origin;
+    const allowed = new Set([
+      new URL(c.req.url).origin,
+      ...backendEnvironment("EMERGENZ_ALLOWED_FORM_ORIGINS").split(",").map((item) => item.trim()).filter(Boolean),
+    ]);
+    return allowed.has(requestOrigin);
+  } catch {
+    return false;
+  }
+}
+
+function customerRequestValue(value: unknown, maxLength: number) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function validEmail(value: string) {
+  return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 const icsFormDirectory = path.resolve(
@@ -1000,9 +1610,50 @@ app.post("/api/plume/release-rate", async (c) => {
   if (!body) return c.json({ ok: false, error: "invalid request" }, 400);
   const chemicalId = String(body.chemicalId ?? "");
   const profile = /^\d+$/.test(chemicalId) ? queryChemicalProfile(chemicalId) : null;
-  const molecularWeight = numericValue(body.molecularWeight) ?? numericValue(profile?.properties?.molecularWeight);
-  const liquidDensityGcm3 = numericValue(body.liquidDensityGcm3) ?? numericValue(profile?.properties?.liquidDensity);
-  const phase: ReleasePhase = body.phase === "liquid" || body.phase === "two-phase" ? body.phase : "gas";
+  if (!profile) {
+    return c.json({ ok: false, error: "A verified Chemical Companion master profile is required before calculating a release rate." }, 422);
+  }
+  const workflowCapabilities = resolvePlumeWorkflowCapabilities(profile);
+  if (workflowCapabilities.primaryPhase === "unknown") {
+    return c.json({ ok: false, error: "The selected chemical has no verified physical state; source-term calculation is blocked." }, 422);
+  }
+  if (workflowCapabilities.mixtureOrSolutionDetected) {
+    return c.json({ ok: false, error: "Mixtures and aqueous solutions require a reviewed composition-specific source-term method; release-rate calculation is blocked." }, 422);
+  }
+  const requestedPhase = body.phase === "liquid" || body.phase === "two-phase" ? body.phase : body.phase === "gas" ? "gas" : null;
+  if (!requestedPhase) return c.json({ ok: false, error: "Select a verified gas, liquid, or two-phase release condition." }, 422);
+  const phaseAllowed = requestedPhase === "gas"
+    ? workflowCapabilities.hasGasState || (workflowCapabilities.hasLiquidState && workflowCapabilities.airbornePropertiesVerified)
+    : requestedPhase === "liquid"
+      ? workflowCapabilities.hasLiquidState
+      : workflowCapabilities.hasLiquidState && workflowCapabilities.airbornePropertiesVerified;
+  if (!phaseAllowed) {
+    return c.json({ ok: false, error: `The verified physical state ${workflowCapabilities.physicalState} does not support a ${requestedPhase} source-term calculation.` }, 422);
+  }
+  const profileMolecularWeight = workflowCapabilities.molecularWeightGmol;
+  const requestedMolecularWeight = numericValue(body.molecularWeight);
+  if (requestedMolecularWeight !== null && profileMolecularWeight !== null && Math.abs(requestedMolecularWeight - profileMolecularWeight) > Math.max(0.01, profileMolecularWeight * 0.001)) {
+    return c.json({ ok: false, error: "Molecular weight must match the verified Chemical Companion master property." }, 422);
+  }
+  const molecularWeight = profileMolecularWeight;
+  const liquidDensityGcm3 = workflowCapabilities.liquidDensityGcm3;
+  const requestedDensity = numericValue(body.liquidDensityGcm3);
+  if (requestedDensity !== null && liquidDensityGcm3 !== null && Math.abs(requestedDensity - liquidDensityGcm3) > Math.max(0.001, liquidDensityGcm3 * 0.001)) {
+    return c.json({ ok: false, error: "Liquid density must match the verified Chemical Companion master property." }, 422);
+  }
+  if (requestedPhase === "liquid" && liquidDensityGcm3 === null) {
+    return c.json({ ok: false, error: "Verified liquid density is required for a liquid source-term calculation." }, 422);
+  }
+  if (requestedPhase === "two-phase" && liquidDensityGcm3 === null) {
+    return c.json({ ok: false, error: "Verified liquid density is required for a two-phase source-term calculation." }, 422);
+  }
+  if ((requestedPhase === "liquid" || requestedPhase === "two-phase") && workflowCapabilities.liquidDensityBasis === "verified range midpoint") {
+    return c.json({ ok: false, error: "A single verified liquid density is required for liquid or two-phase source-term calculations; the published density range may only support inventory display." }, 422);
+  }
+  if (requestedPhase === "gas" && molecularWeight === null) {
+    return c.json({ ok: false, error: "Verified molecular weight is required for a gas source-term calculation." }, 422);
+  }
+  const phase: ReleasePhase = requestedPhase;
   const releaseRateMode: ReleaseRateMode = body.releaseRateMode === "variable" ? "variable" : "fixed";
   const shared = {
     phase,
@@ -1017,7 +1668,8 @@ app.post("/api/plume/release-rate", async (c) => {
     availableQuantityLb: numericValue(body.availableQuantityLb) ?? undefined,
     latentHeatJPerKg: numericValue(body.latentHeatJPerKg) ?? undefined,
     vaporSpecificVolumeM3PerKg: numericValue(body.vaporSpecificVolumeM3PerKg) ?? undefined,
-    liquidSpecificVolumeM3PerKg: numericValue(body.liquidSpecificVolumeM3PerKg) ?? undefined,
+    liquidSpecificVolumeM3PerKg: numericValue(body.liquidSpecificVolumeM3PerKg)
+      ?? (liquidDensityGcm3 ? 1 / (liquidDensityGcm3 * 1000) : undefined),
     heatCapacityJPerKgK: numericValue(body.heatCapacityJPerKgK) ?? undefined,
     pipeLengthM: numericValue(body.pipeLengthM) ?? undefined,
     quality: numericValue(body.quality) ?? undefined,
@@ -1038,9 +1690,27 @@ app.post("/api/plume/release-rate", async (c) => {
     chemical: profile ? { id: chemicalId, name: profile.header.name } : null,
     propertiesUsed: {
       molecularWeight: phase === "gas" || phase === "two-phase" ? molecularWeight : null,
-      liquidDensityGcm3: phase === "liquid" ? liquidDensityGcm3 : null,
-      source: profile ? "Chemical Companion master record (unchanged)" : "User entry",
+      liquidDensityGcm3: phase === "liquid" || phase === "two-phase" ? liquidDensityGcm3 : null,
+      source: "Chemical Companion master record (unchanged)",
+      physicalState: workflowCapabilities.physicalState,
     },
+    liquidFlowRate: (phase === "liquid" || phase === "two-phase") && result.ok && liquidDensityGcm3
+      ? (() => {
+        const liquidMassRate = "liquidRateKgPerSec" in result
+          ? result.liquidRateKgPerSec
+          : "kgPerSec" in result
+            ? result.kgPerSec
+            : "initialRateKgPerSec" in result
+              ? result.initialRateKgPerSec
+              : null;
+        return !liquidMassRate ? null : {
+        litersPerSec: liquidMassRate / liquidDensityGcm3,
+        litersPerMin: (liquidMassRate / liquidDensityGcm3) * 60,
+        usGallonsPerMin: (liquidMassRate / liquidDensityGcm3) * 60 / 3.785411784,
+        basis: "Liquid mass flow divided by verified liquid density; not an airborne vapor release rate.",
+        };
+      })()
+      : null,
     modelStatus: "Planning Estimate",
     validationStatus: "Not independently validated",
     references: RELEASE_RATE_REFERENCES,
@@ -1109,6 +1779,7 @@ app.post("/api/plume/run", async (c) => {
     ? queryChemicalProfile(masterChemicalId)
     : null;
   const companionCas = companionProfile?.header.cas?.trim() || "";
+  const workflowCapabilities = resolvePlumeWorkflowCapabilities(companionProfile || {});
   if (!companionProfile || !companionCas) {
     return c.json({
       error: "Chemical-specific plume guidance requires a verified Chemical Companion master link and CAS number.",
@@ -1198,6 +1869,7 @@ app.post("/api/plume/run", async (c) => {
           chemicalIdentity: {
             chemicalName: companionProfile.header.name,
             casNumber: companionCas,
+            physicalState: workflowCapabilities.physicalState,
             sourceStatus: "Verified Chemical Companion Master Record",
           },
           chemical: {
@@ -1205,8 +1877,10 @@ app.post("/api/plume/run", async (c) => {
             canonicalChemicalId: canonicalChemical.id,
             chemicalName: companionProfile.header.name,
             casNumber: companionCas,
+            physicalState: workflowCapabilities.physicalState,
             identityStatus: "Verified Chemical Companion Master Record",
           },
+          plumeCapabilities: workflowCapabilities,
           sourceStrength: {
             status: "No Current Data Exists",
             sourceStrengthValue: null,
@@ -1299,6 +1973,36 @@ app.post("/api/plume/run", async (c) => {
       ...plumeBlockedFields("Cannot Plot — Missing Required Weather Data"),
     }, 422);
   }
+  if (inputs.chemicalPhysicalState && inputs.chemicalPhysicalState !== workflowCapabilities.physicalState) {
+    return c.json({
+      error: "Chemical physical state is server-controlled and must match the verified Chemical Companion profile.",
+      display: "No Current Data Exists",
+      ...plumeBlockedFields(),
+    }, 422);
+  }
+  const eligibility = validatePlumeWorkflowEligibility(companionProfile, inputs.releaseKind, inputs.releasePhase);
+  if (!eligibility.eligible) {
+    return c.json({
+      error: eligibility.reason || "The verified chemical profile is not eligible for this dispersion release.",
+      display: "Model Blocked — Release Conditions Not Supported",
+      plumeCapabilities: workflowCapabilities,
+      ...plumeBlockedFields(),
+    }, 422);
+  }
+  if (inputs.liquidDensityGcm3 !== undefined && workflowCapabilities.liquidDensityGcm3 !== null
+    && Math.abs(inputs.liquidDensityGcm3 - workflowCapabilities.liquidDensityGcm3) > Math.max(0.001, workflowCapabilities.liquidDensityGcm3 * 0.001)) {
+    return c.json({
+      error: "Liquid density is server-controlled and must match the verified Chemical Companion property.",
+      display: "No Current Data Exists",
+      ...plumeBlockedFields(),
+    }, 422);
+  }
+  if (inputs.releaseKind === "plume" && !Number.isFinite(Number(inputs.releaseRateKgPerSec))) {
+    return c.json({ error: "Continuous plume requests require a positive airborne release rate.", ...plumeBlockedFields() }, 422);
+  }
+  if (inputs.releaseKind === "puff" && (!(Number(inputs.totalMassKg) > 0) || !(Number(inputs.durationSec) > 0))) {
+    return c.json({ error: "Puff requests require a positive airborne mass and puff evaluation time.", ...plumeBlockedFields() }, 422);
+  }
   const sourceStrength = validateSourceStrength({
     chemicalId: masterChemicalId,
     releaseKind: inputs.releaseKind,
@@ -1315,7 +2019,7 @@ app.post("/api/plume/run", async (c) => {
     longitude: inputs.lng,
     weatherAvailable: weather.usableForPlanning,
   });
-  const vaporDensityAir = numericValue(companionProfile.properties.vaporDensity);
+  const vaporDensityAir = workflowCapabilities.vaporDensityAir;
   const modelSelection = selectPlumeModelFamily({
     releaseKind: inputs.releaseKind,
     sourceType: typeof bodyRecord.sourceType === "string" ? bodyRecord.sourceType : null,
@@ -1364,7 +2068,15 @@ app.post("/api/plume/run", async (c) => {
     let heavyGasFallbackReason: string | null = null;
     if (heavyGasSelection.model === "heavy-gas") {
       if (!degadisAvailable()) {
-        heavyGasFallbackReason = "The DEGADIS heavy-gas executables are not installed on this server; the neutral-gas Gaussian footprint is shown instead.";
+        heavyGasFallbackReason = "The DEGADIS heavy-gas executables are not installed on this server.";
+        return c.json({
+          error: "Dense-gas dispersion is blocked because the required DEGADIS solver is unavailable. Use the independent ERG isolation guidance and field monitoring until an approved heavy-gas model is available.",
+          display: "Model Blocked — Dense-Gas Solver Unavailable",
+          plumeCapabilities: workflowCapabilities,
+          heavyGas: { selection: heavyGasSelection, applied: false, fallbackReason: heavyGasFallbackReason },
+          ...plumeBlockedFields("Model Blocked — Dense-Gas Solver Unavailable"),
+          plumeStatus: "Not Independently Validated",
+        }, 422);
       } else {
         try {
           degadis = await runDegadis({
@@ -1381,7 +2093,15 @@ app.post("/api/plume/run", async (c) => {
             title: `${companionProfile.header.name} ${companionCas}`,
           });
         } catch (error) {
-          heavyGasFallbackReason = `The DEGADIS heavy-gas run did not complete (${error instanceof Error ? error.message : "unknown error"}); the neutral-gas Gaussian footprint is shown instead.`;
+          heavyGasFallbackReason = `The DEGADIS heavy-gas run did not complete (${error instanceof Error ? error.message : "unknown error"}).`;
+          return c.json({
+            error: "Dense-gas dispersion is blocked because the required DEGADIS solver did not complete. Use the independent ERG isolation guidance and field monitoring until an approved heavy-gas model is available.",
+            display: "Model Blocked — Dense-Gas Solver Unavailable",
+            plumeCapabilities: workflowCapabilities,
+            heavyGas: { selection: heavyGasSelection, applied: false, fallbackReason: heavyGasFallbackReason },
+            ...plumeBlockedFields("Model Blocked — Dense-Gas Solver Unavailable"),
+            plumeStatus: "Not Independently Validated",
+          }, 422);
         }
       }
     }
@@ -1518,8 +2238,10 @@ app.post("/api/plume/run", async (c) => {
         canonicalChemicalId: canonicalChemical.id,
         chemicalName: companionProfile.header.name,
         casNumber: companionCas,
+        physicalState: workflowCapabilities.physicalState,
         identityStatus: "Verified Chemical Companion Master Record",
       },
+      plumeCapabilities: workflowCapabilities,
       sourceStrength,
       weather,
       windShift,
@@ -1563,6 +2285,7 @@ app.post("/api/plume/run", async (c) => {
       chemicalIdentity: {
         chemicalName: companionProfile.header.name,
         casNumber: companionCas,
+        physicalState: workflowCapabilities.physicalState,
         sourceStatus: "Verified Chemical Companion Master Record",
       },
       endpoint,
@@ -2371,6 +3094,12 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
   const incident = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!incident || typeof incident !== "object")
     return c.json({ error: "incident is required" }, 400);
+  const account = accountForRequest(c);
+  if (account && typeof incident.incidentId === "string") {
+    const owned = getDb().select({ id: schema.incidents.id }).from(schema.incidents)
+      .where(and(eq(schema.incidents.id, incident.incidentId), eq(schema.incidents.organizationId, account.organizationId))).get();
+    if (!owned) return c.json({ error: "Incident is not available to this organization" }, 404);
+  }
   const savedFields =
     (incident.icsForms as Record<string, { fields?: Record<string, unknown> }> | undefined)?.[
       loaded.definition[0]
@@ -2400,6 +3129,12 @@ app.post("/api/ics-forms/:formId/pdf", async (c) => {
   const incident = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!incident || typeof incident !== "object")
     return c.json({ error: "incident is required" }, 400);
+  const account = accountForRequest(c);
+  if (account && typeof incident.incidentId === "string") {
+    const owned = getDb().select({ id: schema.incidents.id }).from(schema.incidents)
+      .where(and(eq(schema.incidents.id, incident.incidentId), eq(schema.incidents.organizationId, account.organizationId))).get();
+    if (!owned) return c.json({ error: "Incident is not available to this organization" }, 404);
+  }
   const bytes = await fillIcsPdf(loaded.pdf, loaded.definition[0], incident,
     (name) => automaticIcsValue(name, incident, loaded.definition[0]));
   const safeName =
@@ -2416,10 +3151,16 @@ app.post("/api/ics-forms/:formId/pdf", async (c) => {
 
 // ─── Durable incident reports ──────────────────────────────────────────
 app.get("/api/incidents", async (c) => {
-  const rows = await getDb().select().from(schema.incidents);
-  const incidents = rows.filter((row) => row.status !== "Deleted").flatMap((row) => {
+  const account = accountForRequest(c);
+  const db = getDb();
+  const rows = await db.select().from(schema.incidents)
+    .where(eq(schema.incidents.organizationId, account?.organizationId || "default-org"));
+  const members = rows.length ? await db.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.organizationId, account?.organizationId || "default-org")) : [];
+  const memberIncidentIds = new Set(members.filter((member) => member.username === account?.username).map((member) => member.incidentId));
+  const restrictedIncidentIds = new Set(members.map((member) => member.incidentId));
+  const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id))).flatMap((row) => {
     try {
-      return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision }];
+      return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }];
     } catch {
       return [];
     }
@@ -2442,41 +3183,71 @@ app.post("/api/incidents", async (c) => {
   const conflicts: Array<{ incidentId: string; reason: string; server: Record<string, unknown> }> = [];
   let ignored = 0;
   const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
   getDb().transaction((tx) => {
     for (const incident of incidents) {
       const id = incident.incidentId as string;
       const existing = tx.select().from(schema.incidents).where(eq(schema.incidents.id, id)).get();
-      const { _syncRevision: _baseRevision, _syncFingerprint: _oldFingerprint, ...incomingContent } = incident;
-      void _baseRevision; void _oldFingerprint;
-      const fingerprint = createHash('sha256').update(JSON.stringify(incomingContent)).digest('hex');
+      const {
+        _syncRevision: _baseRevision,
+        _syncFingerprint: _oldFingerprint,
+        _syncMutation: mutation,
+        _syncUpdatedAt: _updatedAt,
+        ...incomingContent
+      } = incident;
+      void _baseRevision; void _oldFingerprint; void _updatedAt;
+      const canonicalIncoming = JSON.stringify(canonicalIncidentContent(incomingContent));
+      const fingerprint = createHash('sha256').update(canonicalIncoming).digest('hex');
+      if (existing && existing.organizationId !== organizationId) {
+        conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision } });
+        ignored += 1;
+        continue;
+      }
       if (existing) {
         let previous: Record<string, unknown> = {};
         try { previous = JSON.parse(existing.report); } catch { /* retain recoverable record */ }
-        if (existing.status !== 'Deleted' && typeof incident._syncMutation === 'string'
-          && incident._syncMutation === previous._syncMutation && fingerprint === previous._syncFingerprint) {
+        if (account && account.role !== "owner") {
+          const memberships = tx.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.incidentId, id)).all();
+          const isMember = memberships.some((member) => member.username === account.username);
+          const isCreator = previous.createdBy === account.username;
+          if (memberships.length && !isMember && !isCreator) {
+            conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: existing.status, _syncRevision: existing.revision } });
+            ignored += 1;
+            continue;
+          }
+        }
+        const storedContent = Object.fromEntries(Object.entries(previous).filter(([key]) => !['_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key)));
+        if (existing.status !== 'Deleted' && canonicalIncoming === JSON.stringify(canonicalIncidentContent(storedContent))) {
+          accepted.push({ incidentId: id, revision: existing.revision });
+          continue;
+        }
+        if (existing.status !== 'Deleted' && typeof mutation === 'string'
+          && mutation === previous._syncMutation && fingerprint === previous._syncFingerprint) {
           accepted.push({ incidentId: id, revision: existing.revision });
           continue;
         }
         if (existing.status === "Deleted" || (existing.status === "Completed" && incident.status !== "Completed")
           || incident._syncRevision !== existing.revision) {
           conflicts.push({ incidentId: id, reason: existing.status === 'Deleted' ? 'deleted' : 'revision-changed',
-            server: { ...Object.fromEntries(Object.entries(previous).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: id, status: existing.status, _syncRevision: existing.revision } });
+            server: { ...Object.fromEntries(Object.entries(previous).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: id, status: existing.status, _syncRevision: existing.revision, _syncUpdatedAt: existing.updatedAt } });
           ignored += 1;
           continue;
         }
       }
       const revision = (existing?.revision || 0) + 1;
-      const { _syncRevision: _revision, ...record } = incident;
+      const record = { ...incomingContent };
+      if (typeof mutation === 'string') record._syncMutation = mutation;
       record._syncFingerprint = fingerprint;
-      void _revision;
       if (account) {
         record.lastSavedBy = { username: account.username, displayName: account.displayName, at: new Date().toISOString() };
         if (!record.preparedBy) { record.preparedBy = account.displayName; record.preparedByUserId = account.username; record.preparedBySource = 'account-profile'; }
+        if (!existing) record.createdBy = account.username;
       }
       const status = typeof record.status === "string" ? record.status : "Active";
-      tx.insert(schema.incidents).values({ id, status, report: JSON.stringify(record), revision })
+      tx.insert(schema.incidents).values({ id, organizationId, status, report: JSON.stringify(record), revision })
         .onConflictDoUpdate({ target: schema.incidents.id,
-          set: { status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
+          set: { organizationId, status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
+      if (!existing && account) tx.insert(schema.incidentMembers).values({ incidentId: id, organizationId, username: account.username, role: account.role === 'owner' ? 'owner' : 'creator' }).onConflictDoNothing().run();
       accepted.push({ incidentId: id, revision });
     }
   });
@@ -2485,7 +3256,8 @@ app.post("/api/incidents", async (c) => {
 
 app.delete("/api/incidents/:incidentId", async (c) => {
   const incidentId = c.req.param("incidentId");
-  const [incident] = await getDb().select().from(schema.incidents).where(eq(schema.incidents.id, incidentId));
+  const organizationId = accountForRequest(c)?.organizationId || "default-org";
+  const [incident] = await getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId)));
   if (!incident) return c.json({ error: "Incident report not found" }, 404);
   if (incident.status !== "Completed") return c.json({ error: "Active incident reports cannot be deleted" }, 409);
   await getDb().update(schema.incidents).set({
@@ -2493,7 +3265,7 @@ app.delete("/api/incidents/:incidentId", async (c) => {
     revision: sql`${schema.incidents.revision} + 1`,
     report: JSON.stringify({ incidentId, status: "Deleted" }),
     updatedAt: sql`(datetime('now'))`,
-  }).where(eq(schema.incidents.id, incidentId));
+  }).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId)));
   return c.json({ deleted: incidentId });
 });
 
@@ -2501,13 +3273,14 @@ app.delete("/api/incidents/:incidentId", async (c) => {
 app.get("/api/sync/:clientId", async (c) => {
   const db = getDb();
   const clientId = c.req.param("clientId");
+  const organizationId = accountForRequest(c)?.organizationId || "default-org";
   const _since = c.req.query("since"); // ISO timestamp (reserved for future delta sync)
   void _since;
 
   // Update sync state
   await db
     .insert(schema.syncState)
-    .values({ clientId })
+    .values({ clientId: `${organizationId}:${clientId}` })
     .onConflictDoUpdate({
       target: schema.syncState.clientId,
       set: { lastSyncAt: sql`(datetime('now'))` },

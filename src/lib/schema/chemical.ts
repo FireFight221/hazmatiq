@@ -62,16 +62,16 @@ export const NPGRecord = z.object({
     targetOrgans: z.array(z.string()).default([]),
     firstAid: z.array(z.string()).default([]),
     respiratorSelection: z.array(z.string()).default([]),
-  }).default({}),
+  }).default({ symptoms: [], targetOrgans: [], firstAid: [], respiratorSelection: [] }),
   ppe: z.object({
     skin: z.array(z.string()).default([]),
     eye: z.array(z.string()).default([]),
     respiratory: z.array(z.string()).default([]),
-  }).default({}),
+  }).default({ skin: [], eye: [], respiratory: [] }),
   reactivity: z.object({
     incompatibilities: z.array(z.string()).default([]),
     waterReactive: z.boolean().default(false),
-  }).default({}),
+  }).default({ incompatibilities: [], waterReactive: false }),
   sources: z.array(SourceRef).default([]),
 });
 export type NPGRecord = z.infer<typeof NPGRecord>;

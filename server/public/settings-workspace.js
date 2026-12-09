@@ -77,6 +77,16 @@
   }
 
   function initializeSettingsPage() {
+    const settingsPage = document.getElementById('settings');
+    if (settingsPage) {
+      settingsPage.style.setProperty('background-color', '#f5f7f8', 'important');
+      settingsPage.style.setProperty('color', '#183247', 'important');
+      settingsPage.querySelectorAll('.settings-card').forEach((card) => {
+        card.style.setProperty('background-color', '#ffffff', 'important');
+        card.style.setProperty('background-image', 'none', 'important');
+        card.style.setProperty('color', '#183247', 'important');
+      });
+    }
     if (!initialized) {
       document.querySelectorAll('[data-theme-choice]').forEach((button) => {
         button.addEventListener('click', () => window.HazMatIQ.applyApplicationTheme?.(button.dataset.themeChoice));

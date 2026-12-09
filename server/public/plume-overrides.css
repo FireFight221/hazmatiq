@@ -122,6 +122,16 @@
   white-space: nowrap;
 }
 #plume.view.active .plume-chemical-identifiers span { white-space: nowrap; }
+#plume.view.active .plume-chemical-identifiers .plume-chemical-state {
+  color: #fff;
+  font-weight: 900;
+}
+#plume.view.active .plume-chemical-capability {
+  margin: 4px 0 0;
+  color: #dcefff;
+  font-size: 10px;
+  line-height: 1.25;
+}
 
 #plume.view.active .plume-weather-source-row {
   display: grid;

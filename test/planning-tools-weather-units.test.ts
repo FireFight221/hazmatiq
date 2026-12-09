@@ -49,4 +49,15 @@ describe("Planning Tools card board", () => {
     expect(script).toContain("document.querySelectorAll('#command-brand-home, .workspace-drawer-home')");
     expect(script).toContain("showView('overview');");
   });
+
+  it("supports an explicit facility-profile review before pre-plan or incident handoff", () => {
+    expect(html).toContain('id="planning-facility-review"');
+    expect(html).toContain('id="planning-facility-results"');
+    expect(html).toContain('id="planning-facility-profile-chemicals"');
+    expect(html).toContain('id="planning-facility-use-preplan-btn"');
+    expect(script).toContain('async function loadPlanningFacilityProfile');
+    expect(script).toContain("No active incident. Use New Pre-Plan to review facility intelligence without changing incident data.");
+    expect(script).toContain("Verify the source record before approval.");
+    expect(planningStyles).toContain(".planning-facility-review");
+  });
 });

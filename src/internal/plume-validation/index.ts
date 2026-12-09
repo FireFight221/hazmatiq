@@ -6,3 +6,4 @@
  */
 export * from "./validation";
 export * from "./aloha-import";
+export * from "./aloha-comparison";

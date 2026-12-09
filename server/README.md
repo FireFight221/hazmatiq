@@ -57,6 +57,8 @@ Browser ──> Hono (Node 20) ──┬──> serves server/public/ (static UI
 | GET | `/api/wildfire/perimeters?west=&south=&east=&north=` | NIFC / WFIGS fire perimeters in map bounds |
 | GET | `/api/wildfire/smoke?west=&south=&east=&north=` | NOAA HMS smoke polygons in map bounds |
 | GET | `/api/wildfire/status?west=&south=&east=&north=` | Current status and counts for all wildfire feeds |
+| POST | `/api/customer-requests` | Public demo/trial/support request intake; validates, rate-limits, records, and sends the customer confirmation plus internal notification |
+| POST | `/api/webhooks/resend` | Verified Resend delivery-event webhook receiver |
 
 ## Scripts
 
@@ -78,7 +80,38 @@ Browser ──> Hono (Node 20) ──┬──> serves server/public/ (static UI
 |----------|---------|-------------|
 | `PORT` | `3000` | Server port |
 | `SQLITE_PATH` | `./local.db` | SQLite database file path |
+| `EMERGENZ_AUTH_MODE` | `off` | Set to `required` for production application authentication |
+| `EMERGENZ_OWNER_EMAIL` | `getemergenz@gmail.com` | Fixed Platform Owner identity; bootstrap rejects other addresses |
+| `EMERGENZ_OWNER_BOOTSTRAP_SECRET` | empty | Render-only secret for the protected one-time owner activation request; never expose or commit it |
 | `NASA_FIRMS_MAP_KEY` | empty | Server-only NASA FIRMS key; empty means active fire detections report `NOT CONFIGURED` |
+| `RESEND_API_KEY` | empty | Server-only domain-restricted Resend sending key; empty disables customer-request email delivery |
+| `RESEND_FROM` | `EMERGENZ <hello@getemergenz.com>` | Verified sender identity |
+| `RESEND_INTERNAL_NOTIFICATION_TO` | `getemergenz@gmail.com` | Monitored recipient for new demo/trial notifications; support notifications use `RESEND_SUPPORT_ADDRESS` |
+| `RESEND_SUPPORT_ADDRESS` | `getemergenz@gmail.com` | Monitored reply-to address for customer confirmations and support notifications |
+| `RESEND_DEMO_ADDRESS` | `getemergenz@gmail.com` | Compatibility recipient for demo intake configuration |
+| `RESEND_WEBHOOK_SECRET` | empty | Svix signing secret for the Resend webhook endpoint |
+| `EMERGENZ_ALLOWED_FORM_ORIGINS` | empty | Comma-separated marketing origins allowed to submit the public request form |
+
+### Customer request contract
+
+The marketing site should `POST` JSON to `/api/customer-requests` with:
+
+```json
+{
+  "requestType": "demo",
+  "name": "Responder Name",
+  "email": "responder@example.gov",
+  "organization": "Example Fire Department",
+  "phone": "555-0100",
+  "message": "Tell us about your team",
+  "source": "marketing-demo",
+  "website": ""
+}
+```
+
+`requestType` is `demo`, `trial`, or `support`. `website` is a honeypot and must remain blank. The endpoint does not approve trials, create accounts, or expose an administrative request list. It returns `202` only after both the internal notification and customer confirmation are accepted by Resend; missing configuration or delivery failure is returned explicitly.
+
+Resend templates are selected through the four `RESEND_TEMPLATE_*` aliases, which default to the published `emergenz-demo-confirmation`, `emergenz-trial-confirmation`, `emergenz-support-confirmation`, and `emergenz-internal-notification` templates. The server retains a responsive branded HTML/plain-text fallback for controlled local testing. Configure a Resend webhook for `/api/webhooks/resend` and store its signing secret in `RESEND_WEBHOOK_SECRET`; inbound support mail still requires Resend receiving/MX configuration or a separate mailbox provider.
 
 ### External feed provenance
 

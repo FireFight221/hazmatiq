@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 const script = readFileSync(new URL('../server/public/platform.js', import.meta.url), 'utf8');
+const settingsCss = readFileSync(new URL('../server/public/navigation-weather.css', import.meta.url), 'utf8');
+const adminCss = readFileSync(new URL('../server/public/admin.css', import.meta.url), 'utf8');
 class Element {
   children: Element[] = []; parent: Element | null = null; className = ''; id = ''; textContent = ''; hidden = false;
   dataset: Record<string, string> = {}; handlers: Record<string, () => void> = {};
@@ -55,6 +57,23 @@ const findId = (root: Element, id: string): Element | undefined => {
   return undefined;
 };
 describe('compact platform status and Settings actions', () => {
+  it('renders conflict context without exposing raw UUIDs and keeps the dialog non-blocking', () => {
+    expect(script).toContain('Incident number:');
+    expect(script).toContain('Modification date unavailable');
+    expect(script).toContain('Review Later');
+    expect(script).toContain('Use Server Copy');
+    expect(script).toContain('Keep My Changes');
+    expect(script).toContain('Technical sync details');
+    expect(script).not.toContain('the server record changed. Your device’s edits have been preserved.');
+  });
+  it('keeps Settings light and routes owner administration to the separate portal', () => {
+    expect(settingsCss).toContain('.settings-page { background: #f5f7f8 !important;');
+    expect(settingsCss).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
+    expect(script).toContain('data-owner-admin-portal');
+    expect(script).not.toContain("if (account?.role === 'owner') mountOwnerAdministration();");
+    expect(adminCss).toContain('.admin-logo{display:block;margin:0 auto 12px}');
+    expect(adminCss).toContain('.actions{display:inline-flex;flex-wrap:nowrap');
+  });
   it('keeps install and account detail in Settings and the update action in the top bar', async () => {
     const f = await fixture();
     const bar = f.body.children[0];

@@ -2403,9 +2403,16 @@ h1 { font-weight: 800; }
 
 .chemical-profile-meta-item[data-field="cas"],
 .chemical-profile-meta-item[data-field="un-na"],
-.chemical-profile-meta-item[data-field="erg"] {
+.chemical-profile-meta-item[data-field="erg"],
+.chemical-profile-meta-item[data-field="physical-state"] {
   border-color: #c4cbd2;
   background: #e3e6e9;
+}
+
+.chemical-profile-meta-item[data-field="physical-state"] .chemical-profile-meta-title,
+.chemical-profile-meta-item[data-field="physical-state"] .chemical-profile-meta-value {
+  color: #071f36;
+  font-weight: 800;
 }
 
 .chemical-profile-meta-title {
@@ -11970,7 +11977,7 @@ button[data-command-view="guided-response"]:not([data-incident-flow-action]):dis
 
 #overview .incident-overview-actions .overview-action-btn::before {
   z-index: -2;
-  background-image: url("assets/home-card-scenes-v5.webp") !important;
+  background-image: none !important;
   background-position: center top !important;
   background-size: 100% 300%;
   background-repeat: no-repeat;
@@ -12117,7 +12124,7 @@ button[data-command-view="guided-response"]:not([data-incident-flow-action]):dis
 
 #overview .incident-overview-actions .overview-action-btn::before {
   z-index: 0;
-  background-image: url("assets/home-card-scenes-v5.webp") !important;
+  background-image: none !important;
   background-repeat: no-repeat !important;
   background-position: center top !important;
   background-size: 100% 300% !important;

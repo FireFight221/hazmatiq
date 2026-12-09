@@ -31,6 +31,7 @@ const notificationDrawerClose = document.getElementById('notification-drawer-clo
 const commandReferencePanels = document.querySelectorAll('[data-command-reference]');
 const commandReferenceStack = document.querySelector('.command-reference-stack');
 const commandSmokeCanvas = document.getElementById('command-smoke-canvas');
+let plumeInitialIsolationToken = 0;
 
 function initializeCommandSmokeCanvas() {
   if (!(commandSmokeCanvas instanceof HTMLCanvasElement)) return;
@@ -789,12 +790,96 @@ function syncCommandBarContext() {
   }
   setText('command-bar-incident', incidentName);
   setText('command-bar-mode', systemMode);
-  const activeIncidentCard = document.getElementById('overview-active-incident-card');
-  if (activeIncidentCard) activeIncidentCard.classList.toggle('is-empty', !activeIncident);
-  setText('overview-active-incident-summary', activeIncident
-    ? `Resume ${activeIncident.incidentName || 'the current incident'} command workspace.`
-    : 'Open the incident command workspace.');
 }
+
+function overviewIncidentLocation(incident) {
+  return [incident?.facilityName, incident?.address, incident?.city, incident?.state]
+    .map((value) => String(value || '').trim()).filter(Boolean).join(', ') || 'Location not specified';
+}
+
+function renderOverviewIncidentSummary() {
+  const active = getActiveIncident();
+  const resume = document.getElementById('overview-resume-incident-btn');
+  if (resume) resume.hidden = !active;
+  syncCommandBarContext();
+}
+
+function platformCsrfHeader() {
+  const user = window.EMERGENZPlatform?.user?.();
+  return user?.csrf ? { 'X-EMERGENZ-CSRF': user.csrf } : {};
+}
+
+async function refreshOverviewJoinableIncidents() {
+  const trigger = document.getElementById('overview-join-incident-btn');
+  const list = document.getElementById('overview-joinable-incidents');
+  const status = document.getElementById('overview-joinable-status');
+  if (!trigger || !list || !status) return [];
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch('/api/incidents/joinable', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error(response.status === 401 ? 'Sign in to view agency incidents available to join.' : 'Agency incident list is unavailable.');
+    const data = await response.json();
+    const incidents = Array.isArray(data.incidents) ? data.incidents.filter((incident) => incident?.status === 'Active') : [];
+    list.replaceChildren();
+    if (!incidents.length) {
+      trigger.hidden = true;
+      status.textContent = 'No eligible active agency incidents are available.';
+      return incidents;
+    }
+    trigger.hidden = false;
+    status.textContent = 'Review the identifying details before requesting access. Your local command workspace is not changed.';
+    incidents.slice(0, 6).forEach((incident) => {
+      const row = document.createElement('div'); row.className = 'overview-joinable-row';
+      const details = document.createElement('div');
+      const title = document.createElement('strong'); title.textContent = incident.incidentName || 'Active agency incident';
+      const meta = document.createElement('small'); meta.textContent = [incident.incidentNumber && `Incident ${incident.incidentNumber}`, overviewIncidentLocation(incident), incident.requestStatus && `Request ${incident.requestStatus}`].filter(Boolean).join(' · ');
+      details.append(title, meta);
+      const action = document.createElement('button'); action.type = 'button'; action.className = incident.requestStatus === 'approved' ? 'overview-mini-btn' : 'primary-btn';
+      action.textContent = incident.requestStatus === 'pending' ? 'Request Pending' : incident.requestStatus === 'approved' ? 'Approved' : 'Request to Join';
+      action.disabled = incident.requestStatus === 'pending' || incident.requestStatus === 'approved';
+      action.addEventListener('click', () => void requestOverviewIncidentJoin(incident, action));
+      row.append(details, action); list.append(row);
+    });
+    return incidents;
+  } catch (error) {
+    trigger.hidden = true;
+    list.replaceChildren();
+    status.textContent = error?.message || 'Agency incident list is unavailable. No incident data was changed.';
+    return [];
+  }
+}
+
+async function requestOverviewIncidentJoin(incident, button) {
+  const account = window.EMERGENZPlatform?.user?.();
+  const requesterName = account?.displayName || window.prompt('Your name for the incident access request:') || '';
+  if (!requesterName.trim()) return;
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() },
+      body: JSON.stringify({ requesterName: requesterName.trim(), incidentName: incident.incidentName || '', address: overviewIncidentLocation(incident), incidentNumber: incident.incidentNumber || '' }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Join request could not be submitted.');
+    button.textContent = 'Request Pending';
+    setText('overview-joinable-status', 'Join request submitted. The incident owner must approve access before it appears in your command workspace.');
+    void refreshOverviewJoinableIncidents();
+  } catch (error) {
+    button.disabled = false;
+    setText('overview-joinable-status', error?.message || 'Join request could not be submitted. No incident data was changed.');
+  }
+}
+
+document.getElementById('overview-start-incident-btn')?.addEventListener('click', openNewIncidentEntry);
+document.getElementById('overview-resume-incident-btn')?.addEventListener('click', () => { resumeActiveIncident(); showView('incident', { sourcePage: 'overview-resume' }); });
+document.getElementById('overview-open-prepare-btn')?.addEventListener('click', () => showView('planning-tools', { sourcePage: 'overview-prepare' }));
+document.getElementById('overview-join-incident-btn')?.addEventListener('click', () => {
+  const dialog = document.getElementById('overview-join-incident-dialog');
+  if (dialog?.showModal && !dialog.open) dialog.showModal();
+  void refreshOverviewJoinableIncidents();
+});
+window.addEventListener('emergenz:signed-in', () => { renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); });
+window.addEventListener('hazmatiq:incident-record-saved', () => renderOverviewIncidentSummary());
 
 const workspaceDrawer = document.getElementById('workspace-navigation-drawer');
 const workspaceDrawerBackdrop = document.getElementById('workspace-drawer-backdrop');
@@ -1010,9 +1095,14 @@ document.querySelectorAll('[data-planning-status]').forEach((button) => {
 const preplanFields = ['name','type','facility','address','occupancy','review-date','status','contacts','access','utilities','fire-water','hazards','tactical','map-zones','event','resources','notes'];
 const preplanStoreKey = 'hazmatiq_preplan_records';
 const preplanEl = (id) => document.getElementById(`preplan-${id}`);
-function readPreplans() { try { const value = JSON.parse(localStorage.getItem(preplanStoreKey) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } }
+function scopedPreplanStoreKey() {
+  const organization = window.EMERGENZPlatform?.user?.()?.organizationId || 'local';
+  return `${preplanStoreKey}:${organization}`;
+}
+function readPreplans() { try { const value = JSON.parse(localStorage.getItem(scopedPreplanStoreKey()) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } }
 function setPreplanMessage(message) { setText('preplan-status-message', message); }
 let currentPreplanDraft = { id: '', attachments: [], siteImage: null };
+let preplanServerLoaded = false;
 const preplanPipelineField = document.getElementById('preplan-pipeline-field');
 const preplanPipelineTypes = new Set(['Pipeline Incident Pre-Plan']);
 const preplanFileSizeLimit = 3 * 1024 * 1024;
@@ -1026,13 +1116,46 @@ function formatPreplanBytes(bytes) {
 
 function writePreplans(records) {
   try {
-    localStorage.setItem(preplanStoreKey, JSON.stringify(records));
+    localStorage.setItem(scopedPreplanStoreKey(), JSON.stringify(records));
     return true;
   } catch (error) {
     setPreplanMessage(/quota/i.test(error?.message || '')
       ? 'Save failed: local browser storage is full. Remove an attachment or image and try again.'
       : 'Save failed: this browser could not write the pre-plan locally.');
     return false;
+  }
+}
+
+async function loadServerPreplans() {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch('/api/planning/plans', { cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    const serverRecords = Array.isArray(data.plans) ? data.plans : [];
+    const local = readPreplans();
+    const byId = new Map(local.map((record) => [record.id, record]));
+    serverRecords.forEach((record) => byId.set(record.id, { ...byId.get(record.id), ...record }));
+    writePreplans([...byId.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))));
+    preplanServerLoaded = true;
+    if (!document.getElementById('preplan-builder')?.hidden) renderSavedPreplans();
+  } catch { /* offline-first: the local cache remains available */ }
+}
+
+async function savePreplanToServer(record) {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify(record) });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      setPreplanMessage('This pre-plan changed in another agency workspace. Reload the saved copy, review it, then save again.');
+      return null;
+    }
+    if (!response.ok) throw new Error(data.error || 'The server could not save this pre-plan.');
+    return data.plan || record;
+  } catch (error) {
+    setPreplanMessage(`Saved on this device. Server sync will retry when connected${error?.message ? ` (${error.message})` : '.'}`);
+    return null;
   }
 }
 
@@ -1146,7 +1269,7 @@ document.getElementById('open-preplans-btn')?.addEventListener('click', () => { 
 document.getElementById('preplan-close-btn')?.addEventListener('click', () => { document.getElementById('preplan-builder').hidden = true; });
 document.getElementById('preplan-saved-close-btn')?.addEventListener('click', () => { document.getElementById('preplan-saved-card').hidden = true; });
 document.getElementById('preplan-type')?.addEventListener('change', syncPreplanEditorMode);
-document.getElementById('preplan-form')?.addEventListener('submit', (event) => { event.preventDefault(); const record = collectPreplan(); const records = readPreplans(); const index = records.findIndex((item) => item.id === record.id); if (index >= 0) { record.createdAt = records[index].createdAt; records[index] = record; } else records.unshift(record); if (!writePreplans(records)) return; currentPreplanDraft.id = record.id; const hiddenId = preplanEl('id'); if (hiddenId) hiddenId.value = record.id; setPreplanMessage(`Saved ${record.name || 'pre-plan'} locally. Attachments and site image are associated with this plan.`); });
+document.getElementById('preplan-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const record = collectPreplan(); const records = readPreplans(); const index = records.findIndex((item) => item.id === record.id); if (index >= 0) { record.createdAt = records[index].createdAt; record.revision = records[index].revision || 0; records[index] = record; } else records.unshift(record); if (!writePreplans(records)) return; currentPreplanDraft.id = record.id; const hiddenId = preplanEl('id'); if (hiddenId) hiddenId.value = record.id; const saved = await savePreplanToServer(record); if (saved) { const serverRecords = readPreplans().filter((item) => item.id !== saved.id); writePreplans([saved, ...serverRecords]); setPreplanMessage(`Saved ${saved.name || 'pre-plan'} to the agency workspace. Revision ${saved.revision || 1}.`); } else if (preplanServerLoaded) setPreplanMessage(`Saved ${record.name || 'pre-plan'} on this device; server sync is pending.`); });
 document.getElementById('preplan-print-btn')?.addEventListener('click', () => { setPreplanMessage('Print preview opened. Choose “Save to PDF” in the browser print dialog to generate a PDF.'); window.print(); });
 // Attach the pre-plan to the active incident: fill only empty incident fields
 // (never overwrite what command has already recorded), keep the full pre-plan
@@ -1161,7 +1284,7 @@ function preplanIncidentSummary(record) {
   ];
   return rows.filter(([, value]) => String(value || '').trim()).map(([label, value]) => `${label}: ${String(value).trim()}`).join('\n');
 }
-function sendPreplanToIncident() {
+async function sendPreplanToIncident() {
   const record = collectPreplan();
   if (!record.name && !record.facility && !record.address) {
     setPreplanMessage('Add at least a pre-plan name, facility, or address before sending it to Incident Command.');
@@ -1175,6 +1298,28 @@ function sendPreplanToIncident() {
   const incidents = readIncidents();
   const index = incidents.findIndex((item) => item.incidentId === active.incidentId);
   if (index < 0) return null;
+  // Online production transfers are authorized and revision-checked by the
+  // backend. Offline mode retains the existing local-first behavior and will
+  // sync the incident later without overwriting non-empty command fields.
+  if (navigator.onLine) {
+    const serverPlan = await savePreplanToServer(record);
+    if (!serverPlan) return null;
+    try {
+      const response = await fetch(`/api/planning/plans/${encodeURIComponent(serverPlan.id)}/transfer`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify({ incidentId: active.incidentId }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Incident transfer was not authorized.');
+      const transferred = { ...data.incident, incidentId: active.incidentId, status: incidents[index].status, _syncRevision: data.revision };
+      incidents[index] = transferred;
+      writeIncidents(incidents, { sync: false });
+      renderIncidentLists();
+      window.dispatchEvent(new CustomEvent('hazmatiq:incident-command-updated', { detail: transferred }));
+      setPreplanMessage(`${record.name || 'Pre-plan'} transferred to Incident Command without overwriting existing command fields.`);
+      return transferred;
+    } catch (error) {
+      setPreplanMessage(error?.message || 'Incident transfer was not authorized. Existing incident data was not changed.');
+      return null;
+    }
+  }
   const incident = incidents[index];
   const now = new Date().toISOString();
   const summary = preplanIncidentSummary(record);
@@ -1219,10 +1364,300 @@ function sendPreplanToIncident() {
   setPreplanMessage(`${record.name || 'Pre-plan'} attached to ${incident.incidentName || 'the active incident'}.${filled.length ? ` Filled empty fields: ${filled.map((key) => ({ facilityName: 'facility', address: 'address', stagingResources: 'resources', siteImage: 'ICS 201 map/sketch (site image)' })[key]).join(', ')}.` : ' Existing incident fields were kept.'} Pre-plan details were added to incident notes.`);
   return incidents[index];
 }
-document.getElementById('preplan-send-incident-btn')?.addEventListener('click', () => {
-  const updated = sendPreplanToIncident();
+document.getElementById('preplan-send-incident-btn')?.addEventListener('click', async () => {
+  const updated = await sendPreplanToIncident();
   if (updated && window.confirm('Pre-plan attached. Open Incident Command now?')) showView('incident');
 });
+void loadServerPreplans();
+
+// Exercises and planning maps use the same small server envelope as
+// pre-plans. Their local cache is intentionally separate and never feeds the
+// active-incident store, plume state, monitoring records, or Live Map state.
+const planningExerciseKey = 'hazmatiq_planning_exercises';
+const planningMapKey = 'hazmatiq_planning_maps';
+function planningLocalKey(key) { return `${key}:${window.EMERGENZPlatform?.user?.()?.organizationId || 'local'}`; }
+function readPlanningLocal(key) { try { const value = JSON.parse(localStorage.getItem(planningLocalKey(key)) || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } }
+function writePlanningLocal(key, values) { try { localStorage.setItem(planningLocalKey(key), JSON.stringify(values)); return true; } catch { return false; } }
+async function savePlanningRecord(collection, key, record) {
+  const local = readPlanningLocal(key).filter((item) => item.id !== record.id);
+  writePlanningLocal(key, [record, ...local]);
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch(`/api/planning/${collection}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify(record) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Server save failed');
+    return data[collection.slice(0, -1)] || record;
+  } catch (error) {
+    return { ...record, _syncPending: true, _syncError: error?.message || 'Server unavailable' };
+  }
+}
+async function loadPlanningRecords(collection, key) {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch(`/api/planning/${collection}`, { cache: 'no-store' });
+    if (!response.ok) return readPlanningLocal(key);
+    const data = await response.json();
+    const remote = Array.isArray(data[collection]) ? data[collection] : [];
+    const local = readPlanningLocal(key);
+    const byId = new Map(local.map((item) => [item.id, item]));
+    remote.forEach((item) => byId.set(item.id, { ...byId.get(item.id), ...item, _syncPending: false }));
+    const values = [...byId.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    writePlanningLocal(key, values);
+    return values;
+  } catch { return readPlanningLocal(key); }
+}
+
+const exerciseTemplates = {
+  chlorine: { name: 'Chlorine release tabletop', hazard: 'Chlorine', scenario: 'Simulated rail or facility release. Record wind, stability, public exposure, monitoring, and protective-action decisions.', dispatch: 'Dispatch reports a visible vapor cloud and requests HazMat response. Treat all information as simulated.', injects: 'Wind shifts toward an occupied area; facility contact reports an inventory discrepancy; monitor readings require verification.' },
+  ammonia: { name: 'Ammonia leak tabletop', hazard: 'Ammonia', scenario: 'Simulated refrigeration-system leak with changing wind and a nearby occupied building.', dispatch: 'Dispatch reports odor complaints and an alarm. Confirm isolation, notifications, and monitoring plan.', injects: 'Facility operator cannot immediately confirm the isolation point; EMS requests exposure guidance.' },
+  acid: { name: 'Acid spill tabletop', hazard: 'Corrosive acid', scenario: 'Simulated container failure during transfer. Exercise runoff, access, PPE verification, and decon decisions.', dispatch: 'A worker reports a spill and possible exposure. Establish a defensive perimeter and request source verification.', injects: 'A drain is down-gradient; product identity and concentration remain unverified.' },
+  radiological: { name: 'Radiological package tabletop', hazard: 'Radiological material', scenario: 'Simulated package alarm at a transport or receiving location. Exercise notification, time-distance-shielding, and survey coordination.', dispatch: 'A package monitor alarms during receiving. Treat the reading and source identity as simulated until verified.', injects: 'A second package is located and a public entry point is nearby.' },
+  unknown: { name: 'Unknown powder tabletop', hazard: 'Unknown substance', scenario: 'Simulated unknown powder report. Exercise isolation, evidence preservation, identification request, and medical coordination.', dispatch: 'A caller reports an unknown powder and possible contact. No unsupported identification is permitted.', injects: 'A witness reports symptoms while the substance remains unidentified.' },
+  rail: { name: 'Railcar leak tabletop', hazard: 'Unknown railcar product', scenario: 'Simulated railcar release near a crossing. Exercise rail liaison, isolation, access, evacuation, and monitoring.', dispatch: 'Dispatch reports a leaking car with an unreadable placard. Request carrier and consist information through authorized channels.', injects: 'A train movement is reported and the wind direction changes.' },
+  pipeline: { name: 'Pipeline release tabletop', hazard: 'Pipeline product — verify with operator', scenario: 'Simulated pipeline release. Use only verified operator information, NPMS references, and agency GIS restrictions.', dispatch: 'Dispatch reports odor and a suspected right-of-way release. Establish an exclusion area without assuming product identity.', injects: 'The valve location is unverified; operator contact provides a proposed isolation plan.' },
+};
+function setExerciseMessage(message) { setText('exercise-status-message', message); }
+function openExercise(record = null) {
+  document.getElementById('planning-exercise-builder').hidden = false;
+  document.getElementById('planning-exercise-saved-card').hidden = true;
+  const template = exerciseTemplates[record?.template || document.getElementById('exercise-template')?.value || 'chlorine'] || exerciseTemplates.chlorine;
+  [['name', record?.name || template.name], ['template', record?.template || 'chlorine'], ['status', record?.status || 'Draft'], ['objectives', record?.objectives || 'Confirm hazard identification, protective actions, monitoring, communications, and documentation objectives.'], ['location', record?.location || ''], ['hazard', record?.hazard || template.hazard], ['scenario', record?.scenario || template.scenario], ['dispatch', record?.dispatch || template.dispatch], ['injects', record?.injects || template.injects], ['actions', record?.actions || ''], ['evaluation', record?.evaluation || '']].forEach(([field, value]) => { const input = document.getElementById(`exercise-${field}`); if (input) input.value = value; });
+  const form = document.getElementById('planning-exercise-form'); let hidden = document.getElementById('exercise-id'); if (!hidden) { hidden = document.createElement('input'); hidden.type = 'hidden'; hidden.id = 'exercise-id'; form?.append(hidden); } hidden.value = record?.id || '';
+  setExerciseMessage('Simulated exercise mode. Saving here does not create or modify a live incident.');
+}
+function renderSavedExercises(values = readPlanningLocal(planningExerciseKey)) {
+  const list = document.getElementById('planning-exercise-saved-list'); if (!list) return; list.replaceChildren();
+  if (!values.length) { list.textContent = 'No saved exercises yet.'; return; }
+  values.forEach((record) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const title = document.createElement('strong'); title.textContent = record.name || 'Untitled Exercise'; const meta = document.createElement('span'); meta.textContent = `SIMULATED · ${record.status || 'Draft'} · ${record.hazard || 'Hazard not selected'}`; const button = document.createElement('button'); button.className = 'ghost-btn'; button.type = 'button'; button.textContent = 'Resume'; button.addEventListener('click', () => openExercise(record)); row.append(title, meta, button); list.append(row); });
+}
+document.getElementById('build-exercise-btn')?.addEventListener('click', () => openExercise());
+document.getElementById('exercise-template-btn')?.addEventListener('click', () => openExercise());
+document.getElementById('planning-exercise-close-btn')?.addEventListener('click', () => { document.getElementById('planning-exercise-builder').hidden = true; });
+document.getElementById('exercise-open-saved-btn')?.addEventListener('click', async () => { document.getElementById('planning-exercise-saved-card').hidden = false; renderSavedExercises(await loadPlanningRecords('exercises', planningExerciseKey)); });
+document.getElementById('exercise-saved-close-btn')?.addEventListener('click', () => { document.getElementById('planning-exercise-saved-card').hidden = true; });
+document.getElementById('planning-exercise-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const id = document.getElementById('exercise-id')?.value || `exercise-${Date.now()}`; const previous = readPlanningLocal(planningExerciseKey).find((item) => item.id === id); const record = { ...previous, id, name: document.getElementById('exercise-name')?.value.trim(), planType: 'Tabletop Readiness Exercise', status: document.getElementById('exercise-status')?.value, template: document.getElementById('exercise-template')?.value, objectives: document.getElementById('exercise-objectives')?.value.trim(), location: document.getElementById('exercise-location')?.value.trim(), hazard: document.getElementById('exercise-hazard')?.value.trim(), scenario: document.getElementById('exercise-scenario')?.value.trim(), dispatch: document.getElementById('exercise-dispatch')?.value.trim(), injects: document.getElementById('exercise-injects')?.value.trim(), actions: document.getElementById('exercise-actions')?.value.trim(), evaluation: document.getElementById('exercise-evaluation')?.value.trim(), updatedAt: new Date().toISOString() }; const saved = await savePlanningRecord('exercises', planningExerciseKey, record); writePlanningLocal(planningExerciseKey, [saved, ...readPlanningLocal(planningExerciseKey).filter((item) => item.id !== saved.id)]); document.getElementById('exercise-id').value = saved.id; setExerciseMessage(saved._syncPending ? 'Saved locally as a simulated exercise; server sync will retry when connected.' : `Saved simulated exercise. Revision ${saved.revision || 1}.`); });
+
+function openPlanningMap() { document.getElementById('planning-map-workspace').hidden = false; document.getElementById('preplan-builder').hidden = true; document.getElementById('preplan-saved-card').hidden = true; renderPlanningMaps(); }
+['preplan-map-btn', 'preplans-map-btn', 'pipeline-map-btn', 'pipeline-layout-btn', 'preplan-layout-btn'].forEach((id) => document.getElementById(id)?.addEventListener('click', openPlanningMap));
+document.getElementById('planning-map-close-btn')?.addEventListener('click', () => { document.getElementById('planning-map-workspace').hidden = true; });
+document.getElementById('planning-map-open-live-btn')?.addEventListener('click', () => showView('map'));
+function renderPlanningMaps(values = readPlanningLocal(planningMapKey)) { const list = document.getElementById('planning-map-saved-list'); if (!list) return; list.replaceChildren(); if (!values.length) { list.textContent = 'No planning maps saved yet.'; return; } values.forEach((record) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const title = document.createElement('strong'); title.textContent = record.name || 'Planning Map'; const meta = document.createElement('span'); meta.textContent = `PROPOSED · ${record.markerType || 'Layout'} · ${record.location || 'Location not set'}`; row.append(title, meta); list.append(row); }); }
+document.getElementById('planning-map-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const id = `map-${Date.now()}`; const record = { id, name: document.getElementById('planning-map-name')?.value.trim(), planType: 'Planning Map', status: 'Draft', location: document.getElementById('planning-map-location')?.value.trim(), markerType: document.getElementById('planning-map-marker-type')?.value, latitude: document.getElementById('planning-map-lat')?.value.trim(), longitude: document.getElementById('planning-map-lng')?.value.trim(), notes: document.getElementById('planning-map-notes')?.value.trim(), proposed: true, updatedAt: new Date().toISOString() }; const saved = await savePlanningRecord('maps', planningMapKey, record); writePlanningLocal(planningMapKey, [saved, ...readPlanningLocal(planningMapKey).filter((item) => item.id !== saved.id)]); renderPlanningMaps(); setText('planning-map-status', saved._syncPending ? 'Planning map saved locally; server sync will retry when connected.' : 'Planning map saved to the agency workspace. It remains separate from Live Map and active incidents.'); });
+const planningFacilityReview = document.getElementById('planning-facility-review');
+const planningFacilityResults = document.getElementById('planning-facility-results');
+const planningFacilityProfile = document.getElementById('planning-facility-profile');
+let planningFacilityMatches = [];
+let planningFacilitySelection = null;
+
+function planningFacilityText(value, fallback = 'Not reported') {
+  const text = String(value ?? '').trim();
+  return text || fallback;
+}
+
+function renderPlanningFacilityResults(facilities) {
+  if (!planningFacilityResults) return;
+  planningFacilityResults.replaceChildren();
+  if (!facilities.length) {
+    planningFacilityResults.textContent = 'No matching facility record found. E-Plan login remains available for an authorized external lookup.';
+    return;
+  }
+  facilities.slice(0, 12).forEach((facility, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'planning-facility-result';
+    button.setAttribute('role', 'option');
+    button.setAttribute('aria-selected', 'false');
+    const name = document.createElement('strong');
+    name.textContent = planningFacilityText(facility.name, 'Unnamed facility');
+    const address = document.createElement('span');
+    address.textContent = planningFacilityText(facility.address, 'Address / location unavailable');
+    const source = document.createElement('small');
+    source.textContent = `${planningFacilityText(facility.source, 'Authorized facility source')} · ${facility.chemicalCount || 0} reported chemicals`;
+    button.append(name, address, source);
+    button.addEventListener('click', () => void loadPlanningFacilityProfile(facility, button));
+    if (index === 0) button.dataset.firstResult = 'true';
+    planningFacilityResults.append(button);
+  });
+}
+
+function renderPlanningFacilityList(container, values, emptyText, formatter) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!values.length) {
+    const empty = document.createElement('li');
+    empty.textContent = emptyText;
+    container.append(empty);
+    return;
+  }
+  values.forEach((value) => {
+    const item = document.createElement('li');
+    item.textContent = formatter(value);
+    container.append(item);
+  });
+}
+
+function facilityProfileChemicalText(item) {
+  return [planningFacilityText(item.chemicalName || item.name), item.cas || item.casNumber ? `CAS ${item.cas || item.casNumber}` : '', item.maximumQuantity || item.maxDailyAmountValue ? `Reported ${item.maximumQuantity || item.maxDailyAmountValue}${item.maxDailyAmountUnit ? ` ${item.maxDailyAmountUnit}` : ''}` : '', item.physicalState ? `State ${item.physicalState}` : ''].filter(Boolean).join(' · ');
+}
+
+function facilityProfileContactText(item) {
+  return [planningFacilityText(item.name, 'Unnamed contact'), item.contactType || '', item.phone24Hour || item.workPhone || '', item.email || ''].filter(Boolean).join(' · ');
+}
+
+async function loadPlanningFacilityProfile(facility, opener) {
+  planningFacilitySelection = null;
+  planningFacilityResults?.querySelectorAll('button').forEach((button) => button.setAttribute('aria-selected', String(button === opener)));
+  const status = document.getElementById('planning-facility-status');
+  if (status) status.textContent = `Loading the authorized facility profile for ${facility.name || 'the selected facility'}…`;
+  try {
+    const response = await fetch(`/api/facilities/${encodeURIComponent(facility.id)}`, { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Facility profile could not be retrieved.');
+    const profile = data.facility || data;
+    planningFacilitySelection = { ...profile, chemicals: Array.isArray(data.chemicals) ? data.chemicals : [], contacts: Array.isArray(data.contacts) ? data.contacts : [] };
+    setText('planning-facility-profile-name', planningFacilityText(profile.name, 'Facility profile'));
+    setText('planning-facility-profile-address', planningFacilityText(profile.address));
+    setText('planning-facility-profile-source', `Source: ${planningFacilityText(profile.source || profile.sourceSystem)} · Last updated: ${planningFacilityText(profile.lastUpdated || profile.importedAt)}`);
+    renderPlanningFacilityList(document.getElementById('planning-facility-profile-chemicals'), planningFacilitySelection.chemicals, 'No reported chemical inventory is available.', facilityProfileChemicalText);
+    renderPlanningFacilityList(document.getElementById('planning-facility-profile-contacts'), planningFacilitySelection.contacts, 'No facility contacts are available.', facilityProfileContactText);
+    if (planningFacilityProfile) planningFacilityProfile.hidden = false;
+    if (status) status.textContent = `${planningFacilityText(profile.name)} loaded from ${planningFacilityText(profile.source || profile.sourceSystem)}. Verify the source record before approval.`;
+  } catch (error) {
+    planningFacilitySelection = null;
+    if (planningFacilityProfile) planningFacilityProfile.hidden = true;
+    if (status) status.textContent = error?.message || 'Facility profile unavailable. No incident data was changed.';
+  }
+}
+
+function openPlanningFacilityReview() {
+  if (!planningFacilityReview) return;
+  planningFacilityReview.hidden = false;
+  renderPlanningFacilityResults(planningFacilityMatches);
+  planningFacilityResults?.querySelector('[data-first-result="true"]')?.focus();
+}
+
+function closePlanningFacilityReview() {
+  if (!planningFacilityReview) return;
+  planningFacilityReview.hidden = true;
+  if (planningFacilityProfile) planningFacilityProfile.hidden = true;
+}
+
+document.getElementById('planning-facility-sync-btn')?.addEventListener('click', async () => {
+  const query = window.prompt('Search authorized local facility data by name, address, or chemical:');
+  if (!query?.trim()) return;
+  const status = document.getElementById('planning-facility-status');
+  if (status) status.textContent = 'Searching the existing facility data source…';
+  try {
+    const response = await fetch(`/api/facilities?q=${encodeURIComponent(query.trim())}`, { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Facility search failed.');
+    planningFacilityMatches = Array.isArray(data.facilities) ? data.facilities : [];
+    window.EMERGENZPlanningFacilityResults = planningFacilityMatches;
+    openPlanningFacilityReview();
+    if (status) status.textContent = planningFacilityMatches.length ? `${planningFacilityMatches.length} facility record${planningFacilityMatches.length === 1 ? '' : 's'} found. Select one to review its reported inventory and contacts.` : 'No matching facility record found. E-Plan login remains available for an authorized external lookup.';
+  } catch (error) {
+    planningFacilityMatches = [];
+    if (status) status.textContent = error?.message || 'Facility search unavailable. No incident data was changed.';
+  }
+});
+
+document.getElementById('planning-facility-profile-btn')?.addEventListener('click', () => {
+  if (!planningFacilityMatches.length) {
+    setText('planning-facility-status', 'Search facility data first, or use the authorized E-Plan login.');
+    return;
+  }
+  openPlanningFacilityReview();
+});
+document.getElementById('planning-facility-review-close-btn')?.addEventListener('click', closePlanningFacilityReview);
+document.getElementById('planning-facility-use-preplan-btn')?.addEventListener('click', () => {
+  const facility = planningFacilitySelection;
+  if (!facility) {
+    setText('planning-facility-status', 'Select and review a facility profile before creating a pre-plan.');
+    return;
+  }
+  const chemicalSummary = facility.chemicals.map(facilityProfileChemicalText).join('\n');
+  const contacts = facility.contacts.map(facilityProfileContactText).join('\n');
+  openPreplan({ name: `${facility.name || 'Facility'} Pre-Plan`, facility: facility.name || '', address: facility.address || '', hazards: chemicalSummary, contacts, resources: `Verified facility source: ${facility.source || facility.sourceSystem || 'authorized local data'} · Record ${facility.id}`, type: 'Facility Pre-Plan', status: 'Draft' });
+  setPreplanMessage(`${facility.name || 'Facility'} loaded into a draft pre-plan. Verify all imported details before approval.`);
+  closePlanningFacilityReview();
+});
+document.getElementById('planning-facility-incident-btn')?.addEventListener('click', () => {
+  const facility = planningFacilitySelection;
+  if (!facility) {
+    setText('planning-facility-status', 'Select and review a facility profile first.');
+    return;
+  }
+  const incident = getActiveIncident();
+  if (!incident) {
+    setText('planning-facility-status', 'No active incident. Use New Pre-Plan to review facility intelligence without changing incident data.');
+    return;
+  }
+  persistCommandFacilitySelection(facility);
+  closePlanningFacilityReview();
+  showView('incident');
+});
+
+async function loadOperationalReadiness() {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const [pipelineResponse, monitoringResponse] = await Promise.all([
+      fetch('/api/planning/pipeline-intelligence', { cache: 'no-store' }),
+      fetch('/api/monitoring/integrations/readiness', { cache: 'no-store' }),
+    ]);
+    if (pipelineResponse.ok) {
+      const contract = await pipelineResponse.json();
+      const evidence = Array.isArray(contract.evidence) ? contract.evidence : [];
+      const status = document.getElementById('pipeline-intelligence-readiness');
+      const list = document.getElementById('pipeline-intelligence-evidence');
+      if (status) status.textContent = `Pipeline intelligence contract ready · ${evidence.length} evidence checks · planning-only.`;
+      if (list) {
+        list.replaceChildren(...evidence.map((item) => { const li = document.createElement('li'); li.textContent = `${item.label}: ${item.verification}`; return li; }));
+        list.hidden = evidence.length === 0;
+      }
+    }
+    if (monitoringResponse.ok) {
+      const readiness = await monitoringResponse.json();
+      const state = document.getElementById('safety-suite-readiness-state');
+      const message = document.getElementById('safety-suite-readiness-message');
+      const blocked = readiness.liveFeed !== 'authorized_test_only';
+      if (state) { state.textContent = blocked ? 'Pending approved artifacts' : 'Authorized test only'; state.className = `monitor-state ${blocked ? 'caution' : 'normal'}`; }
+      if (message) message.textContent = blocked
+        ? 'Adapter staged: response decryption and reading normalization are tested. Live AreaRAE data remains blocked pending approved endpoint, signing, credentials, fixtures, and agency review.'
+        : 'Adapter is enabled for an authorized test only. Live readings remain reference data until the agency mapping and persistence review are approved.';
+    }
+  } catch { /* Offline or signed-out: the static safety boundary remains visible. */ }
+}
+void loadOperationalReadiness();
+window.addEventListener('emergenz:signed-in', () => void loadOperationalReadiness());
+
+async function refreshIncidentJoinWorkflow() {
+  const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null;
+  const form = document.getElementById('incident-join-form');
+  if (!incident || !form) return;
+  const requester = document.getElementById('incident-join-requester');
+  const number = document.getElementById('incident-join-number');
+  const account = window.EMERGENZPlatform?.user?.();
+  if (requester && !requester.value) requester.value = account?.displayName || '';
+  if (number && !number.value) number.value = incident.incidentNumber || '';
+  const status = document.getElementById('incident-join-status');
+  if (status) status.textContent = `Request access to “${incident.incidentName || 'this incident'}” at ${incident.address || 'the saved incident location'}. Incident owner approval is required.`;
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    const wrapper = document.getElementById('incident-join-requests'); const list = document.getElementById('incident-join-request-list');
+    if (!wrapper || !list) return;
+    const requests = Array.isArray(data.requests) ? data.requests : [];
+    wrapper.hidden = !requests.length;
+    list.replaceChildren();
+    requests.forEach((request) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`; row.append(label); if (request.status === 'pending') { ['approve', 'deny'].forEach((decision) => { const button = document.createElement('button'); button.type = 'button'; button.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; button.textContent = decision === 'approve' ? 'Approve' : 'Deny'; button.addEventListener('click', async () => { const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST', headers: { ...platformCsrfHeader() } }); if (result.ok) refreshIncidentJoinWorkflow(); else if (status) status.textContent = 'The join request could not be updated.'; }); row.append(button); }); } list.append(row); });
+  } catch { /* offline: the form remains visible and the current incident stays local */ }
+}
+document.getElementById('incident-join-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null; const status = document.getElementById('incident-join-status'); if (!incident) { if (status) status.textContent = 'Start or select an incident first.'; return; } try { const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify({ requesterName: document.getElementById('incident-join-requester')?.value.trim(), incidentName: incident.incidentName || '', address: incident.address || '', incidentNumber: document.getElementById('incident-join-number')?.value.trim() }) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Join request failed'); if (status) status.textContent = 'Join request submitted. The incident owner must approve access.'; refreshIncidentJoinWorkflow(); } catch (error) { if (status) status.textContent = error?.message || 'Join request could not be sent. No incident data was changed.'; } });
+window.addEventListener('hazmatiq:incident-command-updated', () => void refreshIncidentJoinWorkflow());
+window.addEventListener('emergenz:signed-in', () => void refreshIncidentJoinWorkflow());
+setTimeout(() => void refreshIncidentJoinWorkflow(), 0);
 document.getElementById('preplan-import-btn')?.addEventListener('click', () => openPreplanAttachmentDialog());
 document.getElementById('preplan-import-editor-btn')?.addEventListener('click', () => openPreplanAttachmentDialog(currentPreplanDraft.id));
 
@@ -1338,7 +1773,8 @@ document.getElementById('pipeline-map-btn')?.addEventListener('click', () => ope
 document.getElementById('pipeline-layout-btn')?.addEventListener('click', () => openPlanningMapForRecord(getPlanningMapRecord({ pipeline: true }), { responseLayout: true }));
 
 document.getElementById('add-facility-preplan-btn')?.addEventListener('click', () => {
-  setText('facility-preplan-status', 'Document upload, naming, and saving will be available here in a future update.');
+  openPreplan({ type: 'Facility Pre-Plan', status: 'Draft' });
+  setText('planning-tools-status', 'Facility pre-plan editor opened. Add the verified facility details, then save the plan.');
 });
 
 const incidentBriefStorageKey = 'hazmatiq.incidentBrief';
@@ -1376,9 +1812,12 @@ const incidentContainerFieldIds = [
   'container-release-location',
   'container-release-phase',
 ];
-const incidentsStorageKey = 'hazmatiq_incidents';
-const incidentDeletionMarkersStorageKey = 'hazmatiq_incident_deletion_markers';
-const activeIncidentIdStorageKey = 'hazmatiq_active_incident_id';
+const legacyIncidentsStorageKey = 'hazmatiq_incidents';
+const legacyIncidentDeletionMarkersStorageKey = 'hazmatiq_incident_deletion_markers';
+const legacyActiveIncidentIdStorageKey = 'hazmatiq_active_incident_id';
+const incidentStoragePrefix = 'hazmatiq_incidents.v2:';
+const incidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v2:';
+const activeIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
 const incidentSnapshotDbName = 'hazmatiq_incident_snapshots';
 const incidentSnapshotStoreName = 'map_snapshots';
 const systemModeStorageKey = 'hazmatiq_system_mode';
@@ -1473,8 +1912,60 @@ let incidentSyncBusy = false;
 let incidentRestoreBusy = false;
 let volatileIncidentRecords = null;
 let incidentLocalSaveFailed = false;
-const incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage);
+let incidentStorageScope = 'default-org';
+let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, 'emergenz.incident-outbox.v1');
 let incidentConflicts = [];
+
+// The dashboard summary reads the scoped incident pointer. Initialize it
+// after the scope constants exist so a fresh page cannot fail before the
+// remaining navigation handlers are registered.
+renderOverviewIncidentSummary();
+void refreshOverviewJoinableIncidents();
+
+function normalizeIncidentScope(value) {
+  const normalized = String(value || 'default-org').trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').slice(0, 120);
+  return normalized || 'default-org';
+}
+function currentIncidentScope() {
+  return normalizeIncidentScope(window.EMERGENZPlatform?.user?.()?.organizationId || 'default-org');
+}
+function incidentStorageKey() { return `${incidentStoragePrefix}${incidentStorageScope}`; }
+function incidentDeletionMarkersStorageKey() { return `${incidentDeletionMarkersPrefix}${incidentStorageScope}`; }
+function activeIncidentIdStorageKey() { return `${activeIncidentIdPrefix}${incidentStorageScope}`; }
+function incidentSnapshotKey(incidentId) { return `${incidentStorageScope}:${incidentId}`; }
+function migrateLegacyIncidentStorage() {
+  if (incidentStorageScope !== 'default-org') return;
+  try {
+    if (!window.localStorage.getItem(incidentStorageKey()) && window.localStorage.getItem(legacyIncidentsStorageKey)) {
+      window.localStorage.setItem(incidentStorageKey(), window.localStorage.getItem(legacyIncidentsStorageKey));
+    }
+    if (!window.localStorage.getItem(incidentDeletionMarkersStorageKey()) && window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey)) {
+      window.localStorage.setItem(incidentDeletionMarkersStorageKey(), window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey));
+    }
+    if (!window.localStorage.getItem(activeIncidentIdStorageKey()) && window.localStorage.getItem(legacyActiveIncidentIdStorageKey)) {
+      window.localStorage.setItem(activeIncidentIdStorageKey(), window.localStorage.getItem(legacyActiveIncidentIdStorageKey));
+    }
+  } catch { /* private mode or storage unavailable */ }
+}
+function switchIncidentStorageScope(scope) {
+  const nextScope = normalizeIncidentScope(scope);
+  if (nextScope === incidentStorageScope) return false;
+  incidentStorageScope = nextScope;
+  incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, incidentStorageScope === 'default-org' ? 'emergenz.incident-outbox.v1' : '');
+  volatileIncidentRecords = null;
+  incidentConflicts = [];
+  migrateLegacyIncidentStorage();
+  return true;
+}
+function syncIncidentStorageScope() {
+  const changed = switchIncidentStorageScope(currentIncidentScope());
+  migrateLegacyIncidentStorage();
+  return changed;
+}
+window.addEventListener('emergenz:signed-in', () => {
+  if (syncIncidentStorageScope()) void restoreIncidentsFromBackend();
+});
+syncIncidentStorageScope();
 window.EMERGENZPendingIncidentCount = () => incidentOutbox.count();
 // Queue entries for incidents that were deleted on this device, or that no
 // longer exist locally, have nothing to send and would otherwise sit in the
@@ -1495,15 +1986,26 @@ function showIncidentSyncStatus(message, connection) {
   window.EMERGENZPlatform?.status(message, connection);
 }
 function showIncidentSyncConflicts(conflicts) {
-  incidentConflicts = conflicts;
-  window.EMERGENZPlatform?.conflicts(conflicts, (conflict, keepLocal) => {
+  const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
+  incidentConflicts = conflicts.map((conflict) => ({ ...conflict, local: conflict.local || localById.get(conflict.incidentId) }));
+  window.EMERGENZPlatform?.conflicts(incidentConflicts, (conflict, keepLocal) => {
     const incidentId = conflict.incidentId;
+    const serverRevision = Number(conflict.server?._syncRevision);
+    const local = readIncidents().find((item) => item.incidentId === incidentId);
     if (!keepLocal) {
       if (conflict.server.status === 'Deleted') setIncidentDeletionMarker(incidentId);
       writeIncidents([...readIncidents().filter((item) => item.incidentId !== incidentId), conflict.server]
         .filter((item) => item.status !== 'Deleted'), { sync: false });
+    } else if (local && Number.isFinite(serverRevision)) {
+      // The local payload remains authoritative for Keep My Changes, but its
+      // base must move to the server revision before it is retried. Without
+      // this write, a reload could reconstruct the old revision from the
+      // record body even though the queue had already acknowledged it.
+      writeIncidents(readIncidents().map((item) => item.incidentId === incidentId
+        ? { ...item, _syncRevision: serverRevision }
+        : item), { sync: false });
     }
-    incidentOutbox.resolve(incidentId, conflict.server._syncRevision, keepLocal);
+    incidentOutbox.resolve(incidentId, serverRevision, keepLocal);
     showIncidentSyncConflicts(incidentConflicts.filter((item) => item.incidentId !== incidentId));
     renderIncidentLists();
     if (keepLocal) void syncIncidentsToBackend();
@@ -1534,7 +2036,7 @@ function persistIncidentMapSnapshot(incidentId, imageData) {
     request.onsuccess = () => {
       const database = request.result;
       const transaction = database.transaction(incidentSnapshotStoreName, 'readwrite');
-      transaction.objectStore(incidentSnapshotStoreName).put({ incidentId, imageData, savedAt: new Date().toISOString() });
+      transaction.objectStore(incidentSnapshotStoreName).put({ incidentId: incidentSnapshotKey(incidentId), imageData, savedAt: new Date().toISOString() });
       transaction.oncomplete = () => database.close();
       transaction.onerror = () => database.close();
     };
@@ -1557,7 +2059,7 @@ function readIncidentMapSnapshot(incidentId) {
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction(incidentSnapshotStoreName, 'readonly');
-        const getRequest = transaction.objectStore(incidentSnapshotStoreName).get(incidentId);
+        const getRequest = transaction.objectStore(incidentSnapshotStoreName).get(incidentSnapshotKey(incidentId));
         getRequest.onsuccess = () => {
           database.close();
           resolve(getRequest.result?.imageData || '');
@@ -1586,7 +2088,7 @@ function deleteIncidentMapSnapshot(incidentId) {
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction(incidentSnapshotStoreName, 'readwrite');
-        transaction.objectStore(incidentSnapshotStoreName).delete(incidentId);
+        transaction.objectStore(incidentSnapshotStoreName).delete(incidentSnapshotKey(incidentId));
         transaction.oncomplete = () => { database.close(); resolve(true); };
         transaction.onerror = () => { database.close(); resolve(false); };
         transaction.onabort = () => { database.close(); resolve(false); };
@@ -1600,7 +2102,7 @@ function deleteIncidentMapSnapshot(incidentId) {
 
 function readIncidentDeletionMarkers() {
   try {
-    const markers = JSON.parse(window.localStorage.getItem(incidentDeletionMarkersStorageKey) || '{}');
+    const markers = JSON.parse(window.localStorage.getItem(incidentDeletionMarkersStorageKey()) || '{}');
     return markers && typeof markers === 'object' && !Array.isArray(markers) ? markers : {};
   } catch {
     return {};
@@ -1611,7 +2113,7 @@ function setIncidentDeletionMarker(incidentId) {
   try {
     const markers = readIncidentDeletionMarkers();
     markers[incidentId] = new Date().toISOString();
-    window.localStorage.setItem(incidentDeletionMarkersStorageKey, JSON.stringify(markers));
+    window.localStorage.setItem(incidentDeletionMarkersStorageKey(), JSON.stringify(markers));
     return true;
   } catch {
     return false;
@@ -1622,7 +2124,7 @@ function clearIncidentDeletionMarker(incidentId) {
   try {
     const markers = readIncidentDeletionMarkers();
     delete markers[incidentId];
-    window.localStorage.setItem(incidentDeletionMarkersStorageKey, JSON.stringify(markers));
+    window.localStorage.setItem(incidentDeletionMarkersStorageKey(), JSON.stringify(markers));
   } catch {
     // A deletion marker is best effort after a failed server deletion.
   }
@@ -1684,9 +2186,10 @@ function repairIncidentChemicalIdentity(incident) {
 }
 
 function readIncidents() {
+  syncIncidentStorageScope();
   if (volatileIncidentRecords) return volatileIncidentRecords.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)).map(repairIncidentChemicalIdentity);
   try {
-    const incidents = JSON.parse(window.localStorage.getItem(incidentsStorageKey) || '[]');
+    const incidents = JSON.parse(window.localStorage.getItem(incidentStorageKey()) || '[]');
     return Array.isArray(incidents) ? incidents.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId)).map(repairIncidentChemicalIdentity) : [];
   } catch {
     return [];
@@ -1694,12 +2197,13 @@ function readIncidents() {
 }
 
 function writeIncidents(incidents, { sync = true } = {}) {
+  syncIncidentStorageScope();
   const previous = new Map(readIncidents().map((item) => [item.incidentId, JSON.stringify(item)]));
   const retainedIncidents = incidents.filter((incident) => !isIncidentDeletionMarked(incident?.incidentId));
   const localIncidents = retainedIncidents.map(compactIncidentForLocalStorage);
   let savedLocally = false;
   try {
-    window.localStorage.setItem(incidentsStorageKey, JSON.stringify(localIncidents));
+    window.localStorage.setItem(incidentStorageKey(), JSON.stringify(localIncidents));
     savedLocally = true;
     if (sync) localIncidents.forEach((incident) => {
       if (previous.get(incident.incidentId) !== JSON.stringify(incident) && !incidentOutbox.enqueue(incident.incidentId)) savedLocally = false;
@@ -1740,9 +2244,19 @@ async function syncIncidentsToBackend() {
     });
     if (!response.ok && response.status !== 409) throw new Error(`Server sync unavailable (${response.status})`);
     const result = await response.json();
+    const acceptedRevisions = new Map();
     for (const accepted of result.accepted || []) {
       const sent = batch.find((item) => item.id === accepted.incidentId);
-      if (sent) incidentOutbox.acknowledge(sent.id, sent.mutation, accepted.revision);
+      if (sent) {
+        incidentOutbox.acknowledge(sent.id, sent.mutation, accepted.revision);
+        acceptedRevisions.set(sent.id, accepted.revision);
+      }
+    }
+    if (acceptedRevisions.size && typeof writeIncidents === 'function') {
+      const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
+        ? { ...incident, _syncRevision: acceptedRevisions.get(incident.incidentId) }
+        : incident);
+      writeIncidents(acknowledged, { sync: false });
     }
     showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
     showIncidentSyncStatus(incidentConflicts.length ? 'Saved on this device · sync conflict needs review' : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Saved to server', true);
@@ -1754,6 +2268,19 @@ async function syncIncidentsToBackend() {
 
 function incidentModifiedAt(incident) {
   return Date.parse(incident.updatedAt || incident.completedAt || incident.startedAt || '') || 0;
+}
+
+function incidentSyncComparable(value) {
+  if (Array.isArray(value)) return value.map(incidentSyncComparable);
+  if (!value || typeof value !== 'object') return value;
+  return Object.keys(value).filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key)).sort().reduce((result, key) => {
+    result[key] = incidentSyncComparable(value[key]);
+    return result;
+  }, {});
+}
+
+function incidentContentMatches(left, right) {
+  return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
 }
 
 async function restoreIncidentsFromBackend() {
@@ -1775,15 +2302,31 @@ async function restoreIncidentsFromBackend() {
         else merged.set(local.incidentId, local);
         continue;
       }
-      if (incidentOutbox.has(local.incidentId)) merged.set(local.incidentId, local);
-      else if (!remote || incidentModifiedAt(local) > incidentModifiedAt(remote)) {
+      if (incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)) {
+        // A legacy queue entry can survive a successful save or a browser
+        // restart. If the local payload is already exactly the server payload,
+        // acknowledge that queue entry at the server's current revision. This
+        // is safe because content equality is checked before the queue is
+        // removed; a genuine local edit still goes through conflict review.
+        const pending = incidentOutbox.batch().find((item) => item.id === local.incidentId);
+        incidentOutbox.acknowledge(local.incidentId, pending?.mutation, remote._syncRevision);
+        merged.set(local.incidentId, { ...local, _syncRevision: remote._syncRevision, _syncUpdatedAt: remote._syncUpdatedAt });
+      } else if (incidentOutbox.has(local.incidentId)) merged.set(local.incidentId, local);
+      else if (remote && incidentOutbox.wasResolved(local.incidentId, remote._syncRevision)) {
+        // A durable resolution is authoritative for this exact server
+        // revision. Do not recreate an outbox item just because SQLite's
+        // second-resolution updated_at is older than the browser timestamp.
+      } else if (!remote || incidentModifiedAt(local) > incidentModifiedAt(remote)) {
+        // A legacy local record has no trustworthy base revision. Queue it
+        // explicitly for conflict review rather than silently overwriting the
+        // server copy.
         incidentOutbox.enqueue(local.incidentId, Boolean(remote)); merged.set(local.incidentId, local);
       }
     }
     const next = [...merged.values()];
     if (JSON.stringify(next) !== JSON.stringify(localRecords)) {
       writeIncidents(next, { sync: false });
-      const pointer = window.localStorage.getItem(activeIncidentIdStorageKey);
+      const pointer = window.localStorage.getItem(activeIncidentIdStorageKey());
       if (pointer && !getActiveIncident()) clearActiveIncidentState();
       if (!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')) renderIncidentLists();
     }
@@ -1793,14 +2336,14 @@ async function restoreIncidentsFromBackend() {
   } catch (error) {
     showIncidentSyncStatus(`Saved on this device${incidentOutbox.count() ? ` · ${incidentOutbox.count()} pending sync` : ''} · server unavailable`, false);
     console.warn('Using this device’s saved incident records.', error);
-  } finally { incidentRestoreBusy = false; }
+  } finally { incidentRestoreBusy = false; renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); }
 }
 window.addEventListener('online', () => { void restoreIncidentsFromBackend(); });
 window.addEventListener('emergenz:signed-in', () => { void restoreIncidentsFromBackend(); });
 window.setInterval(() => { if (!document.hidden) void restoreIncidentsFromBackend(); }, 15000);
 
 function getActiveIncident() {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   return readIncidents().find((incident) => incident.incidentId === activeId && incident.status !== 'Completed') || null;
 }
 
@@ -1836,7 +2379,7 @@ function switchActiveIncident(incidentId) {
   if (current) updateActiveIncidentRecord();
   clearActiveIncidentState();
   try {
-    window.localStorage.setItem(activeIncidentIdStorageKey, target.incidentId);
+    window.localStorage.setItem(activeIncidentIdStorageKey(), target.incidentId);
   } catch {
     // The target remains available for this session even if the pointer cannot persist.
   }
@@ -2173,7 +2716,7 @@ function invalidateIncidentChemicalOutputs(incident, previousIdentity, changedAt
 }
 
 function persistCanonicalIncidentChemicalSelection(chemical, profileRecord = null) {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   if (!activeId || !isChemicalCompanionSelection(chemical)) return null;
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
@@ -2938,6 +3481,8 @@ function resetIncidentFormState() {
     if (field) field.value = '';
   });
   document.getElementById('plume-model-form')?.reset();
+  const releaseType = document.getElementById('plume-release-type');
+  if (releaseType) delete releaseType.dataset.userSet;
   document.getElementById('plume-map-address-form')?.reset();
   const plumeAddress = document.getElementById('plume-map-address-input');
   if (plumeAddress) plumeAddress.value = '';
@@ -2975,7 +3520,7 @@ function clearLiveMapIncidentState() {
 function clearActiveIncidentState() {
   removeIncidentTransientStorage();
   try {
-    window.localStorage.removeItem(activeIncidentIdStorageKey);
+    window.localStorage.removeItem(activeIncidentIdStorageKey());
   } catch {
     // The active pointer is cleared whenever browser storage is available.
   }
@@ -3056,7 +3601,7 @@ function createIncidentRecord() {
   };
   writeIncidents([incident, ...incidents]);
   try {
-    window.localStorage.setItem(activeIncidentIdStorageKey, incident.incidentId);
+    window.localStorage.setItem(activeIncidentIdStorageKey(), incident.incidentId);
   } catch (error) {
     setIncidentStatus(isQuotaExceededError(error)
       ? 'Incident created in this session, but browser storage is full. Preserve/export the report before closing this tab.'
@@ -3104,6 +3649,7 @@ function getIncidentFormData() {
   const coordinates = parseGpsCoordinate(document.getElementById('incident-coordinates-input')?.value);
   const containerSelect = document.getElementById('plume-container-type');
   const existingIncident = getActiveIncident();
+  const quantityInput = document.getElementById('plume-release-quantity');
   const chemicalContext = getIncidentChemicalContext(existingIncident);
   const chemicalProfile = Object.keys(chemicalContext.profile || {}).length ? chemicalContext.profile : null;
   // Shared incident/profile contract: const chemicalData = selectedChemicalOperationalData({ incident, profile });
@@ -3150,7 +3696,10 @@ function getIncidentFormData() {
     chemicalProfileCapturedAt: chemicalProfile
       ? (profileMatchesIncident ? existingIncident?.chemicalProfileCapturedAt : null) || new Date().toISOString()
       : null,
-    quantity: document.getElementById('plume-release-quantity')?.value || '',
+    // Profile hydration and page restoration can briefly run before the plume
+    // form is populated. Do not erase a saved incident quantity during that
+    // read-only initialization window; an explicit field edit still wins.
+    quantity: quantityInput?.value || (!scenarioInputDirty ? existingIncident?.quantity || '' : ''),
     containerType: containerSelect?.selectedOptions?.[0]?.textContent.trim() || '',
     containerProfileId: containerSelect?.value || '',
     containerSize: document.getElementById('container-size')?.value || '',
@@ -3191,7 +3740,7 @@ function getIncidentFormData() {
 }
 
 function updateActiveIncidentRecord() {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   if (!activeId) return;
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
@@ -3235,7 +3784,7 @@ function updateActiveIncidentRecord() {
 // Complete the active incident without removing its saved record.
 function completeActiveIncident() {
   updateActiveIncidentRecord();
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
   if (index < 0) return;
@@ -3300,7 +3849,7 @@ function renderIncidentCard(container, incident, activeId, { deletable = false }
 }
 
 function renderIncidentLists({ renderCommand = true } = {}) {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   const incidents = readIncidents();
   const currentContainer = document.getElementById('current-incident-list');
   const previousContainer = document.getElementById('previous-incident-list');
@@ -3820,7 +4369,7 @@ function closeOpenIcsForm({ returnToSummary = true } = {}) {
 window.HazMatIQ.reportsApi = {
   closeIncidentSummary,
   closeOpenIcsForm,
-  getActiveIncidentId: () => window.localStorage.getItem(activeIncidentIdStorageKey),
+  getActiveIncidentId: () => window.localStorage.getItem(activeIncidentIdStorageKey()),
   getIncidentById: (incidentId) => readIncidents().find((incident) => incident.incidentId === incidentId),
   prepareCompletedIncidentDeletion,
   deleteCompletedIncident,
@@ -5038,18 +5587,6 @@ function chemicalVaporBehaviorNote(profile) {
   return `${value}: heavier than air. Expect vapor to stay low, flow downhill, and collect in basements, sewers, ditches, and other low or confined areas.`;
 }
 
-function chemicalVaporBehaviorNote(profile) {
-  const properties = profileObject(profile?.properties);
-  const raw = String(properties.vaporDensity ?? '').replace(/,/g, '');
-  const match = raw.match(/(?:^|[^\d.])(\d+(?:\.\d+)?)/);
-  const density = match ? Number(match[1]) : NaN;
-  if (!Number.isFinite(density) || density <= 0) return '';
-  const value = `Vapor density ${density} (air = 1)`;
-  if (density < 0.95) return `${value}: lighter than air at ambient temperature and will tend to rise and disperse. Cold releases from liquefied or refrigerated product (flashing liquid, fog, or aerosol) can still form a dense, ground-hugging cloud until the vapor warms.`;
-  if (density <= 1.05) return `${value}: close to the density of air. Expect the vapor to move with the wind; temperature and release conditions decide whether it rises or stays low.`;
-  return `${value}: heavier than air. Expect vapor to stay low, flow downhill, and collect in basements, sewers, ditches, and other low or confined areas.`;
-}
-
 function chemicalFrontlineRows(profile) {
   const header = profileObject(profile?.header);
   const recommendation = profileObject(profile?.ppeRecommendation);
@@ -6007,6 +6544,7 @@ const hazardProfileFieldAccent = Object.freeze({
   'erg-guide': 'erg-guide',
   'hazard-class': 'hazard',
   cas: 'cas',
+  'physical-state': 'physical-state',
 });
 
 function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = false } = {}) {
@@ -6295,6 +6833,7 @@ function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = 
   summaryEl.hidden = summaryParts.length === 0;
   meta.innerHTML = '';
   const metaItems = [
+    ['Physical State', profile?.properties?.physicalState || noCurrentDataText],
     ['UN/NA', profile?.header?.un || noCurrentDataText],
     ['ERG Guide', profile?.header?.ergGuide || noCurrentDataText],
     ['Hazard Class', formatHazardClassLines(profile?.header?.hazardClass || profile?.header?.hazard).join('\n') || noCurrentDataText],
@@ -10394,7 +10933,7 @@ function buildIncidentProtectiveActionSummary() {
 }
 
 function saveIncidentGuidance(ppeSummary, medicalSummary, chemicalSources, protectiveActionSummary) {
-  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey);
+  const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
   const incidents = readIncidents();
   const index = incidents.findIndex((incident) => incident.incidentId === activeId);
   if (index < 0) return;
@@ -10763,9 +11302,17 @@ function syncPlumeChemicalSelection() {
   const plumeChemicalInput = document.getElementById('plume-chemical-input');
   const plotButton = document.getElementById('plot-plume-btn');
   const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
-  if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || 'No identified chemical';
+  if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || '';
   if (plotButton) plotButton.disabled = false;
   setText('plume-input-status', '');
+  updatePlumeReleaseCapabilities();
+  const capabilities = currentPlumeWorkflowCapabilities();
+  const state = document.getElementById('plume-chemical-state');
+  if (state) {
+    state.textContent = `State ${capabilities.physicalState}`;
+    state.hidden = !chemical || !capabilities.physicalState || capabilities.physicalState === noCurrentDataText;
+  }
+  updatePlumeReleaseQuantityLabel();
   updatePlumeInputSummaries();
 }
 
@@ -10822,6 +11369,9 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true, refe
   if (changed && clearOverlay) {
     try {
       clearErgIsolationOverlay();
+      if (typeof plumeInitialIsolationToken === 'number') plumeInitialIsolationToken += 1;
+      if (typeof plumeInitialIsolationGeoJson !== 'undefined') plumeInitialIsolationGeoJson = null;
+      if (typeof removeInitialIsolationLayers === 'function') removeInitialIsolationLayers(typeof plumeMap === 'undefined' ? null : plumeMap);
       void Promise.resolve(clearThreatZones(activeChemical
         ? 'Chemical changed. Confirm inputs and select Plot Plume.'
         : 'Identify a chemical before plotting a plume.')).catch((error) => {
@@ -10862,7 +11412,9 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true, refe
   }
 }
 
+let plumeChemicalRestoreGeneration = 0;
 async function restoreSelectedChemical() {
+  const generation = ++plumeChemicalRestoreGeneration;
   try {
     const incident = getActiveIncident();
     const saved = incident
@@ -10881,7 +11433,7 @@ async function restoreSelectedChemical() {
       return;
     }
     const chemical = await fetchJson(`/api/chemicals/${encodeURIComponent(savedId)}`);
-    if (selectedChemicalId !== selectionAtStart) return;
+    if (generation !== plumeChemicalRestoreGeneration || selectedChemicalId !== selectionAtStart) return;
     if (chemical && !chemical.error) {
       setActiveChemical(chemical, { persist: false, clearOverlay: false });
       const recordPromise = buildFullChemicalRecord(chemical).catch(() => null);
@@ -11957,6 +12509,11 @@ async function selectPlumeChemical(chemical) {
   }
   applyChemicalContainerProfile();
   restoreIncidentContainerData();
+  const workflowCapabilities = resolvePlumeWorkflowCapabilities(activeChemicalRecord?.profile);
+  if (workflowCapabilities.releaseTypes.includes(workflowCapabilities.defaultReleaseType)) {
+    document.getElementById('plume-release-type').value = workflowCapabilities.defaultReleaseType;
+    updatePlumeReleaseQuantityLabel();
+  }
   updateActiveIncidentRecord();
   renderIncidentCommandSnapshot();
   syncPlumeChemicalSelection();
@@ -13490,6 +14047,7 @@ const INITIAL_ISOLATION_LAYER_IDS = Object.freeze({
 const initialIsolationLabelMarkers = new WeakMap();
 
 function syncInitialIsolationLabelMarkers(map, geojson, visible) {
+  if (!map) return;
   (initialIsolationLabelMarkers.get(map) || []).forEach((marker) => marker.remove());
   initialIsolationLabelMarkers.set(map, []);
   if (!visible || !window.maplibregl?.Marker) return;
@@ -13549,7 +14107,7 @@ function initialIsolationRingsFromProfile(profile, { period = 'day' } = {}) {
   const erg = source.isolationErg && typeof source.isolationErg === 'object' ? source.isolationErg : null;
   if (!erg) return [];
   const guide = erg.ergGuide ? ` · Guide ${erg.ergGuide}` : '';
-  const table1 = Array.isArray(erg.ergTable1) ? erg.ergTable1[0] : null;
+  const table1 = Array.isArray(erg.ergTable1) && erg.ergTable1[0] && typeof erg.ergTable1[0] === 'object' ? erg.ergTable1[0] : null;
   if (table1) {
     // ERG Table 1 publishes one initial isolation distance per spill size
     // (day/night only changes the downwind protective action distance).
@@ -13574,14 +14132,14 @@ function initialIsolationRingsFromProfile(profile, { period = 'day' } = {}) {
     // Non-Table-1 materials: the Orange Guide "immediate precautionary
     // measure" is the isolation ring. The large-spill value is a downwind
     // evacuation distance, not an all-directions isolation, so it is not drawn.
-    const immediateM = parseDistanceToMeters(erg.initialIsolationDistance) || parseDistanceToMeters(erg.smallSpill);
-    if (immediateM) rings.push({ id: 'small', radiusM: immediateM, label: `IMMEDIATE ISOLATION · ${formatIsolationDistance(immediateM)}`, basis: `ERG 2024 Orange Guide${guide}` });
+    const immediateM = String(erg.ergGuide).trim() === '128' ? 50 : (parseDistanceToMeters(erg.initialIsolationDistance) || parseDistanceToMeters(erg.smallSpill));
+    if (immediateM) rings.push({ id: 'small', radiusM: immediateM, label: `IMMEDIATE ISOLATION · ${String(erg.ergGuide).trim() === '128' ? '50 m (150 ft)' : formatIsolationDistance(immediateM)}`, basis: `ERG 2024 Orange Guide${guide}` });
   }
   const fireText = profileArray(source.response?.evacuation).map(String).find((line) => /fire/i.test(line) && /isolate\s+for/i.test(line));
   const fireMatch = fireText?.match(/isolate\s+for\s+([\d,.]+\s*(?:meters|metres|m|km|feet|ft))/i);
-  const fireM = fireMatch ? parseDistanceToMeters(fireMatch[1]) : null;
+  const fireM = String(erg.ergGuide).trim() === '128' ? 800 : (fireMatch ? parseDistanceToMeters(fireMatch[1]) : null);
   if (fireM && !rings.some((ring) => Math.abs(ring.radiusM - fireM) < 1)) {
-    rings.push({ id: 'fire', radiusM: fireM, label: `IF TANK IN FIRE · ISOLATE ${formatIsolationDistance(fireM)}`, basis: `ERG 2024 Orange Guide${guide} · Evacuation — Fire` });
+    rings.push({ id: 'fire', radiusM: fireM, label: `IF TANK IN FIRE · ISOLATE ${String(erg.ergGuide).trim() === '128' ? '800 m (½ mi)' : formatIsolationDistance(fireM)}`, basis: `ERG 2024 Orange Guide${guide} · Evacuation — Fire` });
   }
   return rings.sort((a, b) => a.radiusM - b.radiusM);
 }
@@ -13664,7 +14222,6 @@ async function resolveIncidentInitialIsolation(incident = getActiveIncident()) {
 
 let plumeInitialIsolationMode = 'auto';
 let plumeInitialIsolationGeoJson = null;
-let plumeInitialIsolationToken = 0;
 
 function plumeInitialIsolationShouldShow() {
   if (plumeInitialIsolationMode === 'off') return false;
@@ -13690,8 +14247,11 @@ function syncPlumeInitialIsolationVisibility() {
 async function refreshPlumeInitialIsolation(location = null) {
   const token = ++plumeInitialIsolationToken;
   if (!plumeMap) return;
-  const center = normalizePlumeLocation(location) || await getIncidentCoordinates({ requestGps: false }).catch(() => null);
-  const { rings, hazardName } = await resolveIncidentInitialIsolation();
+  const center = normalizePlumeLocation(location) || await getIncidentCoordinates({ requestGps: false, allowPlumeManual: true }).catch(() => null);
+  const context = getIncidentChemicalContext(getActiveIncident());
+  const { rings, hazardName } = context.incident
+    ? await resolveIncidentInitialIsolation(context.incident)
+    : { rings: initialIsolationRingsFromProfile(context.profile), hazardName: context.chemical?.name || '' };
   if (token !== plumeInitialIsolationToken || !plumeMap?.getStyle?.()) return;
   plumeInitialIsolationGeoJson = center && rings.length ? initialIsolationGeoJson(center, rings) : { type: 'FeatureCollection', features: [] };
   syncPlumeInitialIsolationVisibility();
@@ -16302,10 +16862,15 @@ function getContainerOptionsForChemical(chemical) {
   const un = String(chemical?.un || '').replace(/\D/g, '');
   const name = String(chemical?.name || activeChemical?.name || '').toLowerCase();
   const hazard = `${chemical?.dotClass || ''} ${name}`.toLowerCase();
+  const physicalState = String(chemical?.profile?.properties?.physicalState || chemical?.properties?.physicalState || '').toLowerCase();
   let match = chemicalContainerOverrides[un];
   if (!match && /liquid oxygen|oxygen, refrigerated/.test(name)) match = chemicalContainerOverrides['1073'];
   if (!match && /liquid nitrogen|nitrogen, refrigerated/.test(name)) match = chemicalContainerOverrides['1977'];
   if (!match && /cryogenic|refrigerated liquid/.test(hazard)) match = { defaultId: 'mc-338', ids: ['mc-338', 'cryogenic-cylinder'] };
+  if (!match && /\bliquid\b/.test(physicalState) && /\b(?:gas|vapor|vapour)\b/.test(physicalState)) match = { defaultId: 'mc-331', ids: ['mc-331', 'ton-cylinder', 'rail-pressure', 'fixed-tank'] };
+  if (!match && /\b(?:gas|vapor|vapour)\b/.test(physicalState)) match = { defaultId: 'compressed-cylinder', ids: ['compressed-cylinder', 'tube-trailer', 'mc-331', 'rail-pressure'] };
+  if (!match && /\bliquid\b/.test(physicalState)) match = { defaultId: 'dot-407', ids: ['dot-407', 'dot-406', 'rail-nonpressure', 'ibc', 'drum'] };
+  if (!match && /\b(?:solid|crystal|powder|granule|pellet|dust)\w*\b/.test(physicalState)) match = { defaultId: 'solid-package', ids: ['solid-package', 'drum'] };
   if (!match && /(liquefied|liquified).*(gas)|lpg|propane|butane/.test(hazard)) match = { defaultId: 'mc-331', ids: ['mc-331', 'compressed-cylinder', 'rail-pressure'] };
   if (!match && /class 2|compressed gas|\b2\.[123]\b/.test(hazard)) match = { defaultId: 'compressed-cylinder', ids: ['compressed-cylinder', 'tube-trailer', 'mc-331', 'rail-pressure'] };
   if (!match && /class 3|flammable liquid|\b3\b/.test(hazard)) match = { defaultId: 'dot-406', ids: ['dot-406', 'dot-407', 'rail-nonpressure', 'ibc', 'drum'] };
@@ -16410,6 +16975,7 @@ function applyChemicalContainerProfile() {
   const select = document.getElementById('plume-container-type');
   setSelectOptions(select, activeContainerOptions.containerOptions.map((profile) => ({ value: profile.id, label: profile.label })), activeContainerOptions.containerOptions[0]?.id);
   applyContainerProfile();
+  updatePlumeReleaseCapabilities();
 }
 
 function restoreIncidentContainerData() {
@@ -16467,24 +17033,222 @@ function renderResolvedPlumeStability(result) {
   }
 }
 
+function plumeNumericRange(value) {
+  const firstCondition = String(value ?? '').split(/[;@]/, 1)[0];
+  const numbers = firstCondition.match(/\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) || [];
+  if (numbers.length === 1 && numbers[0] > 0) return { value: numbers[0], range: null };
+  if (numbers.length >= 2 && numbers[0] > 0 && numbers[1] > 0) {
+    const low = Math.min(numbers[0], numbers[1]);
+    const high = Math.max(numbers[0], numbers[1]);
+    return { value: (low + high) / 2, range: [low, high] };
+  }
+  return { value: null, range: null };
+}
+
+function plumeProfileNumber(properties, ...keys) {
+  for (const key of keys) {
+    const value = plumeNumericRange(properties?.[key]).value;
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function resolvePlumeWorkflowCapabilities(profile = {}) {
+  const source = profile?.profile && !profile?.properties ? profile.profile : profile;
+  const properties = source?.properties || {};
+  const physicalState = String(properties.physicalState || '').trim();
+  const state = physicalState.toLowerCase();
+  const phases = [];
+  if (/\b(?:gas|vapor|vapour)\b/.test(state)) phases.push('gas');
+  if (/\bliquid\b/.test(state)) phases.push('liquid');
+  if (/\b(?:solid|crystal|powder|granule|pellet|dust)\w*\b/.test(state)) phases.push('solid');
+  if (!phases.length) phases.push('unknown');
+  const hasGasState = phases.includes('gas');
+  const hasLiquidState = phases.includes('liquid');
+  const hasSolidState = phases.includes('solid');
+  const densityValue = plumeNumericRange(properties.liquidDensity);
+  const density = hasLiquidState && densityValue.value !== null
+    ? densityValue
+    : hasLiquidState ? plumeNumericRange(properties.specificGravity) : { value: null, range: null };
+  const molecularWeightGmol = plumeProfileNumber(properties, 'molecularWeight');
+  const vaporPressure = plumeProfileNumber(properties, 'vaporPressure');
+  const vaporDensityAir = plumeProfileNumber(properties, 'vaporDensity');
+  const airbornePropertiesVerified = hasGasState || (
+    hasLiquidState && molecularWeightGmol !== null && (vaporPressure !== null || vaporDensityAir !== null)
+  );
+  const releaseTypes = ['erg-isolation'];
+  if (hasLiquidState) releaseTypes.unshift('liquid-spill');
+  if (airbornePropertiesVerified) releaseTypes.push('plume', 'puff');
+  const defaultReleaseType = hasLiquidState ? 'liquid-spill' : airbornePropertiesVerified ? 'plume' : 'erg-isolation';
+  return {
+    physicalState: physicalState || noCurrentDataText,
+    phases,
+    primaryPhase: phases.length > 1 ? 'mixed' : phases[0],
+    hasGasState,
+    hasLiquidState,
+    hasSolidState,
+    airbornePropertiesVerified,
+    molecularWeightGmol,
+    liquidDensityGcm3: density.value,
+    liquidDensityRangeGcm3: density.range,
+    liquidDensityBasis: density.value === null ? 'not available' : density.range ? 'verified range midpoint' : 'single verified value',
+    vaporPressure,
+    vaporDensityAir,
+    releaseTypes,
+    defaultReleaseType,
+    modelCapabilities: {
+      gaussian: airbornePropertiesVerified,
+      puff: airbornePropertiesVerified,
+      denseGasScreen: airbornePropertiesVerified && vaporDensityAir !== null && vaporDensityAir > 1,
+      ergIsolation: true,
+      poolEvaporation: false,
+    },
+  };
+}
+
+function currentPlumeWorkflowCapabilities() {
+  const context = getIncidentChemicalContext(getActiveIncident());
+  return resolvePlumeWorkflowCapabilities(context?.profile || activeChemicalRecord?.profile || {});
+}
+
+function isAirborneReleasePhaseConfirmed() {
+  const phase = typeof document === 'undefined' ? '' : document.getElementById('container-release-phase')?.value || '';
+  return /gas|vapor|vapour|aerosol|mist|two-phase/i.test(phase);
+}
+
+// Kept as a compatibility helper for older entry points. The workflow itself
+// is profile-driven; the legacy hazard fallback only applies when no physical
+// state was published by the selected master profile.
+function isPlumeFlammableLiquid(profile) {
+  const capabilities = typeof resolvePlumeWorkflowCapabilities === 'function'
+    ? resolvePlumeWorkflowCapabilities(profile)
+    : { hasLiquidState: false };
+  if (capabilities.hasLiquidState) return true;
+  const header = profile?.header || {};
+  const hazard = `${header.hazardClass || ''} ${header.hazard || ''}`;
+  return !profile?.properties?.physicalState
+    && (/\bflammable liquid|class\s*3\b|^3(?:\s|$)/i.test(hazard) || /(?:^|[^0-9])1203(?:$|[^0-9])/.test(String(header.un || '')));
+}
+
+function plumeQuantityUnits(kind, capabilities = null) {
+  if (kind === 'liquid-spill') return [['gal', 'US gal'], ['L', 'L'], ['lb', 'lb'], ['kg', 'kg']];
+  if (kind === 'erg-isolation') return [['lb', 'lb'], ['kg', 'kg']];
+  return kind === 'puff'
+    ? [['lb', 'lb'], ['kg', 'kg']]
+    : [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec'], ['kg-min', 'kg/min'], ['kg-sec', 'kg/sec']];
+}
+
+function plumeLiquidQuantityKg(quantity, unit, liquidDensityGcm3) {
+  const density = Number(liquidDensityGcm3);
+  if (!Number.isFinite(density) || density <= 0) throw new Error('Verified liquid density is required for liquid inventory conversion.');
+  const factor = unit === 'L' ? density : unit === 'gal' ? 3.785411784 * density : unit === 'kg' ? 1 : unit === 'lb' ? 0.45359237 : null;
+  if (factor === null) throw new Error('Select a valid liquid inventory unit.');
+  return Number(quantity) * factor;
+}
+
+function updatePlumeLiquidMassEstimate() {
+  const estimate = document.getElementById('plume-liquid-mass-estimate');
+  if (!estimate) return;
+  const isLiquidSpill = document.getElementById('plume-release-type')?.value === 'liquid-spill';
+  const quantity = Number(document.getElementById('plume-release-quantity')?.value);
+  const unit = document.getElementById('plume-release-unit')?.value;
+  const density = currentPlumeWorkflowCapabilities().liquidDensityGcm3;
+  if (!isLiquidSpill || !Number.isFinite(quantity) || quantity <= 0 || density === null) {
+    estimate.hidden = true;
+    estimate.textContent = '';
+    return;
+  }
+  const massKg = plumeLiquidQuantityKg(quantity, unit, density);
+  estimate.textContent = `Verified liquid density ${density} kg/L · inventory mass ≈ ${massKg.toLocaleString(undefined, { maximumFractionDigits: 1 })} kg. This is liquid inventory, not airborne vapor mass.`;
+  estimate.hidden = false;
+}
+
+function updatePlumeReleaseCapabilities() {
+  const select = document.getElementById('plume-release-type');
+  if (!select) return;
+  const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
+  if (!chemical) {
+    const capability = document.getElementById('plume-chemical-capability');
+    if (capability) capability.hidden = true;
+    return;
+  }
+  const capabilities = currentPlumeWorkflowCapabilities();
+  const labels = {
+    plume: capabilities.hasLiquidState && !capabilities.hasGasState ? 'Continuous airborne release (confirm phase)' : 'Continuous release',
+    puff: capabilities.hasLiquidState && !capabilities.hasGasState ? 'Instantaneous airborne release (confirm phase)' : 'Instantaneous airborne release',
+    'liquid-spill': 'Liquid spill / pool (ERG isolation)',
+    'erg-isolation': capabilities.hasSolidState ? 'ERG isolation only (no dispersion model)' : 'ERG isolation / protective action',
+  };
+  const previous = select.value;
+  const operatorSelected = select.dataset.userSet === 'true';
+  const options = capabilities.releaseTypes.map((value) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = labels[value] || value;
+    const requiresConfirmation = ['plume', 'puff'].includes(value)
+      && capabilities.hasLiquidState && !capabilities.hasGasState && !isAirborneReleasePhaseConfirmed();
+    option.disabled = requiresConfirmation;
+    if (requiresConfirmation) option.textContent += ' — select Gas / vapor or Two-phase below';
+    return option;
+  });
+  select.replaceChildren(...options);
+  const current = operatorSelected ? options.find((option) => option.value === previous && !option.disabled) : null;
+  const fallback = options.find((option) => option.value === capabilities.defaultReleaseType && !option.disabled) || options.find((option) => !option.disabled);
+  select.value = current?.value || fallback?.value || 'erg-isolation';
+  const capability = document.getElementById('plume-chemical-capability');
+  if (capability) {
+    const modelText = capabilities.modelCapabilities.gaussian ? 'Gaussian / puff available after release-phase confirmation.' : 'No airborne dispersion model is enabled from the verified profile.';
+    capability.textContent = `${capabilities.physicalState} · ${modelText} ERG isolation remains available.`;
+    capability.hidden = !capabilities.physicalState || capabilities.physicalState === noCurrentDataText;
+  }
+  updatePlumeReleaseQuantityLabel();
+}
+
 function updatePlumeReleaseQuantityLabel() {
   const releaseKind = document.getElementById('plume-release-type')?.value;
+  const liquidSpill = releaseKind === 'liquid-spill';
+  const ergIsolation = releaseKind === 'erg-isolation';
   const puffDurationField = document.getElementById('plume-puff-duration-field');
   if (puffDurationField) puffDurationField.hidden = releaseKind !== 'puff';
   const releaseDurationField = document.getElementById('plume-release-duration-field');
-  if (releaseDurationField) releaseDurationField.hidden = releaseKind === 'puff';
+  if (releaseDurationField) releaseDurationField.hidden = releaseKind !== 'plume';
+  const quantityField = document.getElementById('plume-release-quantity-field');
+  if (quantityField) quantityField.hidden = ergIsolation;
   const unitSelect = document.getElementById('plume-release-unit');
-  setText('plume-release-quantity-label', releaseKind === 'puff' ? 'Total released mass' : 'Release rate');
+  setText('plume-release-quantity-label', liquidSpill ? 'Liquid spill quantity' : releaseKind === 'puff' ? 'Total released mass' : 'Release rate');
+  const note = document.getElementById('plume-liquid-spill-note');
+  if (note) note.hidden = !liquidSpill;
+  for (const selector of ['.plume-release-height-field', '.plume-release-rate-mode-field', '#plume-release-calculator']) {
+    const field = document.querySelector(selector);
+    if (field) field.hidden = liquidSpill || ergIsolation;
+  }
   if (!unitSelect) return;
-  const units = releaseKind === 'puff'
-    ? [['lb', 'lb']]
-    : [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec']];
+  const previous = unitSelect.value;
+  const previousKind = unitSelect.dataset.releaseKind;
+  const units = plumeQuantityUnits(releaseKind, currentPlumeWorkflowCapabilities());
   unitSelect.replaceChildren(...units.map(([value, label]) => {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = label;
     return option;
   }));
+  if (previousKind === releaseKind && units.some(([value]) => value === previous)) unitSelect.value = previous;
+  else if (previousKind && previousKind !== releaseKind) {
+    const quantity = document.getElementById('plume-release-quantity');
+    if (quantity) quantity.value = '';
+  }
+  unitSelect.dataset.releaseKind = releaseKind;
+  updatePlumeLiquidMassEstimate();
+}
+
+function plumeAirborneQuantityKg(quantity, unit, kind, capabilities = null) {
+  const factors = {
+    ...(kind === 'puff'
+      ? { lb: 0.45359237, kg: 1 }
+      : { 'lb-min': 0.45359237 / 60, 'lb-sec': 0.45359237, 'kg-min': 1 / 60, 'kg-sec': 1 }),
+  };
+  if (!Object.hasOwn(factors, unit)) throw new Error('Select a valid airborne mass unit.');
+  return quantity * factors[unit];
 }
 
 function readPlumeModelInputs(location) {
@@ -16515,21 +17279,27 @@ function readPlumeModelInputs(location) {
   const releaseHeightFtValue = document.getElementById('plume-release-height')?.value;
   const releaseHeightFt = releaseHeightFtValue === '' ? 0 : Number(releaseHeightFtValue);
 
-  if (!['plume', 'puff'].includes(releaseKind)) throw new Error('Select a valid release type.');
+  if (!['plume', 'puff'].includes(releaseKind)) throw new Error('Select an airborne release type.');
+  const capabilities = currentPlumeWorkflowCapabilities();
+  if (!capabilities.releaseTypes.includes(releaseKind)) throw new Error('The verified chemical profile does not support this release type.');
+  if (capabilities.hasLiquidState && !capabilities.hasGasState && !isAirborneReleasePhaseConfirmed()) {
+    throw new Error('Confirm the release phase as Gas / vapor, Aerosol / mist, or Two-phase before modeling airborne material.');
+  }
   if (!Number.isFinite(releaseQuantity) || releaseQuantity <= 0) throw new Error('Enter a release quantity greater than zero.');
   if (!Number.isFinite(windSpeedMph) || windSpeedMph <= 0) throw new Error('Enter a wind speed greater than zero.');
   if (!Number.isFinite(windDirDeg) || windDirDeg < 0 || windDirDeg > 360) throw new Error('Enter the direction the wind is coming from, between 0 and 360 degrees.');
   if (!Number.isFinite(temperatureF)) throw new Error('Enter the current air temperature.');
   if (!Number.isFinite(releaseHeightFt) || releaseHeightFt < 0) throw new Error('Release height must be zero or greater when entered.');
 
-  const releaseQuantityKg = releaseKind === 'puff'
-    ? releaseQuantity * 0.45359237
-    : releaseQuantity * ({ 'lb-min': 0.45359237 / 60, 'lb-sec': 0.45359237 }[releaseUnit] ?? 0.45359237 / 60);
+  const releaseQuantityKg = plumeAirborneQuantityKg(releaseQuantity, releaseUnit, releaseKind, capabilities);
 
   return {
     chemicalId: String(chemical.selectedChemicalId ?? chemical.id),
     ...(chemical.un ? { unNumber: String(chemical.un) } : {}),
     releaseKind,
+    releasePhase: knownControlValue('container-release-phase'),
+    chemicalPhysicalState: capabilities.physicalState,
+    ...(capabilities.liquidDensityGcm3 !== null ? { liquidDensityGcm3: capabilities.liquidDensityGcm3 } : {}),
     ...(releaseKind === 'puff' ? {
       totalMassKg: releaseQuantityKg,
       durationSec: Number(document.getElementById('plume-puff-duration')?.value),
@@ -16806,8 +17576,8 @@ function updateRequiredPlumeFieldStyles() {
   const finite = (id) => value(id) !== '' && Number.isFinite(Number(value(id)));
   const complete = {
     'plume-chemical-input': Boolean(activeChemical && /^\d+$/.test(String(activeChemical.selectedChemicalId ?? activeChemical.id ?? ''))),
-    'plume-release-type': ['plume', 'puff'].includes(releaseType),
-    'plume-release-quantity': Number(value('plume-release-quantity')) > 0,
+    'plume-release-type': ['plume', 'puff', 'liquid-spill', 'erg-isolation'].includes(releaseType),
+    'plume-release-quantity': releaseType === 'erg-isolation' || Number(value('plume-release-quantity')) > 0,
     'plume-puff-duration': releaseType !== 'puff' || Number(value('plume-puff-duration')) > 0,
     'plume-release-duration': releaseType !== 'plume' || Number(value('plume-release-duration')) > 0,
     'plume-wind-speed': Number(value('plume-wind-speed')) > 0,
@@ -16910,13 +17680,14 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
     ? missingWeather.join(', ')
     : weatherMode === 'manual' ? 'Manual Entry — verify field conditions.' : 'Live weather available.');
 
-  const selectedMode = endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
+  const selectedMode = ['liquid-spill', 'erg-isolation'].includes(document.getElementById('plume-release-type')?.value)
+    ? 'ERG isolation only' : endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
   setPlumeStatusBadge(
     'plume-command-model-mode',
-    selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
+    selectedMode === 'ERG isolation only' ? 'ERG isolation only' : selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
     selectedMode === 'Planning Plume' ? 'verified' : 'missing',
   );
-  const readinessReason = reason || (endpointFound
+  const readinessReason = selectedMode === 'ERG isolation only' ? 'ERG guidance is available independently of dispersion-model support. No pool evaporation or solid-dust dispersion is inferred.' : reason || (endpointFound
     ? missing.length ? `AEGL / LOC found. Missing: ${missing.join(', ')}.` : 'AEGL / LOC and required plume inputs are available.'
     : 'No verified AEGL / LOC endpoint is available for this plume estimate.');
   setText('plume-readiness-reason', readinessReason);
@@ -17404,6 +18175,11 @@ function getMissingPlumeRequiredInputs() {
   const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
   if (!chemical || !/^\d+$/.test(String(chemical.selectedChemicalId ?? chemical.id ?? ''))) missing.push('Verified Chemical Link');
   const releaseType = document.getElementById('plume-release-type')?.value;
+  if (releaseType === 'liquid-spill') {
+    if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
+    return missing;
+  }
+  if (releaseType === 'erg-isolation') return missing;
   if (!['plume', 'puff'].includes(releaseType)) missing.push('Release Type');
   if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
   if (releaseType === 'puff' && !(Number(document.getElementById('plume-puff-duration')?.value) > 0)) missing.push('Puff Evaluation Time');
@@ -17769,7 +18545,7 @@ function saveLatestPlumeOverlay({ location, releaseType, windSpeed, windDirectio
     || Boolean(currentErgIsolationGeoJson?.features?.length);
   const overlay = {
     id: `plume-${Date.now()}`,
-    incidentId: window.localStorage.getItem(activeIncidentIdStorageKey) || null,
+    incidentId: window.localStorage.getItem(activeIncidentIdStorageKey()) || null,
     masterChemicalId: chemicalContext.chemical?.selectedChemicalId ?? chemicalContext.chemical?.id ?? null,
     chemicalName: activeIncident?.chemicalName || chemicalContext.chemical?.name || '',
     releaseType,
@@ -17842,6 +18618,30 @@ async function plotPlumeFromControls(locationOverride = null) {
   document.getElementById('plume-input-status')?.setAttribute('data-state', 'working');
   setText('plume-overlay-status', 'Calculating plume zones…');
   try {
+    const selectedReleaseType = document.getElementById('plume-release-type')?.value;
+    if (selectedReleaseType === 'liquid-spill' || selectedReleaseType === 'erg-isolation') {
+      if (!plotChemical?.id && !plotChemical?.selectedChemicalId) throw new Error('Select a verified chemical.');
+      if (selectedReleaseType === 'liquid-spill' && !(Number(document.getElementById('plume-release-quantity')?.value) > 0)) throw new Error('Enter the liquid spill quantity.');
+      const location = locationOverride || await getIncidentCoordinates({ requestGps: true, allowPlumeManual: true });
+      ensureCurrentPlotRequest();
+      await ensurePlumeMap(location);
+      ensureCurrentPlotRequest();
+      await clearThreatZones();
+      updatePlumeEvidenceStatus(null);
+      plumeInitialIsolationMode = 'on';
+      await refreshPlumeInitialIsolation(location);
+      ensureCurrentPlotRequest();
+      if (!plumeInitialIsolationGeoJson?.features?.length) throw new Error('No verified isolation distance available. Consult the current ERG and Incident Command.');
+      const bounds = new window.maplibregl.LngLatBounds();
+      forEachCoordinate(plumeInitialIsolationGeoJson, coordinate => bounds.extend(coordinate));
+      if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
+      setText('plume-overlay-status', 'ERG initial isolation — not a calculated vapor plume.');
+      setText('plume-input-status', selectedReleaseType === 'liquid-spill'
+        ? 'Liquid inventory recorded in the form. Pool evaporation and vapor dispersion are not modeled. Verify with field monitoring and the current ERG.'
+        : 'ERG isolation guidance displayed independently of dispersion-model support. Verify the current ERG, field monitoring, and Incident Command.');
+      document.getElementById('plume-input-status')?.removeAttribute('data-state');
+      return;
+    }
     const availability = await getPlumeModeAvailability();
     ensureCurrentPlotRequest();
     latestPlumeAvailability = availability.result;
@@ -18267,7 +19067,7 @@ let plumeAutomaticCalculationTimer = null;
 function scheduleAutomaticPlanningPlume() {
   window.clearTimeout(plumeAutomaticCalculationTimer);
   if (!document.getElementById('plume')?.classList.contains('active')) return;
-  if (getMissingPlumeRequiredInputs().length) return;
+  if (['liquid-spill', 'erg-isolation'].includes(document.getElementById('plume-release-type')?.value) || getMissingPlumeRequiredInputs().length) return;
   plumeAutomaticCalculationTimer = window.setTimeout(() => {
     setText('plume-input-status', 'Release and weather inputs complete. Calculating Planning Plume…');
     void plotPlumeFromControls();
@@ -18350,6 +19150,7 @@ function normalizePlumeNavigationContext(input = {}) {
     durationMinutes: document.getElementById('plume-release-duration')?.value,
     puffDurationSeconds: document.getElementById('plume-puff-duration')?.value,
     releaseHeightFt: document.getElementById('plume-release-height')?.value,
+    persistedReleaseType: Boolean(savedPlume.release?.releaseType),
   };
   const weatherData = input.weatherData || {
     source: document.getElementById('plume-weather-source')?.value || savedPlume.weather?.source,
@@ -18443,12 +19244,19 @@ function applyPlumeNavigationContext(context) {
     if (control && value !== undefined && value !== null && value !== '') control.value = String(value);
   };
   const release = context.releaseData || {};
-  const kind = ['plume', 'puff'].includes(release.releaseKind) ? release.releaseKind : '';
-  if (kind) setControl('plume-release-type', kind);
+  const kind = ['plume', 'puff', 'liquid-spill', 'erg-isolation'].includes(release.releaseKind) ? release.releaseKind : '';
+  if (kind) {
+    setControl('plume-release-type', kind);
+    if (release.persistedReleaseType) document.getElementById('plume-release-type')?.setAttribute('data-user-set', 'true');
+  }
   setControl('plume-release-quantity', release.quantity);
   setControl('plume-release-duration', release.durationMinutes);
   setControl('plume-puff-duration', release.puffDurationSeconds);
   setControl('plume-release-height', release.releaseHeightFt);
+  if (!getActiveIncident() && context.chemicalRecord) {
+    const workflowCapabilities = resolvePlumeWorkflowCapabilities(context.chemicalRecord.profile || context.chemicalRecord);
+    setControl('plume-release-type', workflowCapabilities.defaultReleaseType);
+  }
   updatePlumeReleaseQuantityLabel();
 
   const weather = context.weatherData || {};
@@ -18475,7 +19283,42 @@ function applyPlumeNavigationContext(context) {
   updateOperationalPlumeReadiness();
 }
 
+function resetStandalonePlume() {
+  plumeChemicalRestoreGeneration += 1;
+  latestPlumeChemicalSearch += 1;
+  window.clearTimeout(plumeChemicalSearchTimer);
+  clearPlumeChemicalSuggestions();
+  plumeRefreshToken += 1;
+  plumePlotRequestToken += 1;
+  if (typeof plumeInitialIsolationToken === 'number') plumeInitialIsolationToken += 1;
+  window.clearTimeout(plumeAutomaticCalculationTimer);
+  activeChemical = null;
+  selectedChemicalId = null;
+  activeChemicalRecord = null;
+  latestPlumeAvailability = null;
+  latestPlumeWeather = null;
+  plumeInitialIsolationMode = 'auto';
+  plumeInitialIsolationGeoJson = null;
+  if (typeof removeInitialIsolationLayers === 'function') removeInitialIsolationLayers(typeof plumeMap === 'undefined' ? null : plumeMap);
+  clearPlumeLocationState();
+  if (!window.HazMatIQ.latestPlumeOverlay?.incidentId) {
+    window.HazMatIQ.latestPlumeOverlay = null;
+    try { window.localStorage.removeItem(latestPlumeOverlayStorageKey); } catch { /* in-memory reset */ }
+  }
+  try { window.localStorage.removeItem(plumePlanningStorageKey); } catch { /* in-memory reset still applies */ }
+  document.getElementById('plume-model-form')?.reset();
+  document.getElementById('plume-map-address-form')?.reset();
+  updatePlumeReleaseQuantityLabel();
+  applyChemicalContainerProfile();
+  updatePlumeEvidenceStatus(null);
+  void clearThreatZones('Select a chemical and release location to begin.');
+  syncPlumeChemicalSelection();
+}
+
 function openPlumeModel(context = {}) {
+  if (!getActiveIncident() && !context.chemical && !context.chemicalId && activeViewId() !== 'plume') {
+    resetStandalonePlume();
+  }
   let normalized;
   try {
     normalized = normalizePlumeNavigationContext(context);
@@ -18527,8 +19370,8 @@ function openPlumeModel(context = {}) {
 function openPlumeWorkspace(context = {}) {
   return openPlumeModel({
     sourcePage: context.sourcePage || activeViewId(),
-    chemical: context.chemical || activeChemical,
-    chemicalRecord: context.chemicalRecord || activeChemicalRecord,
+    chemical: context.chemical,
+    chemicalRecord: context.chemicalRecord,
     ...context,
   });
 }
@@ -18746,7 +19589,16 @@ document.getElementById('change-plume-chemical-btn')?.addEventListener('click', 
 if (/^\/(?:hazard-id|chemical-id)\/?$/i.test(window.location.pathname)) {
   showView('lookup');
 }
-document.getElementById('plume-release-type')?.addEventListener('change', updatePlumeReleaseQuantityLabel);
+document.getElementById('plume-release-type')?.addEventListener('change', (event) => {
+  event.target.dataset.userSet = 'true';
+  updatePlumeReleaseQuantityLabel();
+});
+document.getElementById('plume-release-quantity')?.addEventListener('input', updatePlumeLiquidMassEstimate);
+document.getElementById('plume-release-quantity')?.addEventListener('change', updatePlumeLiquidMassEstimate);
+document.getElementById('container-release-phase')?.addEventListener('change', () => {
+  updatePlumeReleaseCapabilities();
+  updatePlumeInputSummaries();
+});
 document.getElementById('plume-container-type')?.addEventListener('change', () => {
   scenarioInputDirty = true;
   applyContainerProfile();
@@ -19010,12 +19862,16 @@ async function runReleaseRateCalculator() {
     const property = result.propertiesUsed?.molecularWeight
       ? `MW ${result.propertiesUsed.molecularWeight}`
       : result.propertiesUsed?.liquidDensityGcm3 ? `liquid density ${result.propertiesUsed.liquidDensityGcm3} g/cm³` : '';
+    const liquidFlow = result.liquidFlowRate;
+    const liquidFlowText = liquidFlow
+      ? ` · liquid flow ${Number(liquidFlow.litersPerMin).toLocaleString(undefined, { maximumFractionDigits: 2 })} L/min (${Number(liquidFlow.usGallonsPerMin).toLocaleString(undefined, { maximumFractionDigits: 2 })} US gal/min), not airborne vapor`
+      : '';
     const duration = Number.isFinite(Number(result.durationMinutes)) && result.durationMinutes !== null
       ? ` · empties in ≥ ${result.durationMinutes} min` : '';
     if (output) {
       const strong = document.createElement('strong');
       strong.textContent = `${Number(result.lbPerMin).toLocaleString()} lb/min`;
-      output.replaceChildren(strong, document.createTextNode(` (${result.lbPerSec} lb/s) · ${regime}${property ? ` · ${property}` : ''}${duration}`));
+      output.replaceChildren(strong, document.createTextNode(` (${result.lbPerSec} lb/s) · ${regime}${property ? ` · ${property}` : ''}${liquidFlowText}${duration}`));
     }
     if (apply) apply.disabled = false;
     if (mode === 'variable' && Array.isArray(result.samples)) {
@@ -19074,12 +19930,12 @@ document.getElementById('plume-isolation-toggle')?.addEventListener('click', asy
     return;
   }
   plumeInitialIsolationMode = 'on';
-  if (!plumeInitialIsolationGeoJson?.features?.length) await refreshPlumeInitialIsolation();
+  await refreshPlumeInitialIsolation();
   syncPlumeInitialIsolationVisibility();
   if (!plumeInitialIsolationGeoJson?.features?.length) {
-    setText('plume-layers-status', 'No ERG initial isolation distance exists for the incident hazard.');
+    setText('plume-layers-status', 'No ERG initial isolation distance or valid release location is available for the selected chemical.');
   } else {
-    setText('plume-layers-status', 'Initial isolation rings shown (ERG 2024).');
+    setText('plume-layers-status', 'Initial isolation rings shown (ERG 2024).' + (String(getIncidentChemicalContext(getActiveIncident()).profile?.isolationErg?.ergGuide).trim() === '128' ? ' Large spill: consider 300 m downwind evacuation; tank-fire ring is conditional.' : ''));
   }
 });
 document.getElementById('plume-recenter-incident-btn')?.addEventListener('click', () => void recenterPlumeOnIncident());

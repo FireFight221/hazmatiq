@@ -217,6 +217,31 @@ body,
 .settings-source-category strong { color: var(--text-primary); font-size: .76rem; }.settings-source-category span { color: var(--text-secondary); font-size: .72rem; }.settings-source-category b { color: var(--accent-green); font-size: .62rem; text-align: right; text-transform: uppercase; }.settings-source-category b[data-source-state="review"] { color: var(--accent-gold-text); }.settings-source-category b[data-source-state="available"] { color: var(--accent-cyan); }
 .settings-source-note { margin: 3px 0 0; color: var(--text-muted); font-size: .7rem; }
 
+/* Settings is an administrative workspace, not an operational command surface. */
+.settings-page { background: #f5f7f8 !important; color: #183247 !important; padding: 0 18px 28px; }
+.settings-page .settings-hero { background: linear-gradient(112deg, #ffffff, #edf3f6); border: 1px solid #cbd8df; box-shadow: 0 4px 14px rgba(11,31,51,.08); }
+.settings-page .settings-hero .hazmat-hero-title { color: #102c40; }
+.settings-page .settings-hero .hazmat-hero-subtitle { color: #5b7181; }
+.settings-page .settings-workspace-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 1280px; gap: 14px; }
+.settings-page .settings-card { background: #ffffff !important; border-color: #cbd8df !important; box-shadow: 0 4px 14px rgba(11,31,51,.08); color: #183247 !important; }
+body #settings.settings-page .settings-card { background: #ffffff !important; background-image: none !important; }
+.settings-page .settings-card h2 { color: #102c40; }
+.settings-page .settings-card .eyebrow { color: #806019; }
+.settings-page .settings-card-intro,
+.settings-page .settings-card p,
+.settings-page .settings-card [role="status"] { color: #5b7181; }
+.settings-page .settings-theme-option,
+.settings-page .settings-source-category { background: #f3f6f8; border-color: #cbd8df; color: #183247; }
+.settings-page .settings-theme-option strong,
+.settings-page .settings-source-category strong { color: #102c40; }
+.settings-page .settings-theme-option small,
+.settings-page .settings-source-category span { color: #5b7181; }
+.settings-page .settings-check,
+.settings-page .settings-field { color: #183247; }
+.settings-page .settings-field select { background: #ffffff; color: #102c40; }
+.settings-page .em-owner-admin-portal { display: inline-flex; margin: 0 0 8px; color: #102c40; text-decoration: none; }
+.settings-page .em-owner-admin-portal[hidden] { display: none; }
+
 [data-theme="light"] :is(.weather-incident-context, .weather-conditions-strip, .weather-location-form, .weather-map-card, .weather-intelligence-card, .settings-card) { box-shadow: 0 4px 12px rgba(11,31,51,.12); }
 [data-theme="light"] :is(.weather-condition-grid > div, .weather-forecast-grid article, .weather-impact-list li, .settings-theme-option, .settings-source-category) { background: #f3f6f8; }
 [data-theme="light"] .weather-map-overlay span { background: rgba(255,255,255,.92); border-color: #183b5a; color: #0b1f33; }

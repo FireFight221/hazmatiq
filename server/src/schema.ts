@@ -348,6 +348,90 @@ export const syncState = sqliteTable(
   },
 );
 
+// Public customer-interest submissions. Keep the request record separate from
+// the operational incident database so a marketing form can never mutate field
+// response data.
+export const customerRequests = sqliteTable(
+  "customer_requests",
+  {
+    id: text("id").primaryKey(),
+    requestType: text("request_type").notNull(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    organization: text("organization").notNull(),
+    phone: text("phone"),
+    message: text("message"),
+    source: text("source"),
+    idempotencyKey: text("idempotency_key").notNull(),
+    status: text("status").notNull().default("received"),
+    ipHash: text("ip_hash"),
+    organizationId: text("organization_id"),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: text("reviewed_at"),
+    denialReason: text("denial_reason"),
+    trialEndsAt: integer("trial_ends_at"),
+    activationUsername: text("activation_username"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    requesterUserId: text("requester_user_id"),
+    priority: text("priority").notNull().default("normal"),
+    unread: integer("unread").notNull().default(1),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    emailIdx: index("idx_customer_requests_email").on(t.email),
+    createdIdx: index("idx_customer_requests_created").on(t.createdAt),
+    idempotencyIdx: uniqueIndex("uq_customer_requests_idempotency").on(t.idempotencyKey),
+  }),
+);
+
+export const supportMessages = sqliteTable(
+  "support_messages",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id").notNull(),
+    authorType: text("author_type").notNull(),
+    authorUserId: text("author_user_id"),
+    body: text("body").notNull(),
+    privateNote: integer("private_note").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ requestIdx: index("idx_support_messages_request").on(t.requestId), createdIdx: index("idx_support_messages_created").on(t.createdAt) }),
+);
+
+export const emailDeliveries = sqliteTable(
+  "email_deliveries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    requestId: text("request_id").notNull(),
+    emailType: text("email_type").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    resendId: text("resend_id"),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    requestTypeIdx: uniqueIndex("uq_email_delivery_request_type").on(t.requestId, t.emailType),
+    idempotencyIdx: uniqueIndex("uq_email_delivery_idempotency").on(t.idempotencyKey),
+  }),
+);
+
+export const emailEvents = sqliteTable(
+  "email_events",
+  {
+    id: text("id").primaryKey(),
+    eventType: text("event_type").notNull(),
+    emailId: text("email_id"),
+    payload: text("payload").notNull(),
+    receivedAt: text("received_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({
+    emailIdx: index("idx_email_events_email").on(t.emailId),
+    typeIdx: index("idx_email_events_type").on(t.eventType),
+  }),
+);
+
 // ─── Incident reports ───────────────────────────────────────────────────
 export const incidents = sqliteTable(
   "incidents",
@@ -355,10 +439,96 @@ export const incidents = sqliteTable(
     id: text("id").primaryKey(),
     status: text("status").notNull(),
     report: text("report").notNull(),
+    organizationId: text("organization_id").notNull().default("default-org"),
     revision: integer("revision").notNull().default(0),
     updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
   },
   (t) => ({ statusIdx: index("idx_incidents_status").on(t.status) }),
+);
+
+// Agency-owned preparedness records. The JSON payload keeps the existing
+// offline-first editor extensible while the envelope provides tenant,
+// authorization, revision, and audit boundaries on the server.
+export const preIncidentPlans = sqliteTable(
+  "pre_incident_plans",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("default-org"),
+    ownerUsername: text("owner_username"),
+    name: text("name").notNull(),
+    planType: text("plan_type").notNull(),
+    status: text("status").notNull().default("Draft"),
+    payload: text("payload").notNull().default("{}"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ organizationIdx: index("idx_preplans_organization").on(t.organizationId), updatedIdx: index("idx_preplans_updated").on(t.updatedAt) }),
+);
+
+export const planningExercises = sqliteTable(
+  "planning_exercises",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("default-org"),
+    ownerUsername: text("owner_username"),
+    name: text("name").notNull(),
+    planType: text("plan_type").notNull().default("Tabletop Readiness Exercise"),
+    status: text("status").notNull().default("Draft"),
+    payload: text("payload").notNull().default("{}"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ organizationIdx: index("idx_exercises_organization").on(t.organizationId), updatedIdx: index("idx_exercises_updated").on(t.updatedAt) }),
+);
+
+export const planningMaps = sqliteTable(
+  "planning_maps",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("default-org"),
+    ownerUsername: text("owner_username"),
+    name: text("name").notNull(),
+    planType: text("plan_type").notNull().default("Planning Map"),
+    status: text("status").notNull().default("Draft"),
+    payload: text("payload").notNull().default("{}"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ organizationIdx: index("idx_planning_maps_organization").on(t.organizationId), updatedIdx: index("idx_planning_maps_updated").on(t.updatedAt) }),
+);
+
+export const incidentMembers = sqliteTable(
+  "incident_members",
+  {
+    incidentId: text("incident_id").notNull(),
+    organizationId: text("organization_id").notNull(),
+    username: text("username").notNull(),
+    role: text("role").notNull().default("member"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ membershipIdx: uniqueIndex("uq_incident_member").on(t.incidentId, t.username), organizationIdx: index("idx_incident_members_organization").on(t.organizationId) }),
+);
+
+export const incidentJoinRequests = sqliteTable(
+  "incident_join_requests",
+  {
+    id: text("id").primaryKey(),
+    incidentId: text("incident_id").notNull(),
+    organizationId: text("organization_id").notNull(),
+    requesterUsername: text("requester_username").notNull(),
+    requesterName: text("requester_name").notNull(),
+    incidentName: text("incident_name").notNull(),
+    address: text("address").notNull(),
+    incidentNumber: text("incident_number"),
+    status: text("status").notNull().default("pending"),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: text("reviewed_at"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => ({ incidentIdx: index("idx_incident_join_requests_incident").on(t.incidentId), organizationIdx: index("idx_incident_join_requests_organization").on(t.organizationId) }),
 );
 
 export type ChemicalRow = typeof chemicals.$inferSelect;
@@ -376,4 +546,13 @@ export type FacilityRow = typeof facilities.$inferSelect;
 export type FacilityChemicalRow = typeof facilityChemicals.$inferSelect;
 export type DataSourceRow = typeof dataSources.$inferSelect;
 export type SyncStateRow = typeof syncState.$inferSelect;
+export type CustomerRequestRow = typeof customerRequests.$inferSelect;
+export type SupportMessageRow = typeof supportMessages.$inferSelect;
+export type EmailDeliveryRow = typeof emailDeliveries.$inferSelect;
+export type EmailEventRow = typeof emailEvents.$inferSelect;
 export type IncidentRow = typeof incidents.$inferSelect;
+export type PreIncidentPlanRow = typeof preIncidentPlans.$inferSelect;
+export type PlanningExerciseRow = typeof planningExercises.$inferSelect;
+export type PlanningMapRow = typeof planningMaps.$inferSelect;
+export type IncidentMemberRow = typeof incidentMembers.$inferSelect;
+export type IncidentJoinRequestRow = typeof incidentJoinRequests.$inferSelect;

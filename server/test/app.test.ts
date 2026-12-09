@@ -42,6 +42,63 @@ describe("API routes", () => {
     expect(res.status).toBe(200);
   });
 
+  it("blocks direct dispersion requests that bypass physical-state and release-phase eligibility", async () => {
+    const base = {
+      releaseKind: "plume",
+      releaseRateKgPerSec: 1,
+      releaseDurationSec: 60,
+      windSpeedMps: 2,
+      windDirDeg: 180,
+      stabilityClass: "D",
+      tempC: 20,
+      ...currentManualWeather(),
+    };
+    const liquid = await app.request("/api/plume/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...base, chemicalId: "54", releasePhase: "Liquid" }),
+    });
+    expect(liquid.status).toBe(422);
+    expect((await liquid.json() as { error?: string }).error).toMatch(/not an airborne vapor source term|confirm/i);
+
+    const solid = await app.request("/api/plume/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...base, chemicalId: "515" }),
+    });
+    expect(solid.status).toBe(200);
+    expect(await solid.json()).toMatchObject({
+      mode: "erg-protective-action",
+      modelStatus: "Not a modeled plume",
+    });
+  });
+
+  it("requires a verified master profile for release-rate calculations", async () => {
+    const response = await app.request("/api/plume/release-rate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phase: "gas", holeDiameterIn: 1, tankPressurePsig: 50, tankTempF: 70 }),
+    });
+    expect(response.status).toBe(422);
+    expect((await response.json() as { error?: string }).error).toMatch(/verified Chemical Companion master profile/i);
+  });
+
+  it("uses verified liquid density for liquid flow display without treating it as vapor release", async () => {
+    const response = await app.request("/api/plume/release-rate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chemicalId: "54", phase: "liquid", holeDiameterIn: 1, tankPressurePsig: 50,
+        liquidHeadFt: 2, liquidDensityGcm3: 1.004,
+      }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { propertiesUsed: { physicalState: string; liquidDensityGcm3: number }; liquidFlowRate: { basis: string; litersPerMin: number } | null };
+    expect(body.propertiesUsed).toMatchObject({ physicalState: "Liquid, Oily, Fuming", liquidDensityGcm3: 1.004 });
+    expect(body.liquidFlowRate?.litersPerMin).toBeGreaterThan(0);
+    expect(body.liquidFlowRate?.basis).toMatch(/not an airborne vapor release rate/i);
+  });
+
   it("lists the ICS Forms Library in numerical order with 213RR and Command Notes last (3 rows of 5)", async () => {
     const res = await app.request("/api/ics-forms");
     const { forms } = (await res.json()) as { forms: Array<{ id: string }> };
@@ -51,6 +108,15 @@ describe("API routes", () => {
       expect(blank.status).toBe(200);
       expect(blank.headers.get("content-type")).toContain("pdf");
     }
+  });
+
+  it("exposes planning evidence and keeps Honeywell live feeds behind explicit opt-in gates", async () => {
+    const pipeline = await app.request("/api/planning/pipeline-intelligence");
+    expect(pipeline.status).toBe(200);
+    expect(await pipeline.json()).toMatchObject({ version: 1, status: "planning_only" });
+    const monitoring = await app.request("/api/monitoring/integrations/readiness");
+    expect(monitoring.status).toBe(200);
+    expect(await monitoring.json()).toMatchObject({ version: 1, provider: "Honeywell Safety Suite / RAE", adapter: "staged", status: "blocked_pending_approved_artifacts", liveFeed: "blocked" });
   });
 
   it("exposes optional Tactical 3D configuration from deployment environment", async () => {
@@ -470,25 +536,27 @@ describe("API routes", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          chemicalId, releaseKind: "plume", releaseRateKgPerSec: 1, releaseDurationSec: 1800,
+          chemicalId, releaseKind: "plume", releasePhase: chemicalId === "22" ? "gas / vapor" : undefined, releaseRateKgPerSec: 1, releaseDurationSec: 1800,
           windSpeedMps, windDirDeg: 270, stabilityClass, tempC: 10,
           ...currentManualWeather(),
         }),
       });
-      expect(res.status).toBe(200);
-      return await res.json() as {
+      return { status: res.status, body: await res.json() as {
         modelFamily: string;
         modelName: string;
         denseGas: unknown;
         heavyGas: { applied: boolean; fallbackReason: string | null; selection: { model: string; denserThanAir: boolean; richardsonNumber: number | null } };
         isopleths: Array<{ thresholdLevel: number; maxDownwindM: number; maxCrosswindM: number; polygon: Array<[number, number]> }>;
-      };
+        error?: string;
+      }};
     };
-    const chlorine = await run("22", "F", 2);
-    expect(chlorine.heavyGas.selection.model).toBe("heavy-gas");
-    expect(chlorine.heavyGas.selection.richardsonNumber!).toBeGreaterThan(1);
+    const chlorineResponse = await run("22", "F", 2);
     const { degadisAvailable } = await import("../src/degadis.js");
     if (degadisAvailable()) {
+      expect(chlorineResponse.status).toBe(200);
+      const chlorine = chlorineResponse.body;
+      expect(chlorine.heavyGas.selection.model).toBe("heavy-gas");
+      expect(chlorine.heavyGas.selection.richardsonNumber!).toBeGreaterThan(1);
       expect(chlorine.heavyGas.applied).toBe(true);
       expect(chlorine.modelFamily).toBe("Heavy gas / dense gas");
       expect(chlorine.modelName).toMatch(/DEGADIS 2\.1/);
@@ -497,14 +565,43 @@ describe("API routes", () => {
       expect(aegl3.maxDownwindM).toBeGreaterThan(1000);
       expect(aegl3.polygon.some(([x]) => x < 0)).toBe(true); // upwind blanket
     } else {
-      expect(chlorine.heavyGas.applied).toBe(false);
-      expect(chlorine.heavyGas.fallbackReason).toMatch(/not installed/);
+      expect(chlorineResponse.status).toBe(422);
+      expect(chlorineResponse.body.error).toMatch(/dense-gas dispersion is blocked/i);
     }
     const ammonia = await run("10", "F", 2);
-    expect(ammonia.heavyGas.selection.denserThanAir).toBe(false);
-    expect(ammonia.heavyGas.applied).toBe(false);
-    expect(ammonia.modelFamily).toBe("Gaussian neutral gas");
+    expect(ammonia.status).toBe(200);
+    expect(ammonia.body.heavyGas.selection.denserThanAir).toBe(false);
+    expect(ammonia.body.heavyGas.applied).toBe(false);
+    expect(ammonia.body.modelFamily).toBe("Gaussian neutral gas");
   }, 60_000);
+
+  it("fails closed instead of falling back to Gaussian when the dense-gas solver is unavailable", async () => {
+    const previous = process.env.DEGADIS_BIN_DIR;
+    process.env.DEGADIS_BIN_DIR = path.join(tmpdir(), "missing-degadis-release-audit");
+    try {
+      const response = await app.request("/api/plume/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chemicalId: "22",
+          releaseKind: "plume",
+          releasePhase: "gas / vapor",
+          releaseRateKgPerSec: 1,
+          releaseDurationSec: 1800,
+          windSpeedMps: 2,
+          windDirDeg: 270,
+          stabilityClass: "F",
+          tempC: 10,
+          ...currentManualWeather(),
+        }),
+      });
+      expect(response.status).toBe(422);
+      expect((await response.json() as { error?: string }).error).toMatch(/dense-gas dispersion is blocked/i);
+    } finally {
+      if (previous === undefined) delete process.env.DEGADIS_BIN_DIR;
+      else process.env.DEGADIS_BIN_DIR = previous;
+    }
+  });
 
   it("POST /api/plume/run plots Hydrazine with its reviewed final EPA AEGL endpoint", async () => {
     const res = await app.request("/api/plume/run", {
@@ -513,6 +610,7 @@ describe("API routes", () => {
       body: JSON.stringify({
         chemicalId: "54",
         releaseKind: "plume",
+        releasePhase: "gas / vapor",
         releaseRateKgPerSec: 1,
         windSpeedMps: 3,
         windDirDeg: 270,
@@ -629,29 +727,33 @@ describe("API routes", () => {
     });
   });
 
-  it("plots anhydrous hydrogen chloride with complete release and weather inputs", async () => {
-    const res = await app.request("/api/plume/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chemicalId: "56",
-        releaseKind: "plume",
-        releaseRateKgPerSec: 1,
-        windSpeedMps: 3,
-        windDirDeg: 270,
-        stabilityClass: "D",
-        tempC: 20,
-        ...currentManualWeather(),
-      }),
-    });
-    expect(res.status).toBe(200);
-    const body = await res.json() as { mode: string; masterChemicalId: string; endpoint: object; isopleths: unknown[] };
-    expect(body).toMatchObject({
-      mode: "aegl-plume",
-      masterChemicalId: "56",
-      endpoint: { endpointSource: "EPA AEGL", aegl1: 1.8, aegl2: 22, aegl3: 100 },
-    });
-    expect(body.isopleths).toHaveLength(3);
+  it("fails closed for anhydrous hydrogen chloride when DEGADIS cannot complete", async () => {
+    const previous = process.env.DEGADIS_BIN_DIR;
+    process.env.DEGADIS_BIN_DIR = path.join(tmpdir(), "missing-degadis-hcl-test");
+    try {
+      const res = await app.request("/api/plume/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chemicalId: "56",
+          releaseKind: "plume",
+          releaseRateKgPerSec: 1,
+          windSpeedMps: 3,
+          windDirDeg: 270,
+          stabilityClass: "D",
+          tempC: 20,
+          ...currentManualWeather(),
+        }),
+      });
+      expect(res.status).toBe(422);
+      const body = await res.json() as { error?: string; display?: string; plumeStatus?: string };
+      expect(body.error).toMatch(/dense-gas dispersion is blocked/i);
+      expect(body.display).toBe("Model Blocked — Dense-Gas Solver Unavailable");
+      expect(body.plumeStatus).toBe("Not Independently Validated");
+    } finally {
+      if (previous === undefined) delete process.env.DEGADIS_BIN_DIR;
+      else process.env.DEGADIS_BIN_DIR = previous;
+    }
   });
 
   it("uses the canonical molecular weight instead of a caller override", async () => {
@@ -888,7 +990,7 @@ describe("API routes", () => {
     const response = await app.request("/api/incidents");
     expect(response.status).toBe(200);
     const body = (await response.json()) as { incidents: (typeof incident)[] };
-    expect(body.incidents).toContainEqual({ ...incident, _syncRevision: 1 });
+    expect(body.incidents).toContainEqual(expect.objectContaining({ ...incident, _syncRevision: 1, _syncUpdatedAt: expect.any(String) }));
   });
 
   it("deletes completed incidents while blocking stale sync and active deletion", async () => {
@@ -1080,5 +1182,11 @@ describe("API routes", () => {
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text).toContain("EMERGENZ");
+  });
+  it("serves the dedicated administrator login at /admin-login", async () => {
+    const res = await app.request("/admin-login");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).toContain('id="admin-login-form"');
   });
 });
