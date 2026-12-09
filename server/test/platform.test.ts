@@ -141,6 +141,34 @@ describe('single-agency account and shared incident safeguards', () => {
     const crossTenantRequest = await app.request(`/api/incidents/${incidentId}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: outsider.cookie, 'X-EMERGENZ-CSRF': outsider.csrf }, body: JSON.stringify({ requesterName: 'Other Agency User', incidentName: 'North Plant Release', address: '1 North Plant Road' }) });
     expect(crossTenantRequest.status).toBe(404);
   });
+  it('persists preparedness records with CSRF, revisions, and organization isolation', async () => {
+    const ownerPassword = 'planning-owner-test-password';
+    const outsiderPassword = 'planning-outsider-test-password';
+    await provisionUser('planning-owner', 'Planning Owner', ownerPassword, { organizationId: 'planning-org', organizationName: 'Planning Agency', role: 'owner', plan: 'pilot' });
+    await provisionUser('planning-outsider', 'Planning Outsider', outsiderPassword, { organizationId: 'planning-other-org', organizationName: 'Other Planning Agency', role: 'commander', plan: 'pilot' });
+    const owner = await loginAs('planning-owner', ownerPassword);
+    const record = { id: 'planning-isolation-fixture', name: 'North Plant Pre-Plan', planType: 'Facility Pre-Plan', status: 'Draft', facility: 'North Plant', attachments: [{ fileName: 'site-notes.txt', size: 12 }] };
+    const missingCsrf = await app.request('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie }, body: JSON.stringify(record) });
+    expect(missingCsrf.status).toBe(403);
+    const created = await app.request('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf }, body: JSON.stringify(record) });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ plan: { id: record.id, revision: 1, facility: 'North Plant' } });
+    const updated = await app.request('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf }, body: JSON.stringify({ ...record, revision: 1, status: 'Ready for Review' }) });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({ plan: { revision: 2, status: 'Ready for Review' } });
+    const stale = await app.request('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf }, body: JSON.stringify({ ...record, revision: 1, status: 'Approved' }) });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: 'REVISION_CONFLICT', server: { revision: 2 } });
+    for (const collection of ['exercises', 'maps']) {
+      const response = await app.request(`/api/planning/${collection}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf }, body: JSON.stringify({ id: `planning-${collection}-fixture`, name: `Planning ${collection}`, status: 'Draft' }) });
+      expect(response.status).toBe(201);
+    }
+    const outsider = await loginAs('planning-outsider', outsiderPassword);
+    const hidden = await app.request('/api/planning/plans', { headers: { Cookie: outsider.cookie } });
+    expect((await hidden.json() as { plans: Array<{ id: string }> }).plans.some((item) => item.id === record.id)).toBe(false);
+    const crossOrgWrite = await app.request('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: outsider.cookie, 'X-EMERGENZ-CSRF': outsider.csrf }, body: JSON.stringify({ ...record, revision: 2 }) });
+    expect(crossOrgWrite.status).toBe(404);
+  });
   it('does not reopen completed incidents through sync', async () => {
     expect((await post({ incidents: [{ incidentId: 'shared-pilot', status: 'Completed', _syncRevision: 2 }] })).status).toBe(200);
     expect((await post({ incidents: [{ incidentId: 'shared-pilot', status: 'Active', _syncRevision: 3 }] })).status).toBe(409);
