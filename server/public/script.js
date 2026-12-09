@@ -790,11 +790,6 @@ function syncCommandBarContext() {
   }
   setText('command-bar-incident', incidentName);
   setText('command-bar-mode', systemMode);
-  const activeIncidentCard = document.getElementById('overview-active-incident-card');
-  if (activeIncidentCard) activeIncidentCard.classList.toggle('is-empty', !activeIncident);
-  setText('overview-active-incident-summary', activeIncident
-    ? `Resume ${activeIncident.incidentName || 'the current incident'} command workspace.`
-    : 'Open the incident command workspace.');
 }
 
 function overviewIncidentLocation(incident) {
@@ -804,16 +799,8 @@ function overviewIncidentLocation(incident) {
 
 function renderOverviewIncidentSummary() {
   const active = getActiveIncident();
-  const card = document.getElementById('overview-active-incident-card');
   const resume = document.getElementById('overview-resume-incident-btn');
-  if (card) card.hidden = !active;
   if (resume) resume.hidden = !active;
-  if (active) {
-    setText('overview-active-incident-title', active.incidentName || 'Active incident');
-    setText('overview-active-incident-summary', 'Resume the incident command workspace for this device.');
-    setText('overview-active-incident-number', active.incidentNumber || 'Not assigned');
-    setText('overview-active-incident-location', overviewIncidentLocation(active));
-  }
   syncCommandBarContext();
 }
 
@@ -823,22 +810,23 @@ function platformCsrfHeader() {
 }
 
 async function refreshOverviewJoinableIncidents() {
-  const card = document.getElementById('overview-joinable-card');
+  const trigger = document.getElementById('overview-join-incident-btn');
   const list = document.getElementById('overview-joinable-incidents');
   const status = document.getElementById('overview-joinable-status');
-  if (!card || !list || !status) return;
+  if (!trigger || !list || !status) return [];
   try {
     await window.EMERGENZPlatform?.ready;
     const response = await fetch('/api/incidents/joinable', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error(response.status === 401 ? 'Sign in to view agency incidents available to join.' : 'Agency incident list is unavailable.');
     const data = await response.json();
-    const incidents = Array.isArray(data.incidents) ? data.incidents : [];
+    const incidents = Array.isArray(data.incidents) ? data.incidents.filter((incident) => incident?.status === 'Active') : [];
     list.replaceChildren();
     if (!incidents.length) {
-      card.hidden = true;
-      return;
+      trigger.hidden = true;
+      status.textContent = 'No eligible active agency incidents are available.';
+      return incidents;
     }
-    card.hidden = false;
+    trigger.hidden = false;
     status.textContent = 'Review the identifying details before requesting access. Your local command workspace is not changed.';
     incidents.slice(0, 6).forEach((incident) => {
       const row = document.createElement('div'); row.className = 'overview-joinable-row';
@@ -852,10 +840,12 @@ async function refreshOverviewJoinableIncidents() {
       action.addEventListener('click', () => void requestOverviewIncidentJoin(incident, action));
       row.append(details, action); list.append(row);
     });
+    return incidents;
   } catch (error) {
-    card.hidden = false;
+    trigger.hidden = true;
     list.replaceChildren();
     status.textContent = error?.message || 'Agency incident list is unavailable. No incident data was changed.';
+    return [];
   }
 }
 
@@ -883,8 +873,11 @@ async function requestOverviewIncidentJoin(incident, button) {
 document.getElementById('overview-start-incident-btn')?.addEventListener('click', openNewIncidentEntry);
 document.getElementById('overview-resume-incident-btn')?.addEventListener('click', () => { resumeActiveIncident(); showView('incident', { sourcePage: 'overview-resume' }); });
 document.getElementById('overview-open-prepare-btn')?.addEventListener('click', () => showView('planning-tools', { sourcePage: 'overview-prepare' }));
-document.getElementById('overview-open-reports-btn')?.addEventListener('click', () => showView('report', { sourcePage: 'overview-prepare', reportShortcut: 'library' }));
-document.getElementById('overview-refresh-joinable-btn')?.addEventListener('click', () => void refreshOverviewJoinableIncidents());
+document.getElementById('overview-join-incident-btn')?.addEventListener('click', () => {
+  const dialog = document.getElementById('overview-join-incident-dialog');
+  if (dialog?.showModal && !dialog.open) dialog.showModal();
+  void refreshOverviewJoinableIncidents();
+});
 window.addEventListener('emergenz:signed-in', () => { renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); });
 window.addEventListener('hazmatiq:incident-record-saved', () => renderOverviewIncidentSummary());
 
@@ -1450,8 +1443,159 @@ document.getElementById('planning-map-close-btn')?.addEventListener('click', () 
 document.getElementById('planning-map-open-live-btn')?.addEventListener('click', () => showView('map'));
 function renderPlanningMaps(values = readPlanningLocal(planningMapKey)) { const list = document.getElementById('planning-map-saved-list'); if (!list) return; list.replaceChildren(); if (!values.length) { list.textContent = 'No planning maps saved yet.'; return; } values.forEach((record) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const title = document.createElement('strong'); title.textContent = record.name || 'Planning Map'; const meta = document.createElement('span'); meta.textContent = `PROPOSED · ${record.markerType || 'Layout'} · ${record.location || 'Location not set'}`; row.append(title, meta); list.append(row); }); }
 document.getElementById('planning-map-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const id = `map-${Date.now()}`; const record = { id, name: document.getElementById('planning-map-name')?.value.trim(), planType: 'Planning Map', status: 'Draft', location: document.getElementById('planning-map-location')?.value.trim(), markerType: document.getElementById('planning-map-marker-type')?.value, latitude: document.getElementById('planning-map-lat')?.value.trim(), longitude: document.getElementById('planning-map-lng')?.value.trim(), notes: document.getElementById('planning-map-notes')?.value.trim(), proposed: true, updatedAt: new Date().toISOString() }; const saved = await savePlanningRecord('maps', planningMapKey, record); writePlanningLocal(planningMapKey, [saved, ...readPlanningLocal(planningMapKey).filter((item) => item.id !== saved.id)]); renderPlanningMaps(); setText('planning-map-status', saved._syncPending ? 'Planning map saved locally; server sync will retry when connected.' : 'Planning map saved to the agency workspace. It remains separate from Live Map and active incidents.'); });
-document.getElementById('planning-facility-sync-btn')?.addEventListener('click', async () => { const query = window.prompt('Search authorized local facility data by name, address, or chemical:'); if (!query?.trim()) return; const status = document.getElementById('planning-facility-status'); if (status) status.textContent = 'Searching the existing facility data source…'; try { const response = await fetch(`/api/facilities?q=${encodeURIComponent(query.trim())}`, { cache: 'no-store' }); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Facility search failed'); const facilities = Array.isArray(data.facilities) ? data.facilities : []; if (status) status.textContent = facilities.length ? `${facilities.length} facility record${facilities.length === 1 ? '' : 's'} available. Select Open Facility Profile to use the first result.` : 'No matching facility record found. E-Plan login remains available for an authorized external lookup.'; window.EMERGENZPlanningFacilityResults = facilities; } catch (error) { if (status) status.textContent = error?.message || 'Facility search unavailable. No incident data was changed.'; } });
-document.getElementById('planning-facility-profile-btn')?.addEventListener('click', () => { const facility = window.EMERGENZPlanningFacilityResults?.[0]; if (!facility) { setText('planning-facility-status', 'Search facility data first, or use the authorized E-Plan login.'); return; } openPreplan({ name: facility.name, facility: facility.name, address: facility.address, type: 'Facility Pre-Plan', status: 'Draft' }); setPreplanMessage(`Facility profile loaded from ${facility.source || 'facility data'}; verify the record before approval.`); });
+const planningFacilityReview = document.getElementById('planning-facility-review');
+const planningFacilityResults = document.getElementById('planning-facility-results');
+const planningFacilityProfile = document.getElementById('planning-facility-profile');
+let planningFacilityMatches = [];
+let planningFacilitySelection = null;
+
+function planningFacilityText(value, fallback = 'Not reported') {
+  const text = String(value ?? '').trim();
+  return text || fallback;
+}
+
+function renderPlanningFacilityResults(facilities) {
+  if (!planningFacilityResults) return;
+  planningFacilityResults.replaceChildren();
+  if (!facilities.length) {
+    planningFacilityResults.textContent = 'No matching facility record found. E-Plan login remains available for an authorized external lookup.';
+    return;
+  }
+  facilities.slice(0, 12).forEach((facility, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'planning-facility-result';
+    button.setAttribute('role', 'option');
+    button.setAttribute('aria-selected', 'false');
+    const name = document.createElement('strong');
+    name.textContent = planningFacilityText(facility.name, 'Unnamed facility');
+    const address = document.createElement('span');
+    address.textContent = planningFacilityText(facility.address, 'Address / location unavailable');
+    const source = document.createElement('small');
+    source.textContent = `${planningFacilityText(facility.source, 'Authorized facility source')} · ${facility.chemicalCount || 0} reported chemicals`;
+    button.append(name, address, source);
+    button.addEventListener('click', () => void loadPlanningFacilityProfile(facility, button));
+    if (index === 0) button.dataset.firstResult = 'true';
+    planningFacilityResults.append(button);
+  });
+}
+
+function renderPlanningFacilityList(container, values, emptyText, formatter) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!values.length) {
+    const empty = document.createElement('li');
+    empty.textContent = emptyText;
+    container.append(empty);
+    return;
+  }
+  values.forEach((value) => {
+    const item = document.createElement('li');
+    item.textContent = formatter(value);
+    container.append(item);
+  });
+}
+
+function facilityProfileChemicalText(item) {
+  return [planningFacilityText(item.chemicalName || item.name), item.cas || item.casNumber ? `CAS ${item.cas || item.casNumber}` : '', item.maximumQuantity || item.maxDailyAmountValue ? `Reported ${item.maximumQuantity || item.maxDailyAmountValue}${item.maxDailyAmountUnit ? ` ${item.maxDailyAmountUnit}` : ''}` : '', item.physicalState ? `State ${item.physicalState}` : ''].filter(Boolean).join(' · ');
+}
+
+function facilityProfileContactText(item) {
+  return [planningFacilityText(item.name, 'Unnamed contact'), item.contactType || '', item.phone24Hour || item.workPhone || '', item.email || ''].filter(Boolean).join(' · ');
+}
+
+async function loadPlanningFacilityProfile(facility, opener) {
+  planningFacilitySelection = null;
+  planningFacilityResults?.querySelectorAll('button').forEach((button) => button.setAttribute('aria-selected', String(button === opener)));
+  const status = document.getElementById('planning-facility-status');
+  if (status) status.textContent = `Loading the authorized facility profile for ${facility.name || 'the selected facility'}…`;
+  try {
+    const response = await fetch(`/api/facilities/${encodeURIComponent(facility.id)}`, { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Facility profile could not be retrieved.');
+    const profile = data.facility || data;
+    planningFacilitySelection = { ...profile, chemicals: Array.isArray(data.chemicals) ? data.chemicals : [], contacts: Array.isArray(data.contacts) ? data.contacts : [] };
+    setText('planning-facility-profile-name', planningFacilityText(profile.name, 'Facility profile'));
+    setText('planning-facility-profile-address', planningFacilityText(profile.address));
+    setText('planning-facility-profile-source', `Source: ${planningFacilityText(profile.source || profile.sourceSystem)} · Last updated: ${planningFacilityText(profile.lastUpdated || profile.importedAt)}`);
+    renderPlanningFacilityList(document.getElementById('planning-facility-profile-chemicals'), planningFacilitySelection.chemicals, 'No reported chemical inventory is available.', facilityProfileChemicalText);
+    renderPlanningFacilityList(document.getElementById('planning-facility-profile-contacts'), planningFacilitySelection.contacts, 'No facility contacts are available.', facilityProfileContactText);
+    if (planningFacilityProfile) planningFacilityProfile.hidden = false;
+    if (status) status.textContent = `${planningFacilityText(profile.name)} loaded from ${planningFacilityText(profile.source || profile.sourceSystem)}. Verify the source record before approval.`;
+  } catch (error) {
+    planningFacilitySelection = null;
+    if (planningFacilityProfile) planningFacilityProfile.hidden = true;
+    if (status) status.textContent = error?.message || 'Facility profile unavailable. No incident data was changed.';
+  }
+}
+
+function openPlanningFacilityReview() {
+  if (!planningFacilityReview) return;
+  planningFacilityReview.hidden = false;
+  renderPlanningFacilityResults(planningFacilityMatches);
+  planningFacilityResults?.querySelector('[data-first-result="true"]')?.focus();
+}
+
+function closePlanningFacilityReview() {
+  if (!planningFacilityReview) return;
+  planningFacilityReview.hidden = true;
+  if (planningFacilityProfile) planningFacilityProfile.hidden = true;
+}
+
+document.getElementById('planning-facility-sync-btn')?.addEventListener('click', async () => {
+  const query = window.prompt('Search authorized local facility data by name, address, or chemical:');
+  if (!query?.trim()) return;
+  const status = document.getElementById('planning-facility-status');
+  if (status) status.textContent = 'Searching the existing facility data source…';
+  try {
+    const response = await fetch(`/api/facilities?q=${encodeURIComponent(query.trim())}`, { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Facility search failed.');
+    planningFacilityMatches = Array.isArray(data.facilities) ? data.facilities : [];
+    window.EMERGENZPlanningFacilityResults = planningFacilityMatches;
+    openPlanningFacilityReview();
+    if (status) status.textContent = planningFacilityMatches.length ? `${planningFacilityMatches.length} facility record${planningFacilityMatches.length === 1 ? '' : 's'} found. Select one to review its reported inventory and contacts.` : 'No matching facility record found. E-Plan login remains available for an authorized external lookup.';
+  } catch (error) {
+    planningFacilityMatches = [];
+    if (status) status.textContent = error?.message || 'Facility search unavailable. No incident data was changed.';
+  }
+});
+
+document.getElementById('planning-facility-profile-btn')?.addEventListener('click', () => {
+  if (!planningFacilityMatches.length) {
+    setText('planning-facility-status', 'Search facility data first, or use the authorized E-Plan login.');
+    return;
+  }
+  openPlanningFacilityReview();
+});
+document.getElementById('planning-facility-review-close-btn')?.addEventListener('click', closePlanningFacilityReview);
+document.getElementById('planning-facility-use-preplan-btn')?.addEventListener('click', () => {
+  const facility = planningFacilitySelection;
+  if (!facility) {
+    setText('planning-facility-status', 'Select and review a facility profile before creating a pre-plan.');
+    return;
+  }
+  const chemicalSummary = facility.chemicals.map(facilityProfileChemicalText).join('\n');
+  const contacts = facility.contacts.map(facilityProfileContactText).join('\n');
+  openPreplan({ name: `${facility.name || 'Facility'} Pre-Plan`, facility: facility.name || '', address: facility.address || '', hazards: chemicalSummary, contacts, resources: `Verified facility source: ${facility.source || facility.sourceSystem || 'authorized local data'} · Record ${facility.id}`, type: 'Facility Pre-Plan', status: 'Draft' });
+  setPreplanMessage(`${facility.name || 'Facility'} loaded into a draft pre-plan. Verify all imported details before approval.`);
+  closePlanningFacilityReview();
+});
+document.getElementById('planning-facility-incident-btn')?.addEventListener('click', () => {
+  const facility = planningFacilitySelection;
+  if (!facility) {
+    setText('planning-facility-status', 'Select and review a facility profile first.');
+    return;
+  }
+  const incident = getActiveIncident();
+  if (!incident) {
+    setText('planning-facility-status', 'No active incident. Use New Pre-Plan to review facility intelligence without changing incident data.');
+    return;
+  }
+  persistCommandFacilitySelection(facility);
+  closePlanningFacilityReview();
+  showView('incident');
+});
 
 async function loadOperationalReadiness() {
   try {

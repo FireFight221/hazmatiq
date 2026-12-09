@@ -227,13 +227,21 @@ describe("HazMatIQ Command Bar", () => {
     );
     expect(overview.match(/class="overview-action-btn /g)).toHaveLength(2);
     expect(overview).toContain('id="overview-start-incident-btn"');
-    expect(overview).toContain('id="overview-joinable-incidents"');
+    expect(html).toContain('id="overview-join-incident-btn"');
+    expect(html).toContain('id="overview-joinable-incidents"');
+    expect(html).toContain('id="overview-join-incident-dialog"');
     expect(overview).toContain('id="overview-open-prepare-btn"');
-    expect(overview).toContain('id="overview-open-reports-btn"');
-    expect(overview).toContain("Facility Intelligence");
-    expect(overview).toContain("Pre-Incident Planning");
-    expect(overview).toContain("Training &amp; Tabletop");
-    expect(overview).toContain("Pipeline Intelligence");
+    expect(overview).not.toContain('id="overview-open-reports-btn"');
+    expect(overview).not.toContain('overview-action-phrase');
+    expect(overview).not.toContain('overview-action-description');
+    expect(overview).not.toContain('overview-joinable-card');
+    expect(overview).toContain('>START INCIDENT</button>');
+    expect(overview).toContain('>PREPARE</span>');
+    expect(overview).toContain('>OPEN PREPARE</button>');
+    expect(overview).not.toContain("Facility Intelligence");
+    expect(html).toContain(">PLAN. PREPARE. TRAIN.</h1>");
+    expect(overview).not.toContain("Training &amp; Tabletop");
+    expect(overview).not.toContain("Pipeline Intelligence");
     expect(dashboardStyles).toContain("home-action-incident-v2.webp");
     expect(dashboardStyles).toContain("home-action-planning-v2.webp");
     expect(styles).toContain(

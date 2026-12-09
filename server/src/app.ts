@@ -654,6 +654,18 @@ app.get("/api/monitoring/integrations/readiness", (c) => c.json(honeywellSafetyS
   liveFeedEnabled: enabledEnvironment("EMERGENZ_HONEYWELL_LIVE_FEED_ENABLED"),
 })));
 
+function eligibleJoinableIncident(row: { status: string }, report: Record<string, unknown>) {
+  if (row.status !== "Active") return false;
+  if (report.initialized === false || report.initialized === "false") return false;
+  if ([report.training, report.isTraining, report.exercise, report.isExercise].some((value) => value === true || value === "true")) return false;
+  const mode = [report.operationalMode, report.mode, report.incidentMode, report.type, report.planType]
+    .filter((value) => typeof value === "string").join(" ").toLowerCase();
+  if (/training|tabletop|exercise|demo/.test(mode)) return false;
+  const incidentName = typeof report.incidentName === "string" ? report.incidentName.trim() : "";
+  const address = typeof report.address === "string" ? report.address.trim() : "";
+  return Boolean(incidentName && address);
+}
+
 // Return only the identifying fields needed to request access to another
 // active incident in the same agency. Full incident data remains subject to
 // the membership filter in GET /api/incidents; this endpoint never grants a
@@ -674,9 +686,10 @@ app.get("/api/incidents/joinable", (c) => {
     : [];
   const requestByIncident = new Map(requests.map((request) => [request.incidentId, request]));
   const incidents = rows.flatMap((row) => {
-    if (row.status === "Deleted" || row.status === "Completed" || memberIncidentIds.has(row.id)) return [];
+    if (memberIncidentIds.has(row.id)) return [];
     let report: Record<string, unknown>;
     try { report = JSON.parse(row.report) as Record<string, unknown>; } catch { return []; }
+    if (!eligibleJoinableIncident(row, report)) return [];
     const request = requestByIncident.get(row.id);
     return [{
       incidentId: row.id,
@@ -699,10 +712,11 @@ app.post("/api/incidents/:incidentId/join-requests", async (c) => {
   const account = accountForRequest(c);
   const organizationId = account?.organizationId || "default-org";
   const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
-  if (!incident || incident.status === "Deleted" || incident.status === "Completed") return c.json({ error: "Incident is not available to this organization" }, 404);
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
   let report: Record<string, unknown> = {};
   try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { /* the record remains requestable by id only if its metadata is valid */ }
+  if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Incident is not available to this organization" }, 404);
   const requesterName = planningText(account?.displayName || body?.requesterName || "", 120);
   const incidentName = planningText(report.incidentName || body?.incidentName, 180);
   const address = planningText(report.address || body?.address, 240);

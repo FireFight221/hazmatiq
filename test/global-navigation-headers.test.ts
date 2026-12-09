@@ -78,7 +78,7 @@ describe('global navigation and page header contract', () => {
     expect(html).toContain('class="brand-logo-emblem" src="assets/emergenz-compass-tight.webp?v=1"');
     expect(html).toContain('class="brand-logo-wordmark" src="assets/emergenz-wordmark-tight.webp?v=1"');
     expect(html).toContain('aria-label="Return to the EMERGENZ Home Page"');
-    expect(html).toContain('>Pre-Incident Planning</h1>');
+    expect(html).toContain('>PLAN. PREPARE. TRAIN.</h1>');
     expect(html).toContain('>Incident Command</h1>');
     expect(html).toContain('>Sources</h1>');
   });

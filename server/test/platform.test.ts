@@ -113,12 +113,22 @@ describe('single-agency account and shared incident safeguards', () => {
       body: JSON.stringify({ incidents: [{ incidentId, incidentName: 'North Plant Release', incidentNumber: 'INC-2042', status: 'Active', address: '1 North Plant Road', city: 'Pelham', state: 'NY' }] }),
     });
     expect(create.status).toBe(200);
+    const excluded = await app.request('/api/incidents', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf },
+      body: JSON.stringify({ incidents: [
+        { incidentId: 'join-closed-fixture', incidentName: 'Closed Release', status: 'Completed', address: '2 Closed Road' },
+        { incidentId: 'join-training-fixture', incidentName: 'Tabletop Exercise', status: 'Active', operationalMode: 'Training / Demo', address: '3 Exercise Road' },
+        { incidentId: 'join-draft-fixture', incidentName: 'Uninitialized Draft', status: 'Active' },
+      ] }),
+    });
+    expect(excluded.status).toBe(200);
 
     const requester = await loginAs('agency-requester', requesterPassword);
     const summaryResponse = await app.request('/api/incidents/joinable', { headers: { Cookie: requester.cookie } });
     expect(summaryResponse.status).toBe(200);
     const summaries = await summaryResponse.json() as { incidents: Array<Record<string, unknown>> };
     expect(summaries.incidents.find((item) => item.incidentId === incidentId)).toMatchObject({ incidentName: 'North Plant Release', incidentNumber: 'INC-2042', requestStatus: null });
+    expect(summaries.incidents.some((item) => ['join-closed-fixture', 'join-training-fixture', 'join-draft-fixture'].includes(String(item.incidentId)))).toBe(false);
     const restrictedBefore = await app.request('/api/incidents', { headers: { Cookie: requester.cookie } });
     expect((await restrictedBefore.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(false);
     const request = await app.request(`/api/incidents/${incidentId}/join-requests`, {
