@@ -88,6 +88,19 @@
 .planning-tool-subfeatures span { color:#4b5359; font-size:.8rem; line-height:1.35; }
 .planning-tool-subfeatures .ghost-btn { justify-self:start; min-height:32px; }
 .planning-tool-note { margin:0; padding:8px 10px; border-left:3px solid #2e7d4f; background:#f1f7f3; color:#3e454a; font-size:.8rem; }
+.planning-facility-review { display:grid; gap:12px; margin-top:12px; padding:14px; border:1px solid #5d86a3; border-radius:9px; background:#082943; }
+.planning-facility-review-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.planning-facility-review-heading h4,.planning-facility-profile h5 { margin:0; color:#f8fafc; font-size:1rem; }
+.planning-facility-results { display:grid; gap:7px; max-height:260px; overflow:auto; }
+.planning-facility-result { display:grid; gap:3px; width:100%; padding:10px; border:1px solid rgba(184,199,217,.35); border-radius:7px; background:#061f34; color:#f8fafc; text-align:left; cursor:pointer; }
+.planning-facility-result:hover,.planning-facility-result:focus-visible,.planning-facility-result[aria-selected="true"] { border-color:#f2c94c; outline:2px solid rgba(242,201,76,.28); }
+.planning-facility-result span,.planning-facility-result small,.planning-facility-profile p { color:#b8c7d9; }
+.planning-facility-profile { display:grid; gap:12px; padding-top:12px; border-top:1px solid rgba(184,199,217,.28); }
+.planning-facility-profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.planning-facility-profile-grid > div { min-width:0; padding:10px; border:1px solid rgba(184,199,217,.25); border-radius:7px; background:#061f34; color:#f8fafc; }
+.planning-facility-profile-grid ul { display:grid; gap:6px; margin:8px 0 0; padding-left:18px; color:#dce7f2; }
+.planning-facility-profile-grid li { line-height:1.35; }
+@media(max-width:560px){.planning-facility-profile-grid{grid-template-columns:1fr;}}
 
 @media(max-width:900px){
   #planning-tools .planning-tools-grid { grid-template-columns:1fr; grid-auto-rows:auto; }
