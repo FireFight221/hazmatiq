@@ -790,11 +790,6 @@ function syncCommandBarContext() {
   }
   setText('command-bar-incident', incidentName);
   setText('command-bar-mode', systemMode);
-  const activeIncidentCard = document.getElementById('overview-active-incident-card');
-  if (activeIncidentCard) activeIncidentCard.classList.toggle('is-empty', !activeIncident);
-  setText('overview-active-incident-summary', activeIncident
-    ? `Resume ${activeIncident.incidentName || 'the current incident'} command workspace.`
-    : 'Open the incident command workspace.');
 }
 
 function overviewIncidentLocation(incident) {
@@ -804,16 +799,8 @@ function overviewIncidentLocation(incident) {
 
 function renderOverviewIncidentSummary() {
   const active = getActiveIncident();
-  const card = document.getElementById('overview-active-incident-card');
   const resume = document.getElementById('overview-resume-incident-btn');
-  if (card) card.hidden = !active;
   if (resume) resume.hidden = !active;
-  if (active) {
-    setText('overview-active-incident-title', active.incidentName || 'Active incident');
-    setText('overview-active-incident-summary', 'Resume the incident command workspace for this device.');
-    setText('overview-active-incident-number', active.incidentNumber || 'Not assigned');
-    setText('overview-active-incident-location', overviewIncidentLocation(active));
-  }
   syncCommandBarContext();
 }
 
@@ -823,22 +810,23 @@ function platformCsrfHeader() {
 }
 
 async function refreshOverviewJoinableIncidents() {
-  const card = document.getElementById('overview-joinable-card');
+  const trigger = document.getElementById('overview-join-incident-btn');
   const list = document.getElementById('overview-joinable-incidents');
   const status = document.getElementById('overview-joinable-status');
-  if (!card || !list || !status) return;
+  if (!trigger || !list || !status) return [];
   try {
     await window.EMERGENZPlatform?.ready;
     const response = await fetch('/api/incidents/joinable', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error(response.status === 401 ? 'Sign in to view agency incidents available to join.' : 'Agency incident list is unavailable.');
     const data = await response.json();
-    const incidents = Array.isArray(data.incidents) ? data.incidents : [];
+    const incidents = Array.isArray(data.incidents) ? data.incidents.filter((incident) => incident?.status === 'Active') : [];
     list.replaceChildren();
     if (!incidents.length) {
-      card.hidden = true;
-      return;
+      trigger.hidden = true;
+      status.textContent = 'No eligible active agency incidents are available.';
+      return incidents;
     }
-    card.hidden = false;
+    trigger.hidden = false;
     status.textContent = 'Review the identifying details before requesting access. Your local command workspace is not changed.';
     incidents.slice(0, 6).forEach((incident) => {
       const row = document.createElement('div'); row.className = 'overview-joinable-row';
@@ -852,10 +840,12 @@ async function refreshOverviewJoinableIncidents() {
       action.addEventListener('click', () => void requestOverviewIncidentJoin(incident, action));
       row.append(details, action); list.append(row);
     });
+    return incidents;
   } catch (error) {
-    card.hidden = false;
+    trigger.hidden = true;
     list.replaceChildren();
     status.textContent = error?.message || 'Agency incident list is unavailable. No incident data was changed.';
+    return [];
   }
 }
 
@@ -883,8 +873,11 @@ async function requestOverviewIncidentJoin(incident, button) {
 document.getElementById('overview-start-incident-btn')?.addEventListener('click', openNewIncidentEntry);
 document.getElementById('overview-resume-incident-btn')?.addEventListener('click', () => { resumeActiveIncident(); showView('incident', { sourcePage: 'overview-resume' }); });
 document.getElementById('overview-open-prepare-btn')?.addEventListener('click', () => showView('planning-tools', { sourcePage: 'overview-prepare' }));
-document.getElementById('overview-open-reports-btn')?.addEventListener('click', () => showView('report', { sourcePage: 'overview-prepare', reportShortcut: 'library' }));
-document.getElementById('overview-refresh-joinable-btn')?.addEventListener('click', () => void refreshOverviewJoinableIncidents());
+document.getElementById('overview-join-incident-btn')?.addEventListener('click', () => {
+  const dialog = document.getElementById('overview-join-incident-dialog');
+  if (dialog?.showModal && !dialog.open) dialog.showModal();
+  void refreshOverviewJoinableIncidents();
+});
 window.addEventListener('emergenz:signed-in', () => { renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); });
 window.addEventListener('hazmatiq:incident-record-saved', () => renderOverviewIncidentSummary());
 

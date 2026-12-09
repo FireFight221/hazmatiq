@@ -31,7 +31,7 @@
     <link rel="stylesheet" href="monitoring-console.css?v=4&gold=1" />
     <link rel="stylesheet" href="plume-layout-correction.css?v=15" />
     <link rel="stylesheet" href="dashboard-header.css?v=17&gold=1" />
-    <link rel="stylesheet" href="dashboard-respond-prepare.css?v=1" />
+    <link rel="stylesheet" href="dashboard-respond-prepare.css?v=2" />
     <link rel="stylesheet" href="settings-preferences.css?v=1" />
     <link rel="stylesheet" href="mobile-usability.css?v=1" />
   </head>
@@ -132,6 +132,17 @@
         </div>
       </dialog>
 
+      <dialog id="overview-join-incident-dialog" class="overview-join-incident-dialog" aria-labelledby="overview-join-incident-title">
+        <form method="dialog" class="overview-join-incident-shell">
+          <header>
+            <div><p class="eyebrow">AGENCY RESPONSE ACCESS</p><h2 id="overview-join-incident-title">Join incident</h2></div>
+            <button class="ghost-btn" value="cancel" type="submit" aria-label="Close incident selection">Close</button>
+          </header>
+          <p id="overview-joinable-status" class="overview-joinable-status">Select an active agency incident to request access.</p>
+          <div id="overview-joinable-incidents" class="overview-joinable-dialog-list" role="listbox" aria-label="Eligible agency incidents"></div>
+        </form>
+      </dialog>
+
       <main class="layout">
         <section class="content-area">
           <section id="overview" class="view active home-page" data-page-root="home" data-page-name="Home">
@@ -140,33 +151,17 @@
                 <section class="overview-action-layout">
                   <article class="overview-action-btn overview-action-respond" aria-labelledby="overview-respond-title">
                     <span class="overview-action-copy">
-                      <span class="overview-action-kicker">Emergency operations</span>
                       <span class="overview-action-title" id="overview-respond-title">RESPOND</span>
-                      <span class="overview-action-phrase">Act with clarity.</span>
-                      <span class="overview-action-description">Start an incident, resume command, or request access to an authorized agency response.</span>
-                      <span class="overview-action-controls"><button class="overview-action-cta primary-btn" id="overview-start-incident-btn" type="button">Start Incident <span aria-hidden="true">&#8594;</span></button><button class="overview-action-cta ghost-btn" id="overview-resume-incident-btn" type="button" hidden>Resume Active Incident <span aria-hidden="true">&#8594;</span></button></span>
+                      <span class="overview-action-controls"><button class="overview-action-cta primary-btn" id="overview-start-incident-btn" type="button">START INCIDENT</button><button class="overview-action-cta overview-access-cta" id="overview-join-incident-btn" type="button" hidden>JOIN INCIDENT</button><button class="overview-action-cta overview-access-cta" id="overview-resume-incident-btn" type="button" hidden>RESUME INCIDENT</button></span>
                     </span>
-                    <section class="overview-active-incident-card" id="overview-active-incident-card" hidden aria-labelledby="overview-active-incident-title">
-                      <p class="overview-action-kicker">Current agency response</p><h2 id="overview-active-incident-title">Active incident</h2>
-                      <p id="overview-active-incident-summary">Open the incident command workspace.</p>
-                      <dl class="overview-incident-facts"><div><dt>Incident number</dt><dd id="overview-active-incident-number">Not assigned</dd></div><div><dt>Location</dt><dd id="overview-active-incident-location">Not specified</dd></div></dl>
-                    </section>
-                    <section class="overview-joinable-card" id="overview-joinable-card" hidden aria-labelledby="overview-joinable-title">
-                      <div class="overview-joinable-heading"><div><p class="overview-action-kicker">Agency incidents</p><h2 id="overview-joinable-title">Join an authorized response</h2></div><button class="overview-mini-btn" id="overview-refresh-joinable-btn" type="button">Refresh</button></div>
-                      <p id="overview-joinable-status">No joinable incidents found.</p><div id="overview-joinable-incidents"></div>
-                    </section>
                   </article>
                 </section>
 
                 <section class="overview-action-layout">
                   <article class="overview-action-btn overview-action-prepare" aria-labelledby="overview-prepare-title">
                     <span class="overview-action-copy">
-                      <span class="overview-action-kicker">Readiness workspace</span>
                       <span class="overview-action-title" id="overview-prepare-title">PREPARE</span>
-                      <span class="overview-action-phrase">Know the ground before the call.</span>
-                      <span class="overview-action-description">Organize facility intelligence, pre-incident plans, tabletop exercises, and verified pipeline references.</span>
-                      <span class="overview-action-controls"><button class="overview-action-cta primary-btn" id="overview-open-prepare-btn" type="button">Open Prepare <span aria-hidden="true">&#8594;</span></button><button class="overview-action-cta ghost-btn" id="overview-open-reports-btn" type="button">Reports &amp; ICS</button></span>
-                      <span class="overview-prepare-capabilities" aria-label="Prepare capabilities"><span>Facility Intelligence</span><span>Pre-Incident Planning</span><span>Training &amp; Tabletop</span><span>Pipeline Intelligence</span></span>
+                      <span class="overview-action-controls"><button class="overview-action-cta primary-btn" id="overview-open-prepare-btn" type="button">OPEN PREPARE</button></span>
                     </span>
                   </article>
                 </section>
@@ -208,7 +203,7 @@
 
           <section id="planning-tools" class="view planning-page" data-page-root="planning" data-page-name="Planning">
             <header class="hazmat-page-hero variant-planning">
-              <div class="hazmat-page-hero-content"><h1 class="hazmat-hero-title">Pre-Incident Planning</h1><p class="hazmat-hero-subtitle">Pre-Incident Intelligence &amp; Tactical Planning.</p></div>
+              <div class="hazmat-page-hero-content"><h1 class="hazmat-hero-title">PLAN. PREPARE. TRAIN.</h1><p class="hazmat-hero-subtitle">Pre-Incident Intelligence &amp; Tactical Planning.</p></div>
             </header>
             <article class="panel-card planning-tools-card">
               <div class="planning-tools-heading">

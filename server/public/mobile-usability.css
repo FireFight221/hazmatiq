@@ -349,6 +349,14 @@
   }
 }
 
+/* The restored dashboard cards keep their original four-pixel accent border
+   at every supported viewport, including the compact field layout. */
+@media (max-width: 760px) {
+  #overview .incident-overview-actions .overview-action-btn {
+    border-width: 4px !important;
+  }
+}
+
 @media (max-width: 640px) {
   /* Keep text inputs at 16px across the app on phones (prevents iOS zoom). */
   .app-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
