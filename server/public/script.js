@@ -797,6 +797,97 @@ function syncCommandBarContext() {
     : 'Open the incident command workspace.');
 }
 
+function overviewIncidentLocation(incident) {
+  return [incident?.facilityName, incident?.address, incident?.city, incident?.state]
+    .map((value) => String(value || '').trim()).filter(Boolean).join(', ') || 'Location not specified';
+}
+
+function renderOverviewIncidentSummary() {
+  const active = getActiveIncident();
+  const card = document.getElementById('overview-active-incident-card');
+  const resume = document.getElementById('overview-resume-incident-btn');
+  if (card) card.hidden = !active;
+  if (resume) resume.hidden = !active;
+  if (active) {
+    setText('overview-active-incident-title', active.incidentName || 'Active incident');
+    setText('overview-active-incident-summary', 'Resume the incident command workspace for this device.');
+    setText('overview-active-incident-number', active.incidentNumber || 'Not assigned');
+    setText('overview-active-incident-location', overviewIncidentLocation(active));
+  }
+  syncCommandBarContext();
+}
+
+function platformCsrfHeader() {
+  const user = window.EMERGENZPlatform?.user?.();
+  return user?.csrf ? { 'X-EMERGENZ-CSRF': user.csrf } : {};
+}
+
+async function refreshOverviewJoinableIncidents() {
+  const card = document.getElementById('overview-joinable-card');
+  const list = document.getElementById('overview-joinable-incidents');
+  const status = document.getElementById('overview-joinable-status');
+  if (!card || !list || !status) return;
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const response = await fetch('/api/incidents/joinable', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error(response.status === 401 ? 'Sign in to view agency incidents available to join.' : 'Agency incident list is unavailable.');
+    const data = await response.json();
+    const incidents = Array.isArray(data.incidents) ? data.incidents : [];
+    list.replaceChildren();
+    if (!incidents.length) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    status.textContent = 'Review the identifying details before requesting access. Your local command workspace is not changed.';
+    incidents.slice(0, 6).forEach((incident) => {
+      const row = document.createElement('div'); row.className = 'overview-joinable-row';
+      const details = document.createElement('div');
+      const title = document.createElement('strong'); title.textContent = incident.incidentName || 'Active agency incident';
+      const meta = document.createElement('small'); meta.textContent = [incident.incidentNumber && `Incident ${incident.incidentNumber}`, overviewIncidentLocation(incident), incident.requestStatus && `Request ${incident.requestStatus}`].filter(Boolean).join(' · ');
+      details.append(title, meta);
+      const action = document.createElement('button'); action.type = 'button'; action.className = incident.requestStatus === 'approved' ? 'overview-mini-btn' : 'primary-btn';
+      action.textContent = incident.requestStatus === 'pending' ? 'Request Pending' : incident.requestStatus === 'approved' ? 'Approved' : 'Request to Join';
+      action.disabled = incident.requestStatus === 'pending' || incident.requestStatus === 'approved';
+      action.addEventListener('click', () => void requestOverviewIncidentJoin(incident, action));
+      row.append(details, action); list.append(row);
+    });
+  } catch (error) {
+    card.hidden = false;
+    list.replaceChildren();
+    status.textContent = error?.message || 'Agency incident list is unavailable. No incident data was changed.';
+  }
+}
+
+async function requestOverviewIncidentJoin(incident, button) {
+  const account = window.EMERGENZPlatform?.user?.();
+  const requesterName = account?.displayName || window.prompt('Your name for the incident access request:') || '';
+  if (!requesterName.trim()) return;
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() },
+      body: JSON.stringify({ requesterName: requesterName.trim(), incidentName: incident.incidentName || '', address: overviewIncidentLocation(incident), incidentNumber: incident.incidentNumber || '' }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Join request could not be submitted.');
+    button.textContent = 'Request Pending';
+    setText('overview-joinable-status', 'Join request submitted. The incident owner must approve access before it appears in your command workspace.');
+    void refreshOverviewJoinableIncidents();
+  } catch (error) {
+    button.disabled = false;
+    setText('overview-joinable-status', error?.message || 'Join request could not be submitted. No incident data was changed.');
+  }
+}
+
+document.getElementById('overview-start-incident-btn')?.addEventListener('click', openNewIncidentEntry);
+document.getElementById('overview-resume-incident-btn')?.addEventListener('click', () => { resumeActiveIncident(); showView('incident', { sourcePage: 'overview-resume' }); });
+document.getElementById('overview-open-prepare-btn')?.addEventListener('click', () => showView('planning-tools', { sourcePage: 'overview-prepare' }));
+document.getElementById('overview-open-reports-btn')?.addEventListener('click', () => showView('report', { sourcePage: 'overview-prepare', reportShortcut: 'library' }));
+document.getElementById('overview-refresh-joinable-btn')?.addEventListener('click', () => void refreshOverviewJoinableIncidents());
+window.addEventListener('emergenz:signed-in', () => { renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); });
+window.addEventListener('hazmatiq:incident-record-saved', () => renderOverviewIncidentSummary());
+
 const workspaceDrawer = document.getElementById('workspace-navigation-drawer');
 const workspaceDrawerBackdrop = document.getElementById('workspace-drawer-backdrop');
 const workspaceDrawerToggle = document.getElementById('command-menu-toggle');
@@ -1383,10 +1474,10 @@ async function refreshIncidentJoinWorkflow() {
     const requests = Array.isArray(data.requests) ? data.requests : [];
     wrapper.hidden = !requests.length;
     list.replaceChildren();
-    requests.forEach((request) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`; row.append(label); if (request.status === 'pending') { ['approve', 'deny'].forEach((decision) => { const button = document.createElement('button'); button.type = 'button'; button.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; button.textContent = decision === 'approve' ? 'Approve' : 'Deny'; button.addEventListener('click', async () => { const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST' }); if (result.ok) refreshIncidentJoinWorkflow(); else if (status) status.textContent = 'The join request could not be updated.'; }); row.append(button); }); } list.append(row); });
+    requests.forEach((request) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`; row.append(label); if (request.status === 'pending') { ['approve', 'deny'].forEach((decision) => { const button = document.createElement('button'); button.type = 'button'; button.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; button.textContent = decision === 'approve' ? 'Approve' : 'Deny'; button.addEventListener('click', async () => { const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST', headers: { ...platformCsrfHeader() } }); if (result.ok) refreshIncidentJoinWorkflow(); else if (status) status.textContent = 'The join request could not be updated.'; }); row.append(button); }); } list.append(row); });
   } catch { /* offline: the form remains visible and the current incident stays local */ }
 }
-document.getElementById('incident-join-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null; const status = document.getElementById('incident-join-status'); if (!incident) { if (status) status.textContent = 'Start or select an incident first.'; return; } try { const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requesterName: document.getElementById('incident-join-requester')?.value.trim(), incidentName: incident.incidentName || '', address: incident.address || '', incidentNumber: document.getElementById('incident-join-number')?.value.trim() }) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Join request failed'); if (status) status.textContent = 'Join request submitted. The incident owner must approve access.'; refreshIncidentJoinWorkflow(); } catch (error) { if (status) status.textContent = error?.message || 'Join request could not be sent. No incident data was changed.'; } });
+document.getElementById('incident-join-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null; const status = document.getElementById('incident-join-status'); if (!incident) { if (status) status.textContent = 'Start or select an incident first.'; return; } try { const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify({ requesterName: document.getElementById('incident-join-requester')?.value.trim(), incidentName: incident.incidentName || '', address: incident.address || '', incidentNumber: document.getElementById('incident-join-number')?.value.trim() }) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Join request failed'); if (status) status.textContent = 'Join request submitted. The incident owner must approve access.'; refreshIncidentJoinWorkflow(); } catch (error) { if (status) status.textContent = error?.message || 'Join request could not be sent. No incident data was changed.'; } });
 window.addEventListener('hazmatiq:incident-command-updated', () => void refreshIncidentJoinWorkflow());
 window.addEventListener('emergenz:signed-in', () => void refreshIncidentJoinWorkflow());
 setTimeout(() => void refreshIncidentJoinWorkflow(), 0);
@@ -1505,7 +1596,8 @@ document.getElementById('pipeline-map-btn')?.addEventListener('click', () => ope
 document.getElementById('pipeline-layout-btn')?.addEventListener('click', () => openPlanningMapForRecord(getPlanningMapRecord({ pipeline: true }), { responseLayout: true }));
 
 document.getElementById('add-facility-preplan-btn')?.addEventListener('click', () => {
-  setText('facility-preplan-status', 'Document upload, naming, and saving will be available here in a future update.');
+  openPreplan({ type: 'Facility Pre-Plan', status: 'Draft' });
+  setText('planning-tools-status', 'Facility pre-plan editor opened. Add the verified facility details, then save the plan.');
 });
 
 const incidentBriefStorageKey = 'hazmatiq.incidentBrief';
@@ -1646,6 +1738,12 @@ let incidentLocalSaveFailed = false;
 let incidentStorageScope = 'default-org';
 let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, 'emergenz.incident-outbox.v1');
 let incidentConflicts = [];
+
+// The dashboard summary reads the scoped incident pointer. Initialize it
+// after the scope constants exist so a fresh page cannot fail before the
+// remaining navigation handlers are registered.
+renderOverviewIncidentSummary();
+void refreshOverviewJoinableIncidents();
 
 function normalizeIncidentScope(value) {
   const normalized = String(value || 'default-org').trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').slice(0, 120);
@@ -2061,7 +2159,7 @@ async function restoreIncidentsFromBackend() {
   } catch (error) {
     showIncidentSyncStatus(`Saved on this device${incidentOutbox.count() ? ` · ${incidentOutbox.count()} pending sync` : ''} · server unavailable`, false);
     console.warn('Using this device’s saved incident records.', error);
-  } finally { incidentRestoreBusy = false; }
+  } finally { incidentRestoreBusy = false; renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); }
 }
 window.addEventListener('online', () => { void restoreIncidentsFromBackend(); });
 window.addEventListener('emergenz:signed-in', () => { void restoreIncidentsFromBackend(); });

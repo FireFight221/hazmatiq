@@ -26,6 +26,11 @@ afterAll(() => { delete process.env.EMERGENZ_AUTH_MODE; });
 const post = (body: unknown, token = csrf) => app.request('/api/incidents', {
   method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie, 'X-EMERGENZ-CSRF': token }, body: JSON.stringify(body),
 });
+async function loginAs(username: string, password: string) {
+  const response = await app.request('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
+  expect(response.status).toBe(200);
+  return { cookie: response.headers.get('Set-Cookie')!.split(';')[0], csrf: (await response.json() as { user: { csrf: string } }).user.csrf };
+}
 
 describe('single-agency account and shared incident safeguards', () => {
   it('protects API data and rejects invalid credentials', async () => {
@@ -92,6 +97,49 @@ describe('single-agency account and shared incident safeguards', () => {
     expect(await replay.json()).toMatchObject({ accepted: [{ incidentId: original.incidentId, revision: 1 }], conflicts: [] });
     const changed = await post({ incidents: [{ ...hydrated, incidentName: 'Unrelated local edit', _syncRevision: undefined }] });
     expect(changed.status).toBe(409);
+  });
+  it('keeps joinable incident summaries tenant-scoped and grants full access only after approval', async () => {
+    const ownerPassword = 'owner-join-test-password';
+    const requesterPassword = 'requester-join-test-password';
+    const outsiderPassword = 'outsider-join-test-password';
+    await provisionUser('agency-owner', 'Agency Owner', ownerPassword, { organizationId: 'default-org', role: 'owner', plan: 'pilot' });
+    await provisionUser('agency-requester', 'Agency Requester', requesterPassword, { organizationId: 'default-org', role: 'commander', plan: 'pilot' });
+    await provisionUser('other-agency-user', 'Other Agency User', outsiderPassword, { organizationId: 'other-join-org', organizationName: 'Other Join Agency', role: 'commander', plan: 'pilot' });
+
+    const owner = await loginAs('agency-owner', ownerPassword);
+    const incidentId = 'join-workflow-fixture';
+    const create = await app.request('/api/incidents', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf },
+      body: JSON.stringify({ incidents: [{ incidentId, incidentName: 'North Plant Release', incidentNumber: 'INC-2042', status: 'Active', address: '1 North Plant Road', city: 'Pelham', state: 'NY' }] }),
+    });
+    expect(create.status).toBe(200);
+
+    const requester = await loginAs('agency-requester', requesterPassword);
+    const summaryResponse = await app.request('/api/incidents/joinable', { headers: { Cookie: requester.cookie } });
+    expect(summaryResponse.status).toBe(200);
+    const summaries = await summaryResponse.json() as { incidents: Array<Record<string, unknown>> };
+    expect(summaries.incidents.find((item) => item.incidentId === incidentId)).toMatchObject({ incidentName: 'North Plant Release', incidentNumber: 'INC-2042', requestStatus: null });
+    const restrictedBefore = await app.request('/api/incidents', { headers: { Cookie: requester.cookie } });
+    expect((await restrictedBefore.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(false);
+    const request = await app.request(`/api/incidents/${incidentId}/join-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: requester.cookie, 'X-EMERGENZ-CSRF': requester.csrf },
+      body: JSON.stringify({ requesterName: 'Agency Requester', incidentName: 'North Plant Release', address: '1 North Plant Road', incidentNumber: 'INC-2042' }),
+    });
+    expect(request.status).toBe(201);
+    const requestId = (await request.json() as { requestId: string }).requestId;
+
+    const ownerRequests = await app.request(`/api/incidents/${incidentId}/join-requests`, { headers: { Cookie: owner.cookie } });
+    expect(await ownerRequests.json()).toMatchObject({ requests: [{ id: requestId, requesterUsername: 'agency-requester', status: 'pending' }] });
+    const approval = await app.request(`/api/incidents/${incidentId}/join-requests/${requestId}/approve`, { method: 'POST', headers: { Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf } });
+    expect(approval.status).toBe(200);
+    const accessible = await app.request('/api/incidents', { headers: { Cookie: requester.cookie } });
+    expect((await accessible.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(true);
+
+    const outsider = await loginAs('other-agency-user', outsiderPassword);
+    const outsiderJoinable = await app.request('/api/incidents/joinable', { headers: { Cookie: outsider.cookie } });
+    expect((await outsiderJoinable.json() as { incidents: unknown[] }).incidents).toHaveLength(0);
+    const crossTenantRequest = await app.request(`/api/incidents/${incidentId}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: outsider.cookie, 'X-EMERGENZ-CSRF': outsider.csrf }, body: JSON.stringify({ requesterName: 'Other Agency User', incidentName: 'North Plant Release', address: '1 North Plant Road' }) });
+    expect(crossTenantRequest.status).toBe(404);
   });
   it('does not reopen completed incidents through sync', async () => {
     expect((await post({ incidents: [{ incidentId: 'shared-pilot', status: 'Completed', _syncRevision: 2 }] })).status).toBe(200);

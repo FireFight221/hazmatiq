@@ -1,0 +1,133 @@
+/* Dashboard: two operational entry points, with action controls kept separate
+   from the visual hero surface so the cards remain keyboard and touch safe. */
+#overview .incident-overview-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  grid-template-rows: none !important;
+  align-items: stretch !important;
+}
+
+#overview .overview-action-layout { min-width: 0; }
+#overview .overview-action-btn {
+  position: relative;
+  isolation: isolate;
+  display: flex !important;
+  min-height: clamp(360px, calc(100dvh - 190px), 590px) !important;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 3px solid rgba(255,255,255,.86) !important;
+  border-radius: 18px;
+  background: #0b2944;
+  color: #fff;
+  text-align: left;
+}
+
+#overview .overview-action-btn::before,
+#overview .overview-action-btn::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+}
+
+#overview .overview-action-btn::before {
+  z-index: -2;
+  background-repeat: no-repeat !important;
+  background-size: cover !important;
+  background-position: center !important;
+}
+
+#overview .overview-action-btn::after {
+  z-index: -1;
+  background: linear-gradient(90deg, rgba(3,17,31,.98) 0%, rgba(5,30,51,.88) 42%, rgba(5,30,51,.3) 82%, rgba(5,30,51,.08) 100%);
+}
+
+#overview .overview-action-respond::before { background-image: url("assets/home-action-incident-v2.webp?v=1") !important; }
+#overview .overview-action-prepare::before { background-image: url("assets/home-action-planning-v2.webp?v=3") !important; }
+#overview .overview-action-respond { --overview-accent: #d4af37; --overview-accent-rgb: 212,175,55; }
+#overview .overview-action-prepare { --overview-accent: #66b8e8; --overview-accent-rgb: 102,184,232; }
+
+#overview .overview-action-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  width: 100% !important;
+  max-width: 650px !important;
+  gap: 10px;
+  padding: clamp(22px, 3vw, 42px);
+  box-sizing: border-box;
+  text-shadow: 0 2px 6px rgba(0,0,0,.72);
+}
+
+#overview .overview-action-kicker {
+  margin: 0;
+  color: var(--overview-accent);
+  font-size: .78rem;
+  font-weight: 900;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+
+#overview .overview-action-title {
+  margin: 0;
+  padding: 0 !important;
+  border: 0 !important;
+  color: #fff;
+  font-size: clamp(2.6rem, 5.2vw, 5.4rem) !important;
+  font-weight: 950;
+  letter-spacing: -.045em;
+  line-height: .9 !important;
+  white-space: normal !important;
+}
+
+#overview .overview-action-phrase { color: #fff; font-size: clamp(1.1rem, 1.6vw, 1.45rem); font-weight: 800; }
+#overview .overview-action-description { max-width: 35rem; padding: 0 !important; color: #f4f8fb; font-size: clamp(.95rem, 1.2vw, 1.15rem); line-height: 1.42; }
+#overview .overview-action-controls { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 6px; }
+#overview .overview-action-cta { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 11px 15px; text-shadow: none; }
+#overview .overview-action-cta.primary-btn { background: var(--overview-accent); border-color: var(--overview-accent); color: #071524; }
+#overview .overview-action-cta.ghost-btn { border-color: rgba(255,255,255,.72); background: rgba(3,17,31,.62); color: #fff; }
+#overview .overview-action-btn:hover, #overview .overview-action-btn:focus-within { box-shadow: 0 0 0 4px rgba(var(--overview-accent-rgb),.3), 0 20px 42px rgba(4,18,31,.38); }
+
+#overview .overview-active-incident-card,
+#overview .overview-joinable-card {
+  width: min(100%, 590px);
+  margin: 6px 0 0;
+  padding: 13px 15px;
+  border: 1px solid rgba(255,255,255,.3);
+  border-radius: 11px;
+  background: rgba(2,14,26,.76);
+  color: #f8fafc;
+  text-shadow: none;
+}
+
+#overview .overview-active-incident-card h2,
+#overview .overview-joinable-card h2 { margin: 0; color: #fff; font-size: 1.1rem; }
+#overview .overview-active-incident-card p:not(.overview-action-kicker),
+#overview .overview-joinable-card p:not(.overview-action-kicker) { margin: 4px 0; color: #dbe8f2; font-size: .92rem; }
+#overview .overview-incident-facts { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; margin: 10px 0 0; }
+#overview .overview-incident-facts div { min-width: 0; }
+#overview .overview-incident-facts dt { color: #a8c0d3; font-size: .68rem; font-weight: 800; text-transform: uppercase; }
+#overview .overview-incident-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; color: #fff; font-size: .88rem; }
+#overview .overview-joinable-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+#overview .overview-mini-btn { min-height: 30px; padding: 5px 9px; border: 1px solid rgba(255,255,255,.55); border-radius: 6px; background: transparent; color: #fff; font: inherit; font-size: .78rem; font-weight: 800; }
+#overview .overview-joinable-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 9px; align-items: center; padding: 9px 0; border-top: 1px solid rgba(255,255,255,.18); }
+#overview .overview-joinable-row:first-child { margin-top: 8px; }
+#overview .overview-joinable-row strong, #overview .overview-joinable-row small { display: block; }
+#overview .overview-joinable-row strong { color: #fff; font-size: .9rem; }
+#overview .overview-joinable-row small { margin-top: 2px; color: #b8cada; font-size: .76rem; }
+#overview .overview-joinable-row button { min-height: 34px; padding: 6px 9px; white-space: nowrap; }
+#overview .overview-prepare-capabilities { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; width: min(100%, 490px); margin-top: 6px; text-shadow: none; }
+#overview .overview-prepare-capabilities span { padding: 7px 9px; border: 1px solid rgba(255,255,255,.26); border-radius: 6px; background: rgba(3,17,31,.53); color: #e7f0f6; font-size: .76rem; font-weight: 800; }
+
+@media (max-width: 850px) {
+  #overview .incident-overview-actions { grid-template-columns: 1fr !important; }
+  #overview .overview-action-btn { min-height: 330px !important; }
+}
+
+@media (max-width: 520px) {
+  #overview .overview-action-btn { min-height: 390px !important; }
+  #overview .overview-action-copy { padding: 20px; }
+  #overview .overview-joinable-row { grid-template-columns: 1fr; }
+  #overview .overview-joinable-row button { width: 100%; }
+}

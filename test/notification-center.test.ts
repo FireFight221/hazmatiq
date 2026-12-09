@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 const html = readFileSync(new URL("../server/public/index.html", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../server/public/styles.css", import.meta.url), "utf8");
+const dashboardStyles = readFileSync(new URL("../server/public/dashboard-respond-prepare.css", import.meta.url), "utf8");
 const script = readFileSync(new URL("../server/public/script.js", import.meta.url), "utf8");
 
 describe("HazMatIQ Command Bar", () => {
@@ -216,34 +217,25 @@ describe("HazMatIQ Command Bar", () => {
     expect(styles).toContain("grid-template-columns: repeat(8, minmax(0, 1fr));");
   });
 
-  it("keeps the approved three-panel cinematic homepage", () => {
-    expect(html.match(/class="module-btn overview-action-btn /g)).toHaveLength(3);
-    for (const title of ["New Incident", "Planning Tools", "Incident Reports"])
-      expect(html).toContain(`<span class="overview-action-title">${title}</span>`);
+  it("keeps the approved two-path RESPOND and PREPARE homepage", () => {
+    expect(html.match(/class="overview-action-btn /g)).toHaveLength(2);
+    for (const title of ["RESPOND", "PREPARE"])
+      expect(html).toMatch(new RegExp(`<span class="overview-action-title"[^>]*>${title}</span>`));
     const overview = html.slice(
       html.indexOf('<section id="overview"'),
       html.indexOf('<section id="planning-tools"'),
     );
-    expect(overview.match(/class="module-btn overview-action-btn /g)).toHaveLength(3);
-    expect(overview).not.toContain("operational capabilities");
-    expect(overview).not.toContain("Training Mode");
-    expect(overview).not.toContain('class="overview-action-icon"');
-    for (const phrase of ["Establish Command.", "Plan Smarter.", "Document Clearly."])
-      expect(overview).toContain(`<span class="overview-action-phrase">${phrase}</span>`);
-    expect(overview).toContain("Start Incident, Set Objectives, Control the Scene");
-    expect(overview).toContain("Incident Intelligence, Mapping, Event Planning");
-    expect(overview).toContain("Complete Reports, Access ICS Forms, Export Packages");
-    for (const action of ["Establish Command", "Open Planning Tools", "Open Reports"])
-      expect(overview).toContain(`<span class="overview-action-cta">${action}`);
-    expect(overview).toContain('data-view="planning-tools"');
-    expect(overview).toContain('data-view="report"');
-    expect(styles).toContain('background-image: url("assets/home-card-scenes-v5.webp") !important;');
-    expect(styles).toContain("background-position: center top !important;");
-    expect(styles).toContain("background-position: center center !important;");
-    expect(styles).toContain("background-position: center bottom !important;");
-    expect(styles).toContain("background-position: center 54.1% !important;");
-    expect(styles).toContain("background-size: 100% 320% !important;");
-    expect(styles).toContain("border: 2px solid var(--overview-accent);");
+    expect(overview.match(/class="overview-action-btn /g)).toHaveLength(2);
+    expect(overview).toContain('id="overview-start-incident-btn"');
+    expect(overview).toContain('id="overview-joinable-incidents"');
+    expect(overview).toContain('id="overview-open-prepare-btn"');
+    expect(overview).toContain('id="overview-open-reports-btn"');
+    expect(overview).toContain("Facility Intelligence");
+    expect(overview).toContain("Pre-Incident Planning");
+    expect(overview).toContain("Training &amp; Tabletop");
+    expect(overview).toContain("Pipeline Intelligence");
+    expect(dashboardStyles).toContain("home-action-incident-v2.webp");
+    expect(dashboardStyles).toContain("home-action-planning-v2.webp");
     expect(styles).toContain(
       "/* Editable Homepage layout. Keep homepage changes in this section while it is in development. */",
     );

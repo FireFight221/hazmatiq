@@ -1174,4 +1174,10 @@ describe("API routes", () => {
     const text = await res.text();
     expect(text).toContain("EMERGENZ");
   });
+  it("serves the dedicated administrator login at /admin-login", async () => {
+    const res = await app.request("/admin-login");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).toContain('id="admin-login-form"');
+  });
 });
