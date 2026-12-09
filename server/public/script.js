@@ -1453,6 +1453,39 @@ document.getElementById('planning-map-form')?.addEventListener('submit', async (
 document.getElementById('planning-facility-sync-btn')?.addEventListener('click', async () => { const query = window.prompt('Search authorized local facility data by name, address, or chemical:'); if (!query?.trim()) return; const status = document.getElementById('planning-facility-status'); if (status) status.textContent = 'Searching the existing facility data source…'; try { const response = await fetch(`/api/facilities?q=${encodeURIComponent(query.trim())}`, { cache: 'no-store' }); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Facility search failed'); const facilities = Array.isArray(data.facilities) ? data.facilities : []; if (status) status.textContent = facilities.length ? `${facilities.length} facility record${facilities.length === 1 ? '' : 's'} available. Select Open Facility Profile to use the first result.` : 'No matching facility record found. E-Plan login remains available for an authorized external lookup.'; window.EMERGENZPlanningFacilityResults = facilities; } catch (error) { if (status) status.textContent = error?.message || 'Facility search unavailable. No incident data was changed.'; } });
 document.getElementById('planning-facility-profile-btn')?.addEventListener('click', () => { const facility = window.EMERGENZPlanningFacilityResults?.[0]; if (!facility) { setText('planning-facility-status', 'Search facility data first, or use the authorized E-Plan login.'); return; } openPreplan({ name: facility.name, facility: facility.name, address: facility.address, type: 'Facility Pre-Plan', status: 'Draft' }); setPreplanMessage(`Facility profile loaded from ${facility.source || 'facility data'}; verify the record before approval.`); });
 
+async function loadOperationalReadiness() {
+  try {
+    await window.EMERGENZPlatform?.ready;
+    const [pipelineResponse, monitoringResponse] = await Promise.all([
+      fetch('/api/planning/pipeline-intelligence', { cache: 'no-store' }),
+      fetch('/api/monitoring/integrations/readiness', { cache: 'no-store' }),
+    ]);
+    if (pipelineResponse.ok) {
+      const contract = await pipelineResponse.json();
+      const evidence = Array.isArray(contract.evidence) ? contract.evidence : [];
+      const status = document.getElementById('pipeline-intelligence-readiness');
+      const list = document.getElementById('pipeline-intelligence-evidence');
+      if (status) status.textContent = `Pipeline intelligence contract ready · ${evidence.length} evidence checks · planning-only.`;
+      if (list) {
+        list.replaceChildren(...evidence.map((item) => { const li = document.createElement('li'); li.textContent = `${item.label}: ${item.verification}`; return li; }));
+        list.hidden = evidence.length === 0;
+      }
+    }
+    if (monitoringResponse.ok) {
+      const readiness = await monitoringResponse.json();
+      const state = document.getElementById('safety-suite-readiness-state');
+      const message = document.getElementById('safety-suite-readiness-message');
+      const blocked = readiness.liveFeed !== 'authorized_test_only';
+      if (state) { state.textContent = blocked ? 'Pending approved artifacts' : 'Authorized test only'; state.className = `monitor-state ${blocked ? 'caution' : 'normal'}`; }
+      if (message) message.textContent = blocked
+        ? 'Adapter staged: response decryption and reading normalization are tested. Live AreaRAE data remains blocked pending approved endpoint, signing, credentials, fixtures, and agency review.'
+        : 'Adapter is enabled for an authorized test only. Live readings remain reference data until the agency mapping and persistence review are approved.';
+    }
+  } catch { /* Offline or signed-out: the static safety boundary remains visible. */ }
+}
+void loadOperationalReadiness();
+window.addEventListener('emergenz:signed-in', () => void loadOperationalReadiness());
+
 async function refreshIncidentJoinWorkflow() {
   const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null;
   const form = document.getElementById('incident-join-form');

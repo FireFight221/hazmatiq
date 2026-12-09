@@ -110,6 +110,15 @@ describe("API routes", () => {
     }
   });
 
+  it("exposes planning evidence and keeps Honeywell live feeds behind explicit opt-in gates", async () => {
+    const pipeline = await app.request("/api/planning/pipeline-intelligence");
+    expect(pipeline.status).toBe(200);
+    expect(await pipeline.json()).toMatchObject({ version: 1, status: "planning_only" });
+    const monitoring = await app.request("/api/monitoring/integrations/readiness");
+    expect(monitoring.status).toBe(200);
+    expect(await monitoring.json()).toMatchObject({ version: 1, provider: "Honeywell Safety Suite / RAE", adapter: "staged", status: "blocked_pending_approved_artifacts", liveFeed: "blocked" });
+  });
+
   it("exposes optional Tactical 3D configuration from deployment environment", async () => {
     const res = await app.request("/api/map/config");
     expect(res.status).toBe(200);

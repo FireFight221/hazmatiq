@@ -313,6 +313,8 @@
                   <p>Prepare pipeline-specific response intelligence for transmission, distribution, terminal, and right-of-way incidents.</p>
                   <ul class="planning-tool-list"><li>Record operator contacts, products, pressure, and shutoff points</li><li>Map valves, control points, access routes, and sensitive receptors</li><li>Pre-plan isolation, evacuation, monitoring, and ignition-control actions</li></ul>
                   <p class="planning-tool-note">Use official NPMS references and authorized operator GIS/GeoJSON/KML only. EMERGENZ does not scrape NPMS, PIMMA, or fabricate pipeline geometry.</p><p class="planning-tool-note"><a href="https://www.npms.phmsa.dot.gov/" target="npms-reference" rel="noopener noreferrer">PHMSA NPMS</a> · <a href="https://www.npms.phmsa.dot.gov/InformationForEmergencyResponders.aspx" target="npms-responders" rel="noopener noreferrer">Information for Emergency Responders</a> · <a href="https://www.npms.phmsa.dot.gov/GovOfficial.aspx" target="npms-official" rel="noopener noreferrer">Government Official resources</a></p>
+                  <p class="planning-tool-note" id="pipeline-intelligence-readiness" role="status" aria-live="polite">Pipeline evidence checklist loading…</p>
+                  <ul class="planning-tool-list" id="pipeline-intelligence-evidence" hidden></ul>
                   <div class="planning-tool-actions"><button class="primary-btn" id="pipeline-preplan-btn" type="button">Build Pipeline Plan</button><button class="ghost-btn" id="pipeline-map-btn" type="button">Open Planning Map</button><button class="ghost-btn" id="pipeline-layout-btn" type="button">Create Response Layout</button></div>
                 </section>
               </div>
@@ -2033,8 +2035,8 @@
             <section id="monitor-safety-suite" class="monitor-tab-panel" role="tabpanel" hidden>
               <div class="monitor-integration-grid"><article class="safety-suite-card">
                 <div><p class="eyebrow">Integration status</p><h3>Honeywell Safety Suite Integration</h3></div>
-                <span class="monitor-state caution">Pending SDK/API</span>
-                <p class="safety-suite-message">Official Honeywell Safety Suite SDK/API connection not configured. Add approved Honeywell web-service credentials or SDK access to enable live AreaRAE readings.</p>
+                <span class="monitor-state caution" id="safety-suite-readiness-state">Pending approved artifacts</span>
+                <p class="safety-suite-message" id="safety-suite-readiness-message">The documented adapter is staged, but live readings remain blocked until endpoint, signing, credential, payload, and agency review gates are complete.</p>
                 <ul class="safety-suite-checklist">
                   <li>Confirm AreaRAE monitors appear in Safety Suite</li><li>Obtain official Honeywell SDK/API documentation</li><li>Obtain approved credentials</li><li>Build secure backend adapter</li><li>Stream live readings into EMERGENZ</li><li>Save significant readings to Monitor Activity Log</li><li>Push monitor readings/locations to Live Map</li>
                 </ul>

@@ -66,6 +66,8 @@ import { parseMapBounds } from "./wildfire/types.js";
 import { getWeatherFloodHealth, normalizeNwpsStageflow, queryNwpsGauge, queryNwpsGaugeMetadata, queryNwpsHealth, queryNwpsStageflow, queryWeatherFlood, queryWeatherWind } from "./weather/providers.js";
 import { requestFingerprint, sendCustomerRequestEmails, webhookStatus, type CustomerRequestType } from "./email.js";
 import { Resend } from "resend";
+import { honeywellSafetySuiteReadiness } from "./monitoring-readiness.js";
+import { pipelineIntelligenceContract } from "./pipeline-intelligence.js";
 
 const planningModelMode = PLUME_MODEL_MODES.HAZMATIQ_PLANNING_ESTIMATE;
 const ergModelMode = PLUME_MODEL_MODES.ERG_ISOLATION_PROTECTIVE_ACTION_OVERLAY;
@@ -641,6 +643,16 @@ app.get("/api/planning/pipeline-sources", (c) => c.json({ sources: [
   { name: "NPMS Information for Emergency Responders", url: "https://www.npms.phmsa.dot.gov/InformationForEmergencyResponders.aspx", limitation: "Use authorized responder resources and current operator confirmation." },
   { name: "NPMS Government Official", url: "https://www.npms.phmsa.dot.gov/GovOfficial.aspx", limitation: "PIMMA and GIS data are subject to NPMS terms and access controls." },
 ] }));
+
+app.get("/api/planning/pipeline-intelligence", (c) => c.json(pipelineIntelligenceContract()));
+
+app.get("/api/monitoring/integrations/readiness", (c) => c.json(honeywellSafetySuiteReadiness({
+  // These flags are intentionally opt-in. A future approved deployment can
+  // enable an authorized test without changing the default production gate.
+  endpointApproved: enabledEnvironment("EMERGENZ_HONEYWELL_ENDPOINT_APPROVED"),
+  signingApproved: enabledEnvironment("EMERGENZ_HONEYWELL_SIGNING_APPROVED"),
+  liveFeedEnabled: enabledEnvironment("EMERGENZ_HONEYWELL_LIVE_FEED_ENABLED"),
+})));
 
 // Return only the identifying fields needed to request access to another
 // active incident in the same agency. Full incident data remains subject to
