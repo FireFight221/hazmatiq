@@ -1152,7 +1152,7 @@ async function loadServerPreplans() {
 async function savePreplanToServer(record) {
   try {
     await window.EMERGENZPlatform?.ready;
-    const response = await fetch('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) });
+    const response = await fetch('/api/planning/plans', { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify(record) });
     const data = await response.json().catch(() => ({}));
     if (response.status === 409) {
       setPreplanMessage('This pre-plan changed in another agency workspace. Reload the saved copy, review it, then save again.');
@@ -1312,7 +1312,7 @@ async function sendPreplanToIncident() {
     const serverPlan = await savePreplanToServer(record);
     if (!serverPlan) return null;
     try {
-      const response = await fetch(`/api/planning/plans/${encodeURIComponent(serverPlan.id)}/transfer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ incidentId: active.incidentId }) });
+      const response = await fetch(`/api/planning/plans/${encodeURIComponent(serverPlan.id)}/transfer`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify({ incidentId: active.incidentId }) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Incident transfer was not authorized.');
       const transferred = { ...data.incident, incidentId: active.incidentId, status: incidents[index].status, _syncRevision: data.revision };
@@ -1390,7 +1390,7 @@ async function savePlanningRecord(collection, key, record) {
   writePlanningLocal(key, [record, ...local]);
   try {
     await window.EMERGENZPlatform?.ready;
-    const response = await fetch(`/api/planning/${collection}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) });
+    const response = await fetch(`/api/planning/${collection}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify(record) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Server save failed');
     return data[collection.slice(0, -1)] || record;
