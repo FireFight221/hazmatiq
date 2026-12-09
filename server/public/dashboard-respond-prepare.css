@@ -19,14 +19,16 @@
   z-index: 0; background-repeat: no-repeat !important; background-size: cover !important; background-position: center !important;
   transform: none !important; filter: saturate(1.08) contrast(1.06);
 }
-#overview .overview-action-btn::after {
-  z-index: 1; background: linear-gradient(90deg, rgba(0, 5, 9, .98) 0%, rgba(0, 7, 12, .9) 29%, rgba(0, 10, 17, .55) 48%, rgba(0, 7, 12, .2) 72%, rgba(0, 0, 0, .24) 100%);
+#overview .incident-overview-actions .overview-action-btn::after {
+  z-index: 1;
+  background: linear-gradient(180deg, rgba(0, 5, 9, 0) 34%, rgba(0, 5, 9, .06) 54%, rgba(0, 5, 9, .68) 86%, rgba(0, 5, 9, .9) 100%) !important;
 }
 #overview .incident-overview-actions .overview-action-btn.overview-action-respond::before { background-image: url("assets/home-action-incident-v2.webp?v=2") !important; }
 #overview .incident-overview-actions .overview-action-btn.overview-action-prepare::before { background-image: url("assets/home-action-planning-v2.webp?v=4") !important; }
-#overview .incident-overview-actions .overview-action-btn.overview-action-respond { --overview-accent: #c8102e; --overview-accent-rgb: 200, 16, 46; }
-#overview .incident-overview-actions .overview-action-btn.overview-action-prepare { --overview-accent: #1765b0; --overview-accent-rgb: 23, 101, 176; }
-#overview .overview-action-copy { position: relative; z-index: 2; display: grid; width: 100% !important; max-width: 650px !important; gap: 18px; transform: none; }
+#overview .incident-overview-actions .overview-action-btn.overview-action-respond { --overview-accent: #c8102e; --overview-accent-rgb: 200, 16, 46; border: 4px solid #c8102e !important; border-top-color: #c8102e !important; border-right-color: #c8102e !important; border-bottom-color: #c8102e !important; border-left-color: #c8102e !important; }
+#overview .incident-overview-actions .overview-action-btn.overview-action-prepare { --overview-accent: #1765b0; --overview-accent-rgb: 23, 101, 176; border: 4px solid #1765b0 !important; border-top-color: #1765b0 !important; border-right-color: #1765b0 !important; border-bottom-color: #1765b0 !important; border-left-color: #1765b0 !important; }
+#overview .overview-action-copy { position: relative; z-index: 2; display: grid; width: 100% !important; max-width: 650px !important; gap: clamp(24px, 2.4vw, 34px); transform: none; }
+#overview .incident-overview-actions .overview-action-copy { gap: clamp(24px, 2.4vw, 34px) !important; }
 #overview .overview-action-title {
   display: block; margin: 0; padding: 0 0 0 34px !important; border: 0 !important; border-left: 10px solid var(--overview-accent) !important;
   color: #fff; font-family: "Bahnschrift Condensed", "Arial Narrow", Impact, sans-serif; font-size: clamp(2.7rem, 4.35vw, 4.65rem) !important;
@@ -50,6 +52,20 @@
 #overview-join-incident-dialog header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 #overview-join-incident-dialog h2 { margin: 0; color: #fff; font-size: clamp(1.35rem, 3vw, 1.8rem); }
 #overview-join-incident-dialog .eyebrow { margin: 0 0 6px; color: #d8b24a; font-weight: 850; letter-spacing: .12em; }
+#overview-join-incident-dialog .ghost-btn {
+  border-color: #c7d0d9 !important;
+  background: #eef1f4 !important;
+  color: #0b2034 !important;
+  font-weight: 800 !important;
+}
+#overview-join-incident-dialog .ghost-btn:hover,
+#overview-join-incident-dialog .ghost-btn:focus-visible {
+  border-color: #aebdca !important;
+  background: #fff !important;
+  color: #0b2034 !important;
+}
+#overview-join-incident-dialog .ghost-btn:focus-visible { outline: 3px solid rgba(216, 178, 74, .72); outline-offset: 2px; }
+#overview-join-incident-dialog .ghost-btn:active { border-color: #9aaab8 !important; background: #d7dee5 !important; color: #0b2034 !important; }
 #overview-joinable-status { margin: 0; color: #c8d8e5; line-height: 1.45; }
 #overview-joinable-incidents { display: grid; gap: 10px; max-height: min(56vh, 430px); overflow: auto; }
 #overview-joinable-incidents:empty { display: none; }
@@ -65,7 +81,8 @@
 }
 @media (max-width: 520px) {
   #overview .overview-action-btn { height: 390px !important; min-height: 390px !important; padding: 20px; }
-  #overview .overview-action-copy { width: 100% !important; max-width: none !important; }
+  #overview .overview-action-copy { width: 100% !important; max-width: none !important; gap: 24px; }
+  #overview .incident-overview-actions .overview-action-copy { gap: 24px !important; }
   #overview .overview-action-title { padding-left: 20px !important; border-left-width: 7px !important; font-size: clamp(2.2rem, 12vw, 3.3rem) !important; }
   #overview .overview-action-controls { padding-left: 27px; }
   #overview .overview-action-cta { min-height: 46px; }
