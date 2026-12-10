@@ -3626,7 +3626,9 @@ function getIncidentFormData() {
     zip: document.getElementById('incident-zip')?.value.trim() || '',
     latitude: coordinates?.lat ?? '',
     longitude: coordinates?.lon ?? '',
-    weather: latestPlumeWeather?.conditions || '',
+    // Do not let an asynchronous weather refresh erase the last saved
+    // incident observation and invalidate a valid plume on reopen.
+    weather: latestPlumeWeather?.conditions || existingIncident?.weather || '',
     weatherSnapshot: latestPlumeWeather || existingIncident?.weatherSnapshot || null,
     weatherObservations: mergeIncidentWeatherLog(existingIncident, latestPlumeWeather),
     weatherSource: document.getElementById('plume-weather-source-name')?.textContent?.trim() || noCurrentDataText,
@@ -18382,9 +18384,12 @@ function getMissingErgOverlayInputs() {
 
 function showPlumeWorkflowMessage(message) {
   const status = document.getElementById('plume-input-status');
-  if (!status) return;
-  status.textContent = message;
-  status.dataset.state = 'error';
+  if (status) {
+    status.textContent = message;
+    status.dataset.state = 'error';
+  }
+  setText('plume-live-status', message);
+  setText('plume-layers-status', message);
 }
 
 function hasRenderedPlumeEvidence() {
@@ -18953,6 +18958,10 @@ async function plotPlumeFromControls(locationOverride = null) {
       return;
     }
 
+    // Persist the incident-owned controls after the validated request. A
+    // weather/geocoding refresh can finish while the model is running; the
+    // replay snapshot must describe the inputs that produced this result.
+    if (getActiveIncident()) updateActiveIncidentRecord();
     modeled.result.submittedInputs = { ...inputs };
     updatePlumeEvidenceStatus(modeled.result);
 
@@ -19214,6 +19223,16 @@ async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } 
     if (status) status.textContent = message;
     setText('plume-map-address-status', message);
     return;
+  }
+
+  if (plumeAddressInput && !plumeAddressInput.value.trim()) {
+    plumeAddressInput.value = location.address || `${location.lat.toFixed(6)}, ${location.lon.toFixed(6)}`;
+  }
+  if (incidentIsActive) {
+    const incidentCoordinateInput = document.getElementById('incident-coordinates-input');
+    if (incidentCoordinateInput && (plumeLocationSelectionLocked || !parseGpsCoordinate(incidentCoordinateInput.value))) {
+      incidentCoordinateInput.value = `${location.lat.toFixed(6)}, ${location.lon.toFixed(6)}`;
+    }
   }
 
   const incident = getActiveIncident();
@@ -20155,7 +20174,20 @@ function applyReleaseRateCalculation() {
     duration.dispatchEvent(new Event('change', { bubbles: true }));
   }
   const workflow = document.getElementById('plume-release-rate-mode');
-  if (workflow) workflow.value = result.releaseRateMode === 'variable' ? 'variable' : 'fixed';
+  if (workflow) {
+    workflow.value = result.releaseRateMode === 'variable' ? 'variable' : 'fixed';
+    workflow.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const calculatedPhase = {
+    gas: 'Gas / vapor',
+    liquid: 'Liquid',
+    'two-phase': 'Two-phase',
+  }[document.getElementById('calc-release-phase')?.value || ''];
+  const releasePhase = document.getElementById('container-release-phase');
+  if (calculatedPhase && releasePhase) {
+    releasePhase.value = calculatedPhase;
+    releasePhase.dispatchEvent(new Event('change', { bubbles: true }));
+  }
   setText('calc-release-result', `Applied ${Number(result.lbPerMin).toLocaleString()} lb/min to Release rate. Plot Plume to update the model.`);
 }
 document.getElementById('plume-release-calculator')?.addEventListener('toggle', (event) => { if (event.target.open) prefillReleaseCalculator(); });
