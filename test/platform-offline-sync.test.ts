@@ -67,7 +67,15 @@ describe('durable incident outbox', () => {
     legacy.enqueue('legacy-incident');
     const migrated = context.EMERGENZSync.createTracker(storage, 'emergenz.incident-outbox.v2:default-org', 'emergenz.incident-outbox.v1');
     expect(migrated.batch().map((item: { id: string }) => item.id)).toEqual(['legacy-incident']);
-    expect(storage.getItem('emergenz.incident-outbox.v1')).toBeUndefined();
+    expect(storage.getItem('emergenz.incident-outbox.v1')).toBeTruthy();
+  });
+  it('can read multiple legacy queue scopes without deleting their durable data', () => {
+    const { context, storage } = trackerFixture();
+    const legacy = context.EMERGENZSync.createTracker(storage, 'legacy-source');
+    legacy.enqueue('legacy-incident');
+    const migrated = context.EMERGENZSync.createTracker(storage, 'new-scope', ['missing-scope', 'legacy-source']);
+    expect(migrated.batch().map((item: { id: string }) => item.id)).toEqual(['legacy-incident']);
+    expect(storage.getItem('legacy-source')).toBeTruthy();
   });
 });
 
@@ -77,7 +85,8 @@ describe('stuck unsynced-change cleanup', () => {
   const platform = readFileSync(new URL('../server/public/platform.js', import.meta.url), 'utf8');
   it('prunes only ids that are missing locally or deletion-marked, before every sync and restore', () => {
     expect(script).toMatch(/incidentOutbox\.prune\(\(id\) => localIds\.has\(id\) && !isIncidentDeletionMarked\(id\)\)/);
-    expect(script).toMatch(/!navigator\.onLine\) return;\n {2}pruneIncidentOutbox\(\);/);
+    expect(script).toContain('if (!navigator.onLine) {');
+    expect(script).toContain('pruneIncidentOutbox();');
     expect(script).toMatch(/incidentRestoreBusy = true;\n {2}pruneIncidentOutbox\(\);/);
   });
   it('Settings can sync on demand and Install Update syncs before deciding', () => {
@@ -93,6 +102,22 @@ describe('stuck unsynced-change cleanup', () => {
     expect(server).toContain('_syncUpdatedAt: _updatedAt');
     expect(server).toContain('canonicalIncidentContent(incomingContent)');
     expect(server).toContain('existing.status !== \'Deleted\' && canonicalIncoming');
+    expect(script).toContain('await restoreIncidentsFromBackend({ syncPending: false })');
+    expect(script).toContain('if (incidentOutbox.count() && syncPending) await syncIncidentsToBackend()');
+    expect(script).toContain('incidentSyncPromise');
+    expect(script).toContain('Synchronization failed:');
+    expect(script).toContain("'createdBy', 'lastSavedBy'");
+    expect(server).toContain("'createdBy', 'lastSavedBy'");
+    expect(script).toContain('if (sync) localIncidents.forEach((incident) => incidentOutbox.enqueue(incident.incidentId));');
+  });
+  it('scopes incident content and queues to organization plus authenticated user while preserving migrations', () => {
+    expect(script).toContain("const incidentStoragePrefix = 'hazmatiq_incidents.v3:'");
+    expect(script).toContain("const incidentOutboxPrefix = 'emergenz.incident-outbox.v3:'");
+    expect(script).toContain('function currentIncidentUserScope()');
+    expect(script).toContain('return `${currentIncidentOrganizationScope()}:${currentIncidentUserScope()}`;');
+    expect(script).toContain('function legacyIncidentOutboxKeys()');
+    expect(script).toContain('function canMigrateLegacyIncidentScope()');
+    expect(script).toContain('legacyIncidentScopeOwnerPrefix');
   });
 });
 

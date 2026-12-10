@@ -98,6 +98,15 @@ describe('single-agency account and shared incident safeguards', () => {
     const changed = await post({ incidents: [{ ...hydrated, incidentName: 'Unrelated local edit', _syncRevision: undefined }] });
     expect(changed.status).toBe(409);
   });
+  it('accepts a lost-response replay without treating server-owned audit metadata as a local edit', async () => {
+    const original = { incidentId: 'metadata-replay-fixture', status: 'Active', incidentName: 'Metadata replay', notes: { source: 'client' } };
+    expect((await post({ incidents: [original] })).status).toBe(200);
+    const replay = await post({ incidents: [{ ...original, _syncRevision: undefined, _syncMutation: 'replayed-after-response-loss' }] });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ accepted: [{ incidentId: original.incidentId, revision: 1 }], conflicts: [] });
+    const records = await (await app.request('/api/incidents', { headers: { Cookie: cookie } })).json() as { incidents: Array<Record<string, unknown>> };
+    expect(records.incidents.find((item) => item.incidentId === original.incidentId)).toMatchObject({ createdBy: credentials.username, lastSavedBy: { username: credentials.username }, preparedBySource: 'account-profile' });
+  });
   it('keeps joinable incident summaries tenant-scoped and grants full access only after approval', async () => {
     const ownerPassword = 'owner-join-test-password';
     const requesterPassword = 'requester-join-test-password';

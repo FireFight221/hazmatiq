@@ -1815,9 +1815,15 @@ const incidentContainerFieldIds = [
 const legacyIncidentsStorageKey = 'hazmatiq_incidents';
 const legacyIncidentDeletionMarkersStorageKey = 'hazmatiq_incident_deletion_markers';
 const legacyActiveIncidentIdStorageKey = 'hazmatiq_active_incident_id';
-const incidentStoragePrefix = 'hazmatiq_incidents.v2:';
-const incidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v2:';
-const activeIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
+const incidentStoragePrefix = 'hazmatiq_incidents.v3:';
+const incidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v3:';
+const activeIncidentIdPrefix = 'hazmatiq_active_incident_id.v3:';
+const legacyIncidentStoragePrefix = 'hazmatiq_incidents.v2:';
+const legacyIncidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v2:';
+const legacyActiveIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
+const legacyIncidentScopeOwnerPrefix = 'emergenz.legacy-incident-scope-owner.v1:';
+const incidentOutboxPrefix = 'emergenz.incident-outbox.v3:';
+const legacyIncidentOutboxPrefix = 'emergenz.incident-outbox.v2:';
 const incidentSnapshotDbName = 'hazmatiq_incident_snapshots';
 const incidentSnapshotStoreName = 'map_snapshots';
 const systemModeStorageKey = 'hazmatiq_system_mode';
@@ -1909,11 +1915,12 @@ const icsFormCatalog = [
 let incidentTimerInterval = null;
 let incidentSyncTimer = null;
 let incidentSyncBusy = false;
+let incidentSyncPromise = null;
 let incidentRestoreBusy = false;
 let volatileIncidentRecords = null;
 let incidentLocalSaveFailed = false;
-let incidentStorageScope = 'default-org';
-let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, 'emergenz.incident-outbox.v1');
+let incidentStorageScope = 'default-org:anonymous';
+let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `${incidentOutboxPrefix}${incidentStorageScope}`, ['emergenz.incident-outbox.v1']);
 let incidentConflicts = [];
 
 // The dashboard summary reads the scoped incident pointer. Initialize it
@@ -1926,24 +1933,58 @@ function normalizeIncidentScope(value) {
   const normalized = String(value || 'default-org').trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').slice(0, 120);
   return normalized || 'default-org';
 }
-function currentIncidentScope() {
+function currentIncidentOrganizationScope() {
   return normalizeIncidentScope(window.EMERGENZPlatform?.user?.()?.organizationId || 'default-org');
+}
+function currentIncidentUserScope() {
+  const account = window.EMERGENZPlatform?.user?.();
+  return normalizeIncidentScope(account?.userId || account?.username || 'anonymous');
+}
+function currentIncidentScope() {
+  return `${currentIncidentOrganizationScope()}:${currentIncidentUserScope()}`;
 }
 function incidentStorageKey() { return `${incidentStoragePrefix}${incidentStorageScope}`; }
 function incidentDeletionMarkersStorageKey() { return `${incidentDeletionMarkersPrefix}${incidentStorageScope}`; }
 function activeIncidentIdStorageKey() { return `${activeIncidentIdPrefix}${incidentStorageScope}`; }
 function incidentSnapshotKey(incidentId) { return `${incidentStorageScope}:${incidentId}`; }
-function migrateLegacyIncidentStorage() {
-  if (incidentStorageScope !== 'default-org') return;
+function legacyIncidentScopeOwnerKey() { return `${legacyIncidentScopeOwnerPrefix}${currentIncidentOrganizationScope()}`; }
+function legacyIncidentScopeOwner() {
   try {
-    if (!window.localStorage.getItem(incidentStorageKey()) && window.localStorage.getItem(legacyIncidentsStorageKey)) {
-      window.localStorage.setItem(incidentStorageKey(), window.localStorage.getItem(legacyIncidentsStorageKey));
-    }
-    if (!window.localStorage.getItem(incidentDeletionMarkersStorageKey()) && window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey)) {
-      window.localStorage.setItem(incidentDeletionMarkersStorageKey(), window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey));
-    }
-    if (!window.localStorage.getItem(activeIncidentIdStorageKey()) && window.localStorage.getItem(legacyActiveIncidentIdStorageKey)) {
-      window.localStorage.setItem(activeIncidentIdStorageKey(), window.localStorage.getItem(legacyActiveIncidentIdStorageKey));
+    const owner = window.localStorage.getItem(legacyIncidentScopeOwnerKey());
+    return owner ? normalizeIncidentScope(owner) : '';
+  } catch { return ''; }
+}
+function canMigrateLegacyIncidentScope() {
+  const owner = legacyIncidentScopeOwner();
+  return !owner || owner === currentIncidentUserScope();
+}
+function legacyIncidentKeys(targetPrefix, legacyPrefix, legacyKey) {
+  if (!canMigrateLegacyIncidentScope()) return [];
+  const organization = currentIncidentOrganizationScope();
+  return [`${legacyPrefix}${organization}`, `${targetPrefix}${organization}:anonymous`, legacyKey].filter(Boolean);
+}
+function legacyIncidentOutboxKeys() {
+  if (!canMigrateLegacyIncidentScope()) return [];
+  const organization = currentIncidentOrganizationScope();
+  const keys = [`${legacyIncidentOutboxPrefix}${organization}`, `${incidentOutboxPrefix}${organization}:anonymous`];
+  if (organization === 'default-org') keys.push('emergenz.incident-outbox.v1');
+  return keys;
+}
+function migrateLegacyIncidentStorage() {
+  try {
+    const copyFirst = (target, candidates) => {
+      if (window.localStorage.getItem(target)) return;
+      const source = candidates.map((key) => window.localStorage.getItem(key)).find(Boolean);
+      if (source) { window.localStorage.setItem(target, source); return true; }
+      return false;
+    };
+    const migrated = [
+      copyFirst(incidentStorageKey(), legacyIncidentKeys(incidentStoragePrefix, legacyIncidentStoragePrefix, legacyIncidentsStorageKey)),
+      copyFirst(incidentDeletionMarkersStorageKey(), legacyIncidentKeys(incidentDeletionMarkersPrefix, legacyIncidentDeletionMarkersPrefix, legacyIncidentDeletionMarkersStorageKey)),
+      copyFirst(activeIncidentIdStorageKey(), legacyIncidentKeys(activeIncidentIdPrefix, legacyActiveIncidentIdPrefix, legacyActiveIncidentIdStorageKey)),
+    ].some(Boolean) || legacyIncidentOutboxKeys().some((key) => window.localStorage.getItem(key));
+    if (migrated && currentIncidentUserScope() !== 'anonymous' && !legacyIncidentScopeOwner()) {
+      window.localStorage.setItem(legacyIncidentScopeOwnerKey(), currentIncidentUserScope());
     }
   } catch { /* private mode or storage unavailable */ }
 }
@@ -1951,7 +1992,7 @@ function switchIncidentStorageScope(scope) {
   const nextScope = normalizeIncidentScope(scope);
   if (nextScope === incidentStorageScope) return false;
   incidentStorageScope = nextScope;
-  incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, incidentStorageScope === 'default-org' ? 'emergenz.incident-outbox.v1' : '');
+  incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `${incidentOutboxPrefix}${incidentStorageScope}`, legacyIncidentOutboxKeys());
   volatileIncidentRecords = null;
   incidentConflicts = [];
   migrateLegacyIncidentStorage();
@@ -1976,11 +2017,18 @@ function pruneIncidentOutbox() {
 }
 window.EMERGENZSyncIncidentsNow = async () => {
   pruneIncidentOutbox();
-  await restoreIncidentsFromBackend();
-  if (incidentOutbox.count()) await syncIncidentsToBackend();
-  window.EMERGENZPlatform?.status(incidentConflicts.length ? 'Saved on this device · sync conflict needs review'
-    : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · all changes synced', navigator.onLine ? undefined : false);
-  return { pending: incidentOutbox.count(), conflicts: incidentConflicts.length };
+  const before = incidentOutbox.count();
+  showIncidentSyncStatus(before ? `Preparing synchronization · ${before} pending change${before === 1 ? '' : 's'}` : 'Checking server persistence…');
+  await restoreIncidentsFromBackend({ syncPending: false });
+  const result = incidentOutbox.count() ? await syncIncidentsToBackend() : { sent: 0, accepted: 0, conflicts: 0, failed: 0 };
+  const pending = incidentOutbox.count();
+  if (!result?.error) {
+    window.EMERGENZPlatform?.status(incidentConflicts.length
+      ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${incidentConflicts.length} conflict${incidentConflicts.length === 1 ? '' : 's'} need review`
+      : pending ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${pending} still pending`
+        : `Synchronization complete · ${result?.accepted || before || 0} change${(result?.accepted || before || 0) === 1 ? '' : 's'} confirmed on server`, navigator.onLine ? undefined : false);
+  }
+  return { ...result, pending, conflicts: incidentConflicts.length };
 };
 function showIncidentSyncStatus(message, connection) {
   window.EMERGENZPlatform?.status(message, connection);
@@ -2210,7 +2258,11 @@ function writeIncidents(incidents, { sync = true } = {}) {
     });
   } catch (error) {
     savedLocally = false;
-    localIncidents.forEach((incident) => incidentOutbox.enqueue(incident.incidentId));
+    // A failed local write is queueable only when this call represents a new
+    // client mutation. Server hydration and post-acknowledgement revision
+    // writes use sync:false; re-enqueuing those records would recreate a
+    // successfully acknowledged queue after localStorage quota is exhausted.
+    if (sync) localIncidents.forEach((incident) => incidentOutbox.enqueue(incident.incidentId));
     if (!isQuotaExceededError(error)) console.warn('Incident records could not be saved locally.', error);
     setIncidentStatus('Local storage is full. Existing incident records were preserved; this update remains available in memory and will retry backend sync.');
   }
@@ -2226,44 +2278,69 @@ function writeIncidents(incidents, { sync = true } = {}) {
 }
 
 async function syncIncidentsToBackend() {
-  if (incidentSyncBusy || !navigator.onLine) return;
+  if (!navigator.onLine) {
+    const error = 'The device is offline. Reconnect and retry synchronization.';
+    showIncidentSyncStatus(`${error} ${incidentOutbox.count()} change${incidentOutbox.count() === 1 ? '' : 's'} remain queued.`, false);
+    return { sent: 0, accepted: 0, conflicts: 0, failed: incidentOutbox.count(), error };
+  }
+  if (incidentSyncPromise) return incidentSyncPromise;
   pruneIncidentOutbox();
   const batch = incidentOutbox.batch().filter((item) => !isIncidentDeletionMarked(item.id) && !incidentConflicts.some((conflict) => conflict.incidentId === item.id));
-  if (!batch.length) return;
-  incidentSyncBusy = true;
-  try {
-    const local = new Map(readIncidents().map((item) => [item.incidentId, item]));
-    const incidents = await Promise.all(batch.filter((item) => local.has(item.id)).map(async (item) => {
-      const incident = local.get(item.id);
-      const image = !incident.plumeMapImage && incident.plumeMapImageRef ? await readIncidentMapSnapshot(incident.plumeMapImageRef) : '';
-      return { ...incident, ...(image ? { plumeMapImage: image } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
-    }));
-    const response = await fetch('/api/incidents', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ incidents }), signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok && response.status !== 409) throw new Error(`Server sync unavailable (${response.status})`);
-    const result = await response.json();
-    const acceptedRevisions = new Map();
-    for (const accepted of result.accepted || []) {
-      const sent = batch.find((item) => item.id === accepted.incidentId);
-      if (sent) {
-        incidentOutbox.acknowledge(sent.id, sent.mutation, accepted.revision);
-        acceptedRevisions.set(sent.id, accepted.revision);
+  if (!batch.length) return { sent: 0, accepted: 0, conflicts: incidentConflicts.length, failed: 0 };
+  incidentSyncPromise = (async () => {
+    incidentSyncBusy = true;
+    showIncidentSyncStatus(`Syncing ${batch.length} incident change${batch.length === 1 ? '' : 's'}…`, undefined);
+    try {
+      const local = new Map(readIncidents().map((item) => [item.incidentId, item]));
+      const incidents = await Promise.all(batch.filter((item) => local.has(item.id)).map(async (item) => {
+        const incident = local.get(item.id);
+        const image = !incident.plumeMapImage && incident.plumeMapImageRef ? await readIncidentMapSnapshot(incident.plumeMapImageRef) : '';
+        return { ...incident, ...(image ? { plumeMapImage: image } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
+      }));
+      const response = await fetch('/api/incidents', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ incidents }), signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok && response.status !== 409) throw new Error(`Server sync unavailable (${response.status})`);
+      const result = await response.json();
+      const acceptedRevisions = new Map();
+      for (const accepted of result.accepted || []) {
+        const sent = batch.find((item) => item.id === accepted.incidentId);
+        const revision = Number(accepted.revision);
+        if (sent && Number.isFinite(revision)) {
+          // The server acknowledgement is the commit point. Queue removal and
+          // local revision updates happen only after this response is parsed.
+          incidentOutbox.acknowledge(sent.id, sent.mutation, revision);
+          acceptedRevisions.set(sent.id, revision);
+        }
       }
+      if (acceptedRevisions.size && typeof writeIncidents === 'function') {
+        const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
+          ? { ...incident, _syncRevision: acceptedRevisions.get(incident.incidentId) }
+          : incident);
+        writeIncidents(acknowledged, { sync: false });
+      }
+      showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
+      const conflicts = incidentConflicts.length;
+      const pending = incidentOutbox.count();
+      showIncidentSyncStatus(conflicts
+        ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${conflicts} conflict${conflicts === 1 ? '' : 's'} need review`
+        : pending
+          ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${pending} still pending`
+          : `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · server confirmed`, true);
+      return { sent: incidents.length, accepted: acceptedRevisions.size, conflicts, failed: 0 };
+    } catch (error) {
+      const detail = error?.name === 'AbortError' ? 'The server did not respond in time.' : (error?.message || 'The server rejected the request.');
+      const pending = incidentOutbox.count();
+      const message = `Synchronization failed: ${detail} ${pending} change${pending === 1 ? '' : 's'} remain queued. Reconnect or retry; no queued data was discarded.`;
+      showIncidentSyncStatus(message, false);
+      console.warn('Incident changes remain queued on this device.', error);
+      return { sent: batch.length, accepted: 0, conflicts: 0, failed: pending, error: message };
+    } finally {
+      incidentSyncBusy = false;
     }
-    if (acceptedRevisions.size && typeof writeIncidents === 'function') {
-      const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
-        ? { ...incident, _syncRevision: acceptedRevisions.get(incident.incidentId) }
-        : incident);
-      writeIncidents(acknowledged, { sync: false });
-    }
-    showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
-    showIncidentSyncStatus(incidentConflicts.length ? 'Saved on this device · sync conflict needs review' : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Saved to server', true);
-  } catch (error) {
-    showIncidentSyncStatus(`${incidentLocalSaveFailed ? 'Local save failed — keep this tab open' : 'Saved on this device'} · ${incidentOutbox.count()} pending sync`, false);
-    console.warn('Incident changes remain queued on this device.', error);
-  } finally { incidentSyncBusy = false; }
+  })();
+  try { return await incidentSyncPromise; } finally { incidentSyncPromise = null; }
 }
 
 function incidentModifiedAt(incident) {
@@ -2273,18 +2350,29 @@ function incidentModifiedAt(incident) {
 function incidentSyncComparable(value) {
   if (Array.isArray(value)) return value.map(incidentSyncComparable);
   if (!value || typeof value !== 'object') return value;
-  return Object.keys(value).filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key)).sort().reduce((result, key) => {
-    result[key] = incidentSyncComparable(value[key]);
-    return result;
+  const source = value;
+  const result = Object.keys(source).filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt', 'createdBy', 'lastSavedBy'].includes(key)).sort().reduce((target, key) => {
+    target[key] = incidentSyncComparable(source[key]);
+    return target;
   }, {});
+  if (source.preparedBySource === 'account-profile') {
+    delete result.preparedBy;
+    delete result.preparedByUserId;
+    delete result.preparedBySource;
+  }
+  return result;
 }
 
 function incidentContentMatches(left, right) {
   return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
 }
 
-async function restoreIncidentsFromBackend() {
-  if (incidentRestoreBusy || incidentSyncBusy || !navigator.onLine) return;
+async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
+  if (incidentRestoreBusy || !navigator.onLine) return;
+  if (incidentSyncBusy) {
+    if (incidentSyncPromise) await incidentSyncPromise;
+    return;
+  }
   incidentRestoreBusy = true;
   pruneIncidentOutbox();
   try {
@@ -2332,7 +2420,7 @@ async function restoreIncidentsFromBackend() {
     }
     pruneIncidentOutbox();
     showIncidentSyncStatus(incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · server records available', true);
-    if (incidentOutbox.count()) void syncIncidentsToBackend();
+    if (incidentOutbox.count() && syncPending) await syncIncidentsToBackend();
   } catch (error) {
     showIncidentSyncStatus(`Saved on this device${incidentOutbox.count() ? ` · ${incidentOutbox.count()} pending sync` : ''} · server unavailable`, false);
     console.warn('Using this device’s saved incident records.', error);

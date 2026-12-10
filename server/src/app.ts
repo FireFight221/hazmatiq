@@ -88,13 +88,22 @@ function numericValue(value: unknown): number | null {
 function canonicalIncidentContent(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalIncidentContent);
   if (!value || typeof value !== "object") return value;
-  return Object.keys(value as Record<string, unknown>)
-    .filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key))
+  const source = value as Record<string, unknown>;
+  const result = Object.keys(source)
+    .filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt', 'createdBy', 'lastSavedBy'].includes(key))
     .sort()
-    .reduce<Record<string, unknown>>((result, key) => {
-      result[key] = canonicalIncidentContent((value as Record<string, unknown>)[key]);
-      return result;
+    .reduce<Record<string, unknown>>((target, key) => {
+      target[key] = canonicalIncidentContent(source[key]);
+      return target;
     }, {});
+  // These fields are added by the server only when the client did not supply
+  // preparedBy. They are provenance metadata, not a second client mutation.
+  if (source.preparedBySource === 'account-profile') {
+    delete result.preparedBy;
+    delete result.preparedByUserId;
+    delete result.preparedBySource;
+  }
+  return result;
 }
 
 type CanonicalChemicalRow = typeof schema.chemicals.$inferSelect;

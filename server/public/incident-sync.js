@@ -5,9 +5,9 @@
     let state;
     try {
       const current = storage.getItem(key);
-      const legacy = !current && legacyKey ? storage.getItem(legacyKey) : null;
+      const legacyKeys = Array.isArray(legacyKey) ? legacyKey : [legacyKey];
+      const legacy = !current ? legacyKeys.filter(Boolean).map((candidate) => storage.getItem(candidate)).find(Boolean) : null;
       state = JSON.parse(current || legacy || '{}');
-      if (!current && legacy && legacyKey) storage.removeItem(legacyKey);
     } catch { state = {}; }
     if (!state || typeof state !== 'object' || Array.isArray(state)) state = {};
     state.pending = Object.assign(Object.create(null), state.pending || {});
