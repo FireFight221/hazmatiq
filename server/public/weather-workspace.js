@@ -866,7 +866,7 @@
       createdAt,
       createdBy: 'Weather Intelligence',
       weatherLocation: weatherLocation ? { lat: weatherLocation.lat, lon: weatherLocation.lon, displayAddress: weatherLocation.displayAddress, source: weatherLocation.source } : null,
-      currentConditions: current ? { temperatureF: current.temperatureF, feelsLikeF: current.feelsLikeF, humidity: current.rh, pressureInHg: current.pressureInHg, windFromDeg, windToDeg: Number.isFinite(Number(windFromDeg)) ? (Number(windFromDeg) + 180) % 360 : null, windSpeedMph: current.windSpeedMph, gustMph: current.gustMph, visibilityMi: current.visibilityMiles, precipitation: current.precipitationIn, dewPointF: current.dewPointF, source: current.station || current.source, observedAt: current.observedAt } : null,
+      currentConditions: current ? { temperatureF: current.temperatureF, feelsLikeF: current.feelsLikeF, humidity: current.rh, pressureInHg: current.pressureInHg, windFromDeg, windToDeg: Number.isFinite(Number(windFromDeg)) ? (Number(windFromDeg) + 180) % 360 : null, windSpeedMph: current.windSpeedMph, gustMph: current.gustMph, visibilityMi: current.visibilityMiles, precipitation: current.precipitationIn, dewPointF: current.dewPointF, conditions: current.description || current.conditions || '', atmosphericConditions: current.description || current.conditions || '', precipitationConditions: Number(current.precipitationIn) > 0 ? `Observed precipitation ${current.precipitationIn} in` : 'No current precipitation reported', source: current.station || current.source, observedAt: current.observedAt } : null,
       operationalImpacts: impacts.slice(0, 5).map(({ id, category, severity, title, summary, values, source }) => ({ id, category, severity, title, summary, values, source })),
       activeAlerts: weatherAlerts.slice(0, 5).map((alert) => ({ id: alert.id, event: alert.properties?.event || 'Weather alert', severity: alert.properties?.severity || '', area: alert.properties?.areaDesc || '', sent: alert.properties?.sent || null, expires: alert.properties?.expires || null })),
       forecastSummary: forecastWindow,
@@ -877,22 +877,88 @@
     };
   }
 
-  function sendWeatherAssessmentToCommand() {
+  function weatherBriefDedupeKey(record) {
+    const current = record.currentConditions || {};
+    const location = record.weatherLocation || {};
+    return [record.incidentId, record.observationTime || current.observedAt || '', current.source || '', location.lat ?? '', location.lon ?? '', current.temperatureF ?? '', current.humidity ?? '', current.windSpeedMph ?? '', current.windFromDeg ?? '', current.gustMph ?? '', current.precipitation ?? ''].join('|');
+  }
+
+  function localWeatherObservation(record, submittedBy = { displayName: 'Local operator', username: 'local-user' }) {
+    const current = record.currentConditions || {};
+    return {
+      id: record.id,
+      briefId: record.id,
+      dedupeKey: record.dedupeKey,
+      observedAt: record.observationTime || current.observedAt || record.createdAt,
+      submittedAt: record.submittedAt || record.createdAt,
+      temperatureF: current.temperatureF ?? null,
+      windSpeedMph: current.windSpeedMph ?? null,
+      windDirDeg: current.windFromDeg ?? null,
+      gustMph: current.gustMph ?? null,
+      rh: current.humidity ?? null,
+      pressureInHg: current.pressureInHg ?? null,
+      precipitationIn: current.precipitation ?? null,
+      atmosphericConditions: current.atmosphericConditions || current.conditions || '',
+      precipitationConditions: current.precipitationConditions || '',
+      visibilityMi: current.visibilityMi ?? null,
+      alerts: record.activeAlerts || [],
+      operationalImpacts: record.operationalImpacts || [],
+      source: (record.sourceSummary || []).join(' / ') || current.source || 'Weather source unavailable',
+      sourceSummary: record.sourceSummary || [],
+      submittedBy,
+    };
+  }
+
+  function appendLocalWeatherBrief(incident, record, deliveryStatus = 'pending-offline') {
+    const account = window.EMERGENZPlatform?.user?.();
+    const submittedBy = { displayName: account?.displayName || 'Local operator', username: account?.username || 'local-user' };
+    const briefs = Array.isArray(incident.weatherBriefs) ? incident.weatherBriefs : [];
+    const observations = Array.isArray(incident.weatherObservations) ? incident.weatherObservations : [];
+    if (briefs.some((brief) => brief.dedupeKey === record.dedupeKey)) return incident;
+    const confirmedRecord = { ...record, submittedBy, submittedAt: record.createdAt, deliveryStatus };
+    const observation = localWeatherObservation(confirmedRecord, submittedBy);
+    const notes = Array.isArray(incident.incidentNotes) ? incident.incidentNotes : [];
+    const next = { ...incident, incidentNotes: [...notes, { createdAt: record.createdAt, text: `WEATHER BRIEF · ${new Date(record.createdAt).toLocaleString()}\nSource: ${observation.source}`, source: 'Weather Intelligence', weatherBriefId: record.id, submittedBy }], weatherBriefs: [...briefs, confirmedRecord], weatherObservations: [...observations, observation].sort((left, right) => Date.parse(left.observedAt || '') - Date.parse(right.observedAt || '')), latestCommandWeatherBrief: confirmedRecord, updatedAt: record.createdAt };
+    return next;
+  }
+
+  async function sendWeatherAssessmentToCommand() {
     const api = window.HazMatIQ?.incidentCommandLegacy;
     const incident = api?.getActiveIncident?.();
     const status = document.getElementById('weather-send-status');
-    if (!incident || !weatherConditionState?.current) { if (status) status.textContent = 'No active incident or current weather assessment is available.'; return; }
+    if (!incident || incident.status !== 'Active' || incident.initialized === false || incident.training === true || incident.exercise === true || (!incident.startedAt && incident.initialized !== true)) { if (status) status.textContent = 'No valid active incident is available. Start or select an initialized incident before sending weather to Command.'; return; }
+    if (!weatherConditionState?.current) { if (status) status.textContent = 'A current weather assessment is not available. Refresh Weather and try again.'; return; }
     const record = buildWeatherAssessmentRecord();
-    const top = record.operationalImpacts[0];
-    const text = [`WEATHER BRIEF · ${new Date(record.createdAt).toLocaleTimeString()}`, `Wind from ${number(record.currentConditions.windFromDeg, 0, '°')} at ${number(record.currentConditions.windSpeedMph, 0, ' mph')} · Gust ${number(record.currentConditions.gustMph, 0, ' mph')}`, top?.title ? `${top.title}: ${top.summary}` : 'No significant operational weather impacts identified.', `Source: ${record.sourceSummary.join(' / ') || 'Weather source unavailable'}`].join('\n');
-    const notes = Array.isArray(incident.incidentNotes) ? incident.incidentNotes : [];
-    const briefs = Array.isArray(incident.weatherBriefs) ? incident.weatherBriefs : [];
-    const next = { ...incident, incidentNotes: [...notes, { createdAt: record.createdAt, text, source: 'Weather Intelligence', weatherBriefId: record.id }], weatherBriefs: [...briefs, record], latestCommandWeatherBrief: record, updatedAt: record.createdAt };
-    const incidents = api.readIncidents?.() || [];
-    api.writeIncidents?.(incidents.map((item) => item.incidentId === incident.incidentId ? next : item));
-    api.renderIncidentCommandDashboard?.();
-    window.dispatchEvent(new CustomEvent('hazmatiq:weather-brief-received', { detail: { brief: record, incident: next } }));
-    if (status) status.textContent = `Weather assessment sent to ${incident.incidentName || 'the active incident'}.`;
+    record.dedupeKey = weatherBriefDedupeKey(record);
+    if (status) status.textContent = navigator.onLine ? 'Sending weather assessment to Command…' : 'Offline: saving weather assessment on this device for delivery when connected…';
+    if (!navigator.onLine) {
+      const next = appendLocalWeatherBrief(incident, record);
+      const incidents = api.readIncidents?.() || [];
+      api.writeIncidents?.(incidents.map((item) => item.incidentId === incident.incidentId ? next : item));
+      api.renderIncidentCommandDashboard?.();
+      window.dispatchEvent(new CustomEvent('hazmatiq:weather-brief-received', { detail: { brief: next.latestCommandWeatherBrief, incident: next, pending: true } }));
+      if (status) status.textContent = 'Saved on this device · pending delivery to Command when the connection returns.';
+      return;
+    }
+    try {
+      const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/weather-briefs`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(typeof platformCsrfHeader === 'function' ? platformCsrfHeader() : {}) }, body: JSON.stringify({ brief: record }), signal: AbortSignal.timeout(15000) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Command did not accept the weather assessment.');
+      const persisted = data.incident || appendLocalWeatherBrief(incident, record, 'confirmed');
+      const incidents = api.readIncidents?.() || [];
+      api.writeIncidents?.(incidents.map((item) => item.incidentId === incident.incidentId ? persisted : item), { sync: false });
+      api.renderIncidentCommandDashboard?.();
+      window.dispatchEvent(new CustomEvent('hazmatiq:weather-brief-received', { detail: { brief: data.brief || persisted.latestCommandWeatherBrief, incident: persisted, confirmed: true, duplicate: data.duplicate === true } }));
+      if (status) status.textContent = data.duplicate ? `Weather assessment already delivered to ${incident.incidentName || 'Command'}; no duplicate was created.` : `Weather assessment delivered to ${incident.incidentName || 'the active incident'} and saved in the Command Weather Log.`;
+    } catch (error) {
+      if (!/network|fetch|timeout|failed to fetch/i.test(String(error?.message || '')) && navigator.onLine) { if (status) status.textContent = error?.message || 'Weather assessment could not be delivered. No incident data was changed.'; return; }
+      const next = appendLocalWeatherBrief(incident, record);
+      const incidents = api.readIncidents?.() || [];
+      api.writeIncidents?.(incidents.map((item) => item.incidentId === incident.incidentId ? next : item));
+      api.renderIncidentCommandDashboard?.();
+      window.dispatchEvent(new CustomEvent('hazmatiq:weather-brief-received', { detail: { brief: next.latestCommandWeatherBrief, incident: next, pending: true } }));
+      if (status) status.textContent = 'Saved on this device · Command delivery is pending. Retry Sync Now after reconnecting.';
+    }
   }
 
   function renderWeatherState(state) { weatherConditionState = state; renderConditions(state); renderForecast(state); renderOperationalImpacts(state); renderWindOverlay(); writeText('weather-forecast-service-status', state?.openMeteo?.forecast?.length ? 'Available' : 'Unavailable'); }

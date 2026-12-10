@@ -98,6 +98,41 @@ describe('single-agency account and shared incident safeguards', () => {
     const changed = await post({ incidents: [{ ...hydrated, incidentName: 'Unrelated local edit', _syncRevision: undefined }] });
     expect(changed.status).toBe(409);
   });
+  it('accepts a lost-response replay without treating server-owned audit metadata as a local edit', async () => {
+    const original = { incidentId: 'metadata-replay-fixture', status: 'Active', incidentName: 'Metadata replay', notes: { source: 'client' } };
+    expect((await post({ incidents: [original] })).status).toBe(200);
+    const replay = await post({ incidents: [{ ...original, _syncRevision: undefined, _syncMutation: 'replayed-after-response-loss' }] });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ accepted: [{ incidentId: original.incidentId, revision: 1 }], conflicts: [] });
+    const records = await (await app.request('/api/incidents', { headers: { Cookie: cookie } })).json() as { incidents: Array<Record<string, unknown>> };
+    expect(records.incidents.find((item) => item.incidentId === original.incidentId)).toMatchObject({ createdBy: credentials.username, lastSavedBy: { username: credentials.username }, preparedBySource: 'account-profile' });
+  });
+  it('persists idempotent weather briefs into the incident weather log and rejects uninitialized targets', async () => {
+    const incidentId = 'weather-handoff-fixture';
+    const startedAt = '2026-12-10T12:00:00.000Z';
+    expect((await post({ incidents: [{ incidentId, incidentName: 'Weather Handoff', status: 'Active', startedAt, address: '1 Command Way' }] })).status).toBe(200);
+    const brief = {
+      id: 'weather-brief-retry-fixture', incidentId, observationTime: '2026-12-10T12:05:00.000Z',
+      currentConditions: { temperatureF: 71, humidity: 64, pressureInHg: 30.01, windFromDeg: 225, windSpeedMph: 12, gustMph: 19, precipitation: 0, conditions: 'Clear', source: 'Open-Meteo' },
+      operationalImpacts: [{ title: 'Wind review', summary: 'Secure loose materials.' }], activeAlerts: [{ event: 'Wind Advisory' }], sourceSummary: ['Open-Meteo forecast'],
+    };
+    const send = () => app.request(`/api/incidents/${incidentId}/weather-briefs`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie, 'X-EMERGENZ-CSRF': csrf }, body: JSON.stringify({ brief }) });
+    const first = await send();
+    expect(first.status).toBe(201);
+    expect(await first.json()).toMatchObject({ persisted: true, duplicate: false, revision: 2, incident: { weatherObservations: [{ observedAt: brief.observationTime, temperatureF: 71, windDirDeg: 225, gustMph: 19, submittedBy: { username: credentials.username } }] } });
+    const retry = await send();
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ duplicate: true, revision: 2 });
+    const stored = await app.request('/api/incidents', { headers: { Cookie: cookie } });
+    const record = (await stored.json() as { incidents: Array<Record<string, unknown>> }).incidents.find((item) => item.incidentId === incidentId)!;
+    expect(record.weatherObservations).toHaveLength(1);
+    expect(record.latestCommandWeatherBrief).toMatchObject({ id: brief.id, deliveryStatus: 'confirmed' });
+
+    const draftId = 'weather-handoff-draft-fixture';
+    expect((await post({ incidents: [{ incidentId: draftId, incidentName: 'New Incident', status: 'Active', initialized: false }] })).status).toBe(200);
+    const blocked = await app.request(`/api/incidents/${draftId}/weather-briefs`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie, 'X-EMERGENZ-CSRF': csrf }, body: JSON.stringify({ brief: { ...brief, id: 'weather-brief-draft', incidentId: draftId } }) });
+    expect(blocked.status).toBe(409);
+  });
   it('keeps joinable incident summaries tenant-scoped and grants full access only after approval', async () => {
     const ownerPassword = 'owner-join-test-password';
     const requesterPassword = 'requester-join-test-password';

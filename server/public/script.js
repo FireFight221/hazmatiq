@@ -30,171 +30,7 @@ const notificationDrawerBody = document.getElementById('notification-drawer-body
 const notificationDrawerClose = document.getElementById('notification-drawer-close');
 const commandReferencePanels = document.querySelectorAll('[data-command-reference]');
 const commandReferenceStack = document.querySelector('.command-reference-stack');
-const commandSmokeCanvas = document.getElementById('command-smoke-canvas');
 let plumeInitialIsolationToken = 0;
-
-function initializeCommandSmokeCanvas() {
-  if (!(commandSmokeCanvas instanceof HTMLCanvasElement)) return;
-  const context = commandSmokeCanvas.getContext('2d', { alpha: true, desynchronized: true });
-  if (!context) return;
-
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const billows = [];
-  let width = 0;
-  let height = 0;
-  let pixelRatio = 1;
-  let animationFrame = 0;
-  let lastFrame = 0;
-  let spawnCarry = 0;
-  let randomState = 0x4d495148;
-
-  const random = () => {
-    randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
-    return randomState / 4294967296;
-  };
-
-  function makeSmokeTexture(variant) {
-    const texture = document.createElement('canvas');
-    texture.width = 256;
-    texture.height = 256;
-    const textureContext = texture.getContext('2d');
-    if (!textureContext) return texture;
-    const center = 128;
-    const drawPuff = (x, y, radius, opacity) => {
-      const gradient = textureContext.createRadialGradient(x, y, radius * 0.06, x, y, radius);
-      gradient.addColorStop(0, `rgba(255, 255, 255, ${opacity})`);
-      gradient.addColorStop(0.38, `rgba(246, 250, 252, ${opacity * 0.94})`);
-      gradient.addColorStop(0.7, `rgba(222, 233, 240, ${opacity * 0.58})`);
-      gradient.addColorStop(0.9, `rgba(198, 216, 227, ${opacity * 0.18})`);
-      gradient.addColorStop(1, 'rgba(190, 211, 224, 0)');
-      textureContext.fillStyle = gradient;
-      textureContext.beginPath();
-      textureContext.arc(x, y, radius, 0, Math.PI * 2);
-      textureContext.fill();
-    };
-
-    drawPuff(center, center, 82, 0.78);
-    textureContext.globalCompositeOperation = 'screen';
-    for (let index = 0; index < 11; index += 1) {
-      const angle = random() * Math.PI * 2;
-      const distance = 18 + random() * 56;
-      const x = center + Math.cos(angle) * distance * (0.76 + variant * 0.04);
-      const y = center + Math.sin(angle) * distance * 0.72;
-      drawPuff(x, y, 34 + random() * 38, 0.3 + random() * 0.2);
-    }
-    return texture;
-  }
-
-  const smokeTextures = Array.from({ length: 4 }, (_, index) => makeSmokeTexture(index));
-
-  function createBillow(prefill = false) {
-    const life = 5.8 + random() * 2.8;
-    const age = prefill ? random() * life * 0.9 : 0;
-    return {
-      age,
-      life,
-      originX: width * (0.82 + (random() - 0.5) * 0.055),
-      originY: height * (0.98 + random() * 0.05),
-      startSize: Math.max(38, height * (0.14 + random() * 0.07)),
-      rise: height * (0.105 + random() * 0.045),
-      wind: width * (0.022 + random() * 0.018),
-      curl: Math.max(9, height * (0.035 + random() * 0.045)),
-      frequency: 0.72 + random() * 0.55,
-      phase: random() * Math.PI * 2,
-      rotation: (random() - 0.5) * 0.32,
-      spin: (random() - 0.5) * 0.035,
-      texture: smokeTextures[Math.floor(random() * smokeTextures.length)],
-      opacity: 0.34 + random() * 0.22,
-    };
-  }
-
-  function drawSmoke() {
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    context.clearRect(0, 0, width, height);
-    context.globalCompositeOperation = 'screen';
-    for (const billow of billows) {
-      const progress = Math.min(1, billow.age / billow.life);
-      const fadeIn = Math.min(1, progress / 0.08);
-      const fadeOut = Math.min(1, (1 - progress) / 0.24);
-      const alpha = billow.opacity * fadeIn * fadeOut;
-      if (alpha <= 0) continue;
-      const drawSize = billow.startSize * (1 + progress * 2.35);
-      const x = billow.originX
-        - billow.wind * billow.age
-        + Math.sin(billow.phase + billow.age * billow.frequency) * billow.curl;
-      const y = billow.originY - billow.rise * billow.age;
-      context.save();
-      context.globalAlpha = alpha;
-      context.translate(x, y);
-      context.rotate(billow.rotation + billow.spin * billow.age);
-      context.scale(1.18 + progress * 0.22, 0.9 + progress * 0.18);
-      context.drawImage(billow.texture, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
-      context.restore();
-    }
-    context.globalCompositeOperation = 'source-over';
-    context.globalAlpha = 1;
-  }
-
-  function resizeCanvas() {
-    const bounds = commandSmokeCanvas.getBoundingClientRect();
-    width = Math.max(1, bounds.width);
-    height = Math.max(1, bounds.height);
-    pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-    commandSmokeCanvas.width = Math.round(width * pixelRatio);
-    commandSmokeCanvas.height = Math.round(height * pixelRatio);
-    billows.length = 0;
-    const initialCount = reducedMotion.matches ? 18 : Math.min(38, Math.max(24, Math.round(width / 34)));
-    for (let index = 0; index < initialCount; index += 1) billows.push(createBillow(true));
-    drawSmoke();
-  }
-
-  function animate(timestamp) {
-    if (document.hidden || reducedMotion.matches) {
-      animationFrame = 0;
-      return;
-    }
-    const elapsed = Math.min(0.05, Math.max(0, (timestamp - lastFrame) / 1000 || 0));
-    lastFrame = timestamp;
-    spawnCarry += elapsed * Math.max(7.2, width / 145);
-    while (spawnCarry >= 1) {
-      billows.push(createBillow());
-      spawnCarry -= 1;
-    }
-    for (let index = billows.length - 1; index >= 0; index -= 1) {
-      const billow = billows[index];
-      billow.age += elapsed;
-      if (billow.age >= billow.life) billows.splice(index, 1);
-    }
-    drawSmoke();
-    animationFrame = window.requestAnimationFrame(animate);
-  }
-
-  function startAnimation() {
-    if (reducedMotion.matches) {
-      drawSmoke();
-      return;
-    }
-    if (!animationFrame) {
-      lastFrame = performance.now();
-      animationFrame = window.requestAnimationFrame(animate);
-    }
-  }
-
-  const resizeObserver = 'ResizeObserver' in window ? new ResizeObserver(resizeCanvas) : null;
-  resizeObserver?.observe(commandSmokeCanvas);
-  if (!resizeObserver) window.addEventListener('resize', resizeCanvas);
-  reducedMotion.addEventListener?.('change', () => {
-    if (animationFrame) window.cancelAnimationFrame(animationFrame);
-    animationFrame = 0;
-    resizeCanvas();
-    startAnimation();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) startAnimation();
-  });
-  resizeCanvas();
-  startAnimation();
-}
 
 function syncCommandReferenceScrollAreas() {
   commandReferencePanels.forEach((panel) => {
@@ -433,6 +269,10 @@ function acknowledgeWeatherBrief(briefId, incidentId) {
 
 function receiveWeatherBrief(brief) {
   if (!brief) return;
+  if (brief.id && notificationHistory.some((entry) => entry.type === 'WEATHER_BRIEF' && entry.briefId === brief.id)) {
+    renderCommandWeatherBrief(typeof getActiveIncident === 'function' ? getActiveIncident() : null);
+    return;
+  }
   const top = brief.operationalImpacts?.[0];
   const severity = weatherBriefSeverity(brief);
   const summary = top?.title ? `${top.title}${top.summary ? ` · ${top.summary}` : ''}` : 'Weather brief received for Command review.';
@@ -1815,9 +1655,15 @@ const incidentContainerFieldIds = [
 const legacyIncidentsStorageKey = 'hazmatiq_incidents';
 const legacyIncidentDeletionMarkersStorageKey = 'hazmatiq_incident_deletion_markers';
 const legacyActiveIncidentIdStorageKey = 'hazmatiq_active_incident_id';
-const incidentStoragePrefix = 'hazmatiq_incidents.v2:';
-const incidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v2:';
-const activeIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
+const incidentStoragePrefix = 'hazmatiq_incidents.v3:';
+const incidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v3:';
+const activeIncidentIdPrefix = 'hazmatiq_active_incident_id.v3:';
+const legacyIncidentStoragePrefix = 'hazmatiq_incidents.v2:';
+const legacyIncidentDeletionMarkersPrefix = 'hazmatiq_incident_deletion_markers.v2:';
+const legacyActiveIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
+const legacyIncidentScopeOwnerPrefix = 'emergenz.legacy-incident-scope-owner.v1:';
+const incidentOutboxPrefix = 'emergenz.incident-outbox.v3:';
+const legacyIncidentOutboxPrefix = 'emergenz.incident-outbox.v2:';
 const incidentSnapshotDbName = 'hazmatiq_incident_snapshots';
 const incidentSnapshotStoreName = 'map_snapshots';
 const systemModeStorageKey = 'hazmatiq_system_mode';
@@ -1909,11 +1755,12 @@ const icsFormCatalog = [
 let incidentTimerInterval = null;
 let incidentSyncTimer = null;
 let incidentSyncBusy = false;
+let incidentSyncPromise = null;
 let incidentRestoreBusy = false;
 let volatileIncidentRecords = null;
 let incidentLocalSaveFailed = false;
-let incidentStorageScope = 'default-org';
-let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, 'emergenz.incident-outbox.v1');
+let incidentStorageScope = 'default-org:anonymous';
+let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `${incidentOutboxPrefix}${incidentStorageScope}`, ['emergenz.incident-outbox.v1']);
 let incidentConflicts = [];
 
 // The dashboard summary reads the scoped incident pointer. Initialize it
@@ -1926,24 +1773,58 @@ function normalizeIncidentScope(value) {
   const normalized = String(value || 'default-org').trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').slice(0, 120);
   return normalized || 'default-org';
 }
-function currentIncidentScope() {
+function currentIncidentOrganizationScope() {
   return normalizeIncidentScope(window.EMERGENZPlatform?.user?.()?.organizationId || 'default-org');
+}
+function currentIncidentUserScope() {
+  const account = window.EMERGENZPlatform?.user?.();
+  return normalizeIncidentScope(account?.userId || account?.username || 'anonymous');
+}
+function currentIncidentScope() {
+  return `${currentIncidentOrganizationScope()}:${currentIncidentUserScope()}`;
 }
 function incidentStorageKey() { return `${incidentStoragePrefix}${incidentStorageScope}`; }
 function incidentDeletionMarkersStorageKey() { return `${incidentDeletionMarkersPrefix}${incidentStorageScope}`; }
 function activeIncidentIdStorageKey() { return `${activeIncidentIdPrefix}${incidentStorageScope}`; }
 function incidentSnapshotKey(incidentId) { return `${incidentStorageScope}:${incidentId}`; }
-function migrateLegacyIncidentStorage() {
-  if (incidentStorageScope !== 'default-org') return;
+function legacyIncidentScopeOwnerKey() { return `${legacyIncidentScopeOwnerPrefix}${currentIncidentOrganizationScope()}`; }
+function legacyIncidentScopeOwner() {
   try {
-    if (!window.localStorage.getItem(incidentStorageKey()) && window.localStorage.getItem(legacyIncidentsStorageKey)) {
-      window.localStorage.setItem(incidentStorageKey(), window.localStorage.getItem(legacyIncidentsStorageKey));
-    }
-    if (!window.localStorage.getItem(incidentDeletionMarkersStorageKey()) && window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey)) {
-      window.localStorage.setItem(incidentDeletionMarkersStorageKey(), window.localStorage.getItem(legacyIncidentDeletionMarkersStorageKey));
-    }
-    if (!window.localStorage.getItem(activeIncidentIdStorageKey()) && window.localStorage.getItem(legacyActiveIncidentIdStorageKey)) {
-      window.localStorage.setItem(activeIncidentIdStorageKey(), window.localStorage.getItem(legacyActiveIncidentIdStorageKey));
+    const owner = window.localStorage.getItem(legacyIncidentScopeOwnerKey());
+    return owner ? normalizeIncidentScope(owner) : '';
+  } catch { return ''; }
+}
+function canMigrateLegacyIncidentScope() {
+  const owner = legacyIncidentScopeOwner();
+  return !owner || owner === currentIncidentUserScope();
+}
+function legacyIncidentKeys(targetPrefix, legacyPrefix, legacyKey) {
+  if (!canMigrateLegacyIncidentScope()) return [];
+  const organization = currentIncidentOrganizationScope();
+  return [`${legacyPrefix}${organization}`, `${targetPrefix}${organization}:anonymous`, legacyKey].filter(Boolean);
+}
+function legacyIncidentOutboxKeys() {
+  if (!canMigrateLegacyIncidentScope()) return [];
+  const organization = currentIncidentOrganizationScope();
+  const keys = [`${legacyIncidentOutboxPrefix}${organization}`, `${incidentOutboxPrefix}${organization}:anonymous`];
+  if (organization === 'default-org') keys.push('emergenz.incident-outbox.v1');
+  return keys;
+}
+function migrateLegacyIncidentStorage() {
+  try {
+    const copyFirst = (target, candidates) => {
+      if (window.localStorage.getItem(target)) return;
+      const source = candidates.map((key) => window.localStorage.getItem(key)).find(Boolean);
+      if (source) { window.localStorage.setItem(target, source); return true; }
+      return false;
+    };
+    const migrated = [
+      copyFirst(incidentStorageKey(), legacyIncidentKeys(incidentStoragePrefix, legacyIncidentStoragePrefix, legacyIncidentsStorageKey)),
+      copyFirst(incidentDeletionMarkersStorageKey(), legacyIncidentKeys(incidentDeletionMarkersPrefix, legacyIncidentDeletionMarkersPrefix, legacyIncidentDeletionMarkersStorageKey)),
+      copyFirst(activeIncidentIdStorageKey(), legacyIncidentKeys(activeIncidentIdPrefix, legacyActiveIncidentIdPrefix, legacyActiveIncidentIdStorageKey)),
+    ].some(Boolean) || legacyIncidentOutboxKeys().some((key) => window.localStorage.getItem(key));
+    if (migrated && currentIncidentUserScope() !== 'anonymous' && !legacyIncidentScopeOwner()) {
+      window.localStorage.setItem(legacyIncidentScopeOwnerKey(), currentIncidentUserScope());
     }
   } catch { /* private mode or storage unavailable */ }
 }
@@ -1951,7 +1832,7 @@ function switchIncidentStorageScope(scope) {
   const nextScope = normalizeIncidentScope(scope);
   if (nextScope === incidentStorageScope) return false;
   incidentStorageScope = nextScope;
-  incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `emergenz.incident-outbox.v2:${incidentStorageScope}`, incidentStorageScope === 'default-org' ? 'emergenz.incident-outbox.v1' : '');
+  incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `${incidentOutboxPrefix}${incidentStorageScope}`, legacyIncidentOutboxKeys());
   volatileIncidentRecords = null;
   incidentConflicts = [];
   migrateLegacyIncidentStorage();
@@ -1976,11 +1857,18 @@ function pruneIncidentOutbox() {
 }
 window.EMERGENZSyncIncidentsNow = async () => {
   pruneIncidentOutbox();
-  await restoreIncidentsFromBackend();
-  if (incidentOutbox.count()) await syncIncidentsToBackend();
-  window.EMERGENZPlatform?.status(incidentConflicts.length ? 'Saved on this device · sync conflict needs review'
-    : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · all changes synced', navigator.onLine ? undefined : false);
-  return { pending: incidentOutbox.count(), conflicts: incidentConflicts.length };
+  const before = incidentOutbox.count();
+  showIncidentSyncStatus(before ? `Preparing synchronization · ${before} pending change${before === 1 ? '' : 's'}` : 'Checking server persistence…');
+  await restoreIncidentsFromBackend({ syncPending: false });
+  const result = incidentOutbox.count() ? await syncIncidentsToBackend() : { sent: 0, accepted: 0, conflicts: 0, failed: 0 };
+  const pending = incidentOutbox.count();
+  if (!result?.error) {
+    window.EMERGENZPlatform?.status(incidentConflicts.length
+      ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${incidentConflicts.length} conflict${incidentConflicts.length === 1 ? '' : 's'} need review`
+      : pending ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${pending} still pending`
+        : `Synchronization complete · ${result?.accepted || before || 0} change${(result?.accepted || before || 0) === 1 ? '' : 's'} confirmed on server`, navigator.onLine ? undefined : false);
+  }
+  return { ...result, pending, conflicts: incidentConflicts.length };
 };
 function showIncidentSyncStatus(message, connection) {
   window.EMERGENZPlatform?.status(message, connection);
@@ -2210,7 +2098,11 @@ function writeIncidents(incidents, { sync = true } = {}) {
     });
   } catch (error) {
     savedLocally = false;
-    localIncidents.forEach((incident) => incidentOutbox.enqueue(incident.incidentId));
+    // A failed local write is queueable only when this call represents a new
+    // client mutation. Server hydration and post-acknowledgement revision
+    // writes use sync:false; re-enqueuing those records would recreate a
+    // successfully acknowledged queue after localStorage quota is exhausted.
+    if (sync) localIncidents.forEach((incident) => incidentOutbox.enqueue(incident.incidentId));
     if (!isQuotaExceededError(error)) console.warn('Incident records could not be saved locally.', error);
     setIncidentStatus('Local storage is full. Existing incident records were preserved; this update remains available in memory and will retry backend sync.');
   }
@@ -2226,44 +2118,69 @@ function writeIncidents(incidents, { sync = true } = {}) {
 }
 
 async function syncIncidentsToBackend() {
-  if (incidentSyncBusy || !navigator.onLine) return;
+  if (!navigator.onLine) {
+    const error = 'The device is offline. Reconnect and retry synchronization.';
+    showIncidentSyncStatus(`${error} ${incidentOutbox.count()} change${incidentOutbox.count() === 1 ? '' : 's'} remain queued.`, false);
+    return { sent: 0, accepted: 0, conflicts: 0, failed: incidentOutbox.count(), error };
+  }
+  if (incidentSyncPromise) return incidentSyncPromise;
   pruneIncidentOutbox();
   const batch = incidentOutbox.batch().filter((item) => !isIncidentDeletionMarked(item.id) && !incidentConflicts.some((conflict) => conflict.incidentId === item.id));
-  if (!batch.length) return;
-  incidentSyncBusy = true;
-  try {
-    const local = new Map(readIncidents().map((item) => [item.incidentId, item]));
-    const incidents = await Promise.all(batch.filter((item) => local.has(item.id)).map(async (item) => {
-      const incident = local.get(item.id);
-      const image = !incident.plumeMapImage && incident.plumeMapImageRef ? await readIncidentMapSnapshot(incident.plumeMapImageRef) : '';
-      return { ...incident, ...(image ? { plumeMapImage: image } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
-    }));
-    const response = await fetch('/api/incidents', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ incidents }), signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok && response.status !== 409) throw new Error(`Server sync unavailable (${response.status})`);
-    const result = await response.json();
-    const acceptedRevisions = new Map();
-    for (const accepted of result.accepted || []) {
-      const sent = batch.find((item) => item.id === accepted.incidentId);
-      if (sent) {
-        incidentOutbox.acknowledge(sent.id, sent.mutation, accepted.revision);
-        acceptedRevisions.set(sent.id, accepted.revision);
+  if (!batch.length) return { sent: 0, accepted: 0, conflicts: incidentConflicts.length, failed: 0 };
+  incidentSyncPromise = (async () => {
+    incidentSyncBusy = true;
+    showIncidentSyncStatus(`Syncing ${batch.length} incident change${batch.length === 1 ? '' : 's'}…`, undefined);
+    try {
+      const local = new Map(readIncidents().map((item) => [item.incidentId, item]));
+      const incidents = await Promise.all(batch.filter((item) => local.has(item.id)).map(async (item) => {
+        const incident = local.get(item.id);
+        const image = !incident.plumeMapImage && incident.plumeMapImageRef ? await readIncidentMapSnapshot(incident.plumeMapImageRef) : '';
+        return { ...incident, ...(image ? { plumeMapImage: image } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
+      }));
+      const response = await fetch('/api/incidents', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ incidents }), signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok && response.status !== 409) throw new Error(`Server sync unavailable (${response.status})`);
+      const result = await response.json();
+      const acceptedRevisions = new Map();
+      for (const accepted of result.accepted || []) {
+        const sent = batch.find((item) => item.id === accepted.incidentId);
+        const revision = Number(accepted.revision);
+        if (sent && Number.isFinite(revision)) {
+          // The server acknowledgement is the commit point. Queue removal and
+          // local revision updates happen only after this response is parsed.
+          incidentOutbox.acknowledge(sent.id, sent.mutation, revision);
+          acceptedRevisions.set(sent.id, revision);
+        }
       }
+      if (acceptedRevisions.size && typeof writeIncidents === 'function') {
+        const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
+          ? { ...markConfirmedWeatherBriefs(incident), _syncRevision: acceptedRevisions.get(incident.incidentId) }
+          : incident);
+        writeIncidents(acknowledged, { sync: false });
+      }
+      showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
+      const conflicts = incidentConflicts.length;
+      const pending = incidentOutbox.count();
+      showIncidentSyncStatus(conflicts
+        ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${conflicts} conflict${conflicts === 1 ? '' : 's'} need review`
+        : pending
+          ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${pending} still pending`
+          : `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · server confirmed`, true);
+      return { sent: incidents.length, accepted: acceptedRevisions.size, conflicts, failed: 0 };
+    } catch (error) {
+      const detail = error?.name === 'AbortError' ? 'The server did not respond in time.' : (error?.message || 'The server rejected the request.');
+      const pending = incidentOutbox.count();
+      const message = `Synchronization failed: ${detail} ${pending} change${pending === 1 ? '' : 's'} remain queued. Reconnect or retry; no queued data was discarded.`;
+      showIncidentSyncStatus(message, false);
+      console.warn('Incident changes remain queued on this device.', error);
+      return { sent: batch.length, accepted: 0, conflicts: 0, failed: pending, error: message };
+    } finally {
+      incidentSyncBusy = false;
     }
-    if (acceptedRevisions.size && typeof writeIncidents === 'function') {
-      const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
-        ? { ...incident, _syncRevision: acceptedRevisions.get(incident.incidentId) }
-        : incident);
-      writeIncidents(acknowledged, { sync: false });
-    }
-    showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
-    showIncidentSyncStatus(incidentConflicts.length ? 'Saved on this device · sync conflict needs review' : incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Saved to server', true);
-  } catch (error) {
-    showIncidentSyncStatus(`${incidentLocalSaveFailed ? 'Local save failed — keep this tab open' : 'Saved on this device'} · ${incidentOutbox.count()} pending sync`, false);
-    console.warn('Incident changes remain queued on this device.', error);
-  } finally { incidentSyncBusy = false; }
+  })();
+  try { return await incidentSyncPromise; } finally { incidentSyncPromise = null; }
 }
 
 function incidentModifiedAt(incident) {
@@ -2273,18 +2190,38 @@ function incidentModifiedAt(incident) {
 function incidentSyncComparable(value) {
   if (Array.isArray(value)) return value.map(incidentSyncComparable);
   if (!value || typeof value !== 'object') return value;
-  return Object.keys(value).filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt'].includes(key)).sort().reduce((result, key) => {
-    result[key] = incidentSyncComparable(value[key]);
-    return result;
+  const source = value;
+  const result = Object.keys(source).filter((key) => !['_syncRevision', '_syncFingerprint', '_syncMutation', '_syncUpdatedAt', 'createdBy', 'lastSavedBy'].includes(key)).sort().reduce((target, key) => {
+    target[key] = incidentSyncComparable(source[key]);
+    return target;
   }, {});
+  if (source.preparedBySource === 'account-profile') {
+    delete result.preparedBy;
+    delete result.preparedByUserId;
+    delete result.preparedBySource;
+  }
+  return result;
 }
 
 function incidentContentMatches(left, right) {
   return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
 }
 
-async function restoreIncidentsFromBackend() {
-  if (incidentRestoreBusy || incidentSyncBusy || !navigator.onLine) return;
+function markConfirmedWeatherBriefs(incident) {
+  if (!Array.isArray(incident?.weatherBriefs)) return incident;
+  const weatherBriefs = incident.weatherBriefs.map((brief) => brief?.deliveryStatus === 'pending-offline' ? { ...brief, deliveryStatus: 'confirmed' } : brief);
+  const latestCommandWeatherBrief = incident.latestCommandWeatherBrief?.id
+    ? weatherBriefs.find((brief) => brief.id === incident.latestCommandWeatherBrief.id) || incident.latestCommandWeatherBrief
+    : incident.latestCommandWeatherBrief;
+  return { ...incident, weatherBriefs, latestCommandWeatherBrief };
+}
+
+async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
+  if (incidentRestoreBusy || !navigator.onLine) return;
+  if (incidentSyncBusy) {
+    if (incidentSyncPromise) await incidentSyncPromise;
+    return;
+  }
   incidentRestoreBusy = true;
   pruneIncidentOutbox();
   try {
@@ -2330,9 +2267,13 @@ async function restoreIncidentsFromBackend() {
       if (pointer && !getActiveIncident()) clearActiveIncidentState();
       if (!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')) renderIncidentLists();
     }
+    const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
+    const remoteActive = result.incidents.find((item) => item.incidentId === activeId);
+    if (remoteActive?.latestCommandWeatherBrief) receiveWeatherBrief(remoteActive.latestCommandWeatherBrief);
+    renderIncidentCommandDashboard?.();
     pruneIncidentOutbox();
     showIncidentSyncStatus(incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · server records available', true);
-    if (incidentOutbox.count()) void syncIncidentsToBackend();
+    if (incidentOutbox.count() && syncPending) await syncIncidentsToBackend();
   } catch (error) {
     showIncidentSyncStatus(`Saved on this device${incidentOutbox.count() ? ` · ${incidentOutbox.count()} pending sync` : ''} · server unavailable`, false);
     console.warn('Using this device’s saved incident records.', error);

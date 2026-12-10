@@ -329,13 +329,6 @@
   width:100%;border:1px solid var(--gold);background:linear-gradient(var(--gold),var(--gold));
   color:#0d1e2b;font-weight:950;font-size:.86rem;text-shadow:none;
   min-height:40px;box-shadow:0 0 12px rgba(var(--gold-rgb), .33);}
-#monitor .em-monitor-art-panel{
-  flex:1 1 110px;min-height:100px;max-height:170px;
-  border:1px solid #2e5c77;border-radius:7px;
-  background:
-    linear-gradient(180deg,rgba(4,17,30,.19),rgba(3,12,22,.46)),
-    url('assets/equipment-hero-v2.webp') center / cover no-repeat;
-}
 #monitor .em-monitor-right{gap:9px;}
 #monitor .em-monitor-map-panel{border-color:#1d7dbc;}
 #monitor .em-monitor-map-tools{gap:5px;}
@@ -373,7 +366,6 @@
  #monitor .em-monitor-unit-panel{grid-row:span 2;height:620px;}
  #monitor .em-monitor-middle{grid-column:2;}
  #monitor .em-monitor-right{grid-column:2;}
- #monitor .em-monitor-art-panel{display:none;}
  #monitor .em-monitor-kpis{grid-template-columns:repeat(3,minmax(0,1fr));}
  #monitor .em-monitor-map-frame{height:360px;}
  #monitor .em-monitor-form-grid{grid-template-columns:repeat(2,minmax(0,1fr));}

@@ -290,7 +290,12 @@
     if (syncBusy || typeof window.EMERGENZSyncIncidentsNow !== 'function') return { pending: window.EMERGENZPendingIncidentCount?.() || 0, conflicts: conflicts.length };
     syncBusy = true; draw();
     try { return await window.EMERGENZSyncIncidentsNow(); }
-    catch { return { pending: window.EMERGENZPendingIncidentCount?.() || 0, conflicts: conflicts.length }; }
+    catch (error) {
+      const pending = window.EMERGENZPendingIncidentCount?.() || 0;
+      const message = `Synchronization failed: ${error?.message || 'The server rejected the request.'} ${pending} change${pending === 1 ? '' : 's'} remain queued. Retry when connected.`;
+      status(message, false);
+      return { pending, conflicts: conflicts.length, failed: pending, error: message };
+    }
     finally { syncBusy = false; draw(); }
   }
   async function requestUpdate(manual) {

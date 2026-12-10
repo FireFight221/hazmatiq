@@ -1,5 +1,5 @@
 .em-platform-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:6px 12px;background:#081d30;color:#f4f7fa;font:600 13px/1.4 Arial,sans-serif;border-bottom:0}
-html.em-auth-pending{min-height:100%;background:#061827 url('/assets/emergenz-smoke-background-v2.webp') center/cover fixed no-repeat}
+html.em-auth-pending{min-height:100%;background:#061827 var(--emergenz-opening-smoke) center/cover fixed no-repeat}
 html.em-auth-pending body{background:transparent}
 html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar-spacer{visibility:hidden}
 .em-platform-logo{display:block;width:min(270px,78vw);height:auto;margin:0 auto 18px;filter:drop-shadow(0 6px 12px rgba(0,0,0,.35))}
@@ -48,7 +48,7 @@ html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar-spacer{vis
 @media (max-width:480px){.em-platform-bar[data-updating="countdown"] .em-platform-settings-link{display:none}.em-platform-bar[data-updating="countdown"]{gap:6px}}
 
 /* Authentication landing page: no operational chrome is visible before sign-in. */
-html.em-auth-pending { min-height:100%; overflow:hidden; background:#061827 url('/assets/emergenz-smoke-background-v2.webp') center/cover fixed no-repeat; }
+html.em-auth-pending { min-height:100%; overflow:hidden; background:#061827 var(--emergenz-opening-smoke) center/cover fixed no-repeat; }
 html.em-auth-pending body { min-height:100vh; overflow:hidden; background:transparent!important; }
 html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar,html.em-auth-pending .em-platform-bar-spacer { display:none!important; visibility:hidden; }
 .em-platform-auth-page { inset:0; width:100vw; max-width:none; height:100vh; max-height:none; margin:0; padding:0; border:0; border-radius:0; background:transparent; color:#f4f7fa; overflow:hidden; }

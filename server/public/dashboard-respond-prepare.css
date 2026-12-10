@@ -1,4 +1,11 @@
 /* Restored two-card RESPOND / PREPARE treatment. Approved artwork remains local. */
+@font-face {
+  font-family: "Black Ops One EMERGENZ";
+  src: url("assets/fonts/BlackOpsOne-Regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
 #overview .incident-overview-actions {
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   grid-template-rows: minmax(0, 1fr) !important;
@@ -198,5 +205,107 @@
     max-height: 50px !important;
     box-sizing: border-box !important;
     border-width: 2px !important;
+  }
+}
+
+/* Final hero typography/action contract. Keep this scoped to the two launch
+   cards so command pages and the rest of the application retain their type. */
+#overview .incident-overview-actions .overview-action-title {
+  font-family: "Black Ops One EMERGENZ", "Black Ops One", Impact, sans-serif !important;
+  font-weight: 400 !important;
+  letter-spacing: .015em !important;
+  text-shadow: 0 3px 7px rgba(0, 0, 0, .78) !important;
+}
+#overview .incident-overview-actions .overview-action-cta {
+  position: relative;
+  min-width: 0;
+  min-height: 50px !important;
+  height: 50px !important;
+  padding: 10px 42px 10px 16px !important;
+  border: 2px solid #fff !important;
+  border-radius: 5px !important;
+  font-size: 16px !important;
+  font-weight: 850 !important;
+  letter-spacing: .025em !important;
+  line-height: 1 !important;
+  text-align: center;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .42), inset 0 -1px 0 rgba(0, 0, 0, .22), 0 5px 12px rgba(0, 0, 0, .28);
+  transition: filter .18s ease, box-shadow .18s ease, background-color .18s ease;
+}
+#overview .incident-overview-actions .overview-action-cta::after {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  content: "»";
+  color: #fff;
+  font-size: 1.45rem;
+  font-weight: 900;
+  line-height: 1;
+  transform: translateY(-54%);
+}
+#overview .incident-overview-actions .overview-action-respond .overview-action-cta.primary-btn {
+  background: linear-gradient(180deg, #d7193f 0%, #c8102e 58%, #a90d28 100%) !important;
+  color: #fff !important;
+}
+#overview .incident-overview-actions .overview-action-prepare .overview-action-cta.primary-btn {
+  background: linear-gradient(180deg, #287bc4 0%, #1765b0 58%, #10518f 100%) !important;
+  color: #fff !important;
+}
+#overview .incident-overview-actions .overview-action-cta.overview-access-cta {
+  border-color: #d8b24a !important;
+  background: rgba(3, 17, 31, .9) !important;
+  color: #f5dfa0 !important;
+}
+#overview .incident-overview-actions .overview-action-cta.overview-access-cta::after { color: #f5dfa0; }
+#overview .incident-overview-actions .overview-action-cta:hover,
+#overview .incident-overview-actions .overview-action-cta:focus-visible {
+  filter: brightness(1.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .58), 0 0 0 3px rgba(255, 255, 255, .12), 0 7px 16px rgba(0, 0, 0, .36);
+}
+#overview .incident-overview-actions .overview-action-cta.overview-access-cta:hover,
+#overview .incident-overview-actions .overview-action-cta.overview-access-cta:focus-visible {
+  border-color: #f3d36b !important;
+  background: rgba(216, 178, 74, .16) !important;
+  color: #ffe9a8 !important;
+}
+#overview .incident-overview-actions .overview-action-cta.overview-access-cta:hover::after,
+#overview .incident-overview-actions .overview-action-cta.overview-access-cta:focus-visible::after { color: #ffe9a8; }
+
+@media (min-width: 1101px) {
+  #overview .incident-overview-actions .overview-action-copy {
+    width: 100% !important;
+    max-width: none !important;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 45%) !important;
+    column-gap: 24px !important;
+    align-items: center !important;
+  }
+  #overview .incident-overview-actions .overview-action-title { min-width: 0; }
+  #overview .incident-overview-actions .overview-action-controls {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 16px !important;
+    min-width: 0;
+  }
+  #overview .incident-overview-actions .overview-action-cta {
+    flex: 1 1 230px;
+    width: auto !important;
+    max-width: 250px;
+  }
+  #overview .incident-overview-actions .overview-action-controls .overview-action-cta:only-child {
+    flex: 0 1 250px;
+    width: min(250px, 100%) !important;
+  }
+}
+
+@media (max-width: 1100px) {
+  #overview .incident-overview-actions .overview-action-copy { align-items: center; }
+  #overview .incident-overview-actions .overview-action-cta { flex: 1 1 230px; }
+}
+
+@media (max-width: 760px) {
+  #overview .incident-overview-actions .overview-action-cta {
+    flex: 0 0 min(250px, 100%) !important;
+    width: min(250px, 100%) !important;
   }
 }

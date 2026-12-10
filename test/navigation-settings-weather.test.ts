@@ -120,7 +120,8 @@ describe('navigation, settings, and weather workspace contract', () => {
     expect(weatherScript).toContain('buildOperationalWeatherImpacts');
     expect(weatherScript).toContain('angularDifference');
     expect(weatherScript).toContain('sendWeatherAssessmentToCommand');
-    expect(weatherScript).toContain('weatherBriefs: [...briefs, record]');
+    expect(weatherScript).toContain("/api/incidents/${encodeURIComponent(incident.incidentId)}/weather-briefs");
+    expect(weatherScript).toContain('weatherObservations: [...observations, observation]');
     expect(weatherScript).toContain('mapInfrastructure');
     expect(script).toContain('WEATHER_BRIEF');
     expect(script).toContain("paragraph('Conditions', model.weather)");
