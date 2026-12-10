@@ -21,6 +21,7 @@ async function shellManifest(publicDirectory: string): Promise<ShellManifest> {
     '/assets/home-action-incident-v2.png?v=1',
     '/assets/home-action-planning-v2.png?v=3',
     '/assets/home-action-reports-v2.png?v=3',
+    '/assets/emergenz-smoke-background-v2.webp?v=opening-smoke-20261210',
   ];
   const core = [...new Set(['/', '/manifest.webmanifest', '/assets/emergenz-app-32-v2.png', '/assets/emergenz-app-192-v2.png', '/assets/emergenz-app-512-v2.png', '/assets/emergenz-app-maskable-512-v2.png', ...sharedVisuals, ...links.map((link) => {
     const url = new URL(link, 'https://shell.invalid/');

@@ -675,6 +675,66 @@ function eligibleJoinableIncident(row: { status: string }, report: Record<string
   return Boolean(incidentName && address);
 }
 
+function eligibleWeatherIncident(row: { status: string }, report: Record<string, unknown>) {
+  if (row.status !== "Active" || report.initialized === false || report.initialized === "false") return false;
+  if ([report.training, report.isTraining, report.exercise, report.isExercise].some((value) => value === true || value === "true")) return false;
+  const mode = [report.operationalMode, report.mode, report.incidentMode, report.type, report.planType]
+    .filter((value) => typeof value === "string").join(" ").toLowerCase();
+  const hasStartedAt = Boolean(String(report.startedAt || "").trim());
+  return !/training|tabletop|exercise|demo/.test(mode)
+    && (hasStartedAt || report.initialized === true || report.initialized === "true");
+}
+
+function weatherBriefDedupeKey(brief: Record<string, unknown>, incidentId: string) {
+  const current = brief.currentConditions && typeof brief.currentConditions === "object" ? brief.currentConditions as Record<string, unknown> : {};
+  const location = brief.weatherLocation && typeof brief.weatherLocation === "object" ? brief.weatherLocation as Record<string, unknown> : {};
+  const basis = {
+    incidentId,
+    observedAt: brief.observationTime || current.observedAt || "",
+    source: current.source || (Array.isArray(brief.sourceSummary) ? brief.sourceSummary[0] : ""),
+    lat: location.lat ?? null,
+    lon: location.lon ?? null,
+    temperatureF: current.temperatureF ?? null,
+    humidity: current.humidity ?? null,
+    windSpeedMph: current.windSpeedMph ?? null,
+    windFromDeg: current.windFromDeg ?? null,
+    gustMph: current.gustMph ?? null,
+    precipitation: current.precipitation ?? null,
+  };
+  return createHash("sha256").update(JSON.stringify(basis)).digest("hex");
+}
+
+function weatherObservationFromBrief(brief: Record<string, unknown>, submittedBy: Record<string, unknown>, submittedAt: string, dedupeKey: string) {
+  const current = brief.currentConditions && typeof brief.currentConditions === "object" ? brief.currentConditions as Record<string, unknown> : {};
+  const alerts = Array.isArray(brief.activeAlerts) ? brief.activeAlerts : [];
+  const impacts = Array.isArray(brief.operationalImpacts) ? brief.operationalImpacts : [];
+  const sourceSummary = Array.isArray(brief.sourceSummary) ? brief.sourceSummary.map(String).filter(Boolean) : [];
+  const observationTime = typeof brief.observationTime === "string" && Number.isFinite(Date.parse(brief.observationTime))
+    ? brief.observationTime : (typeof current.observedAt === "string" ? current.observedAt : submittedAt);
+  return {
+    id: String(brief.id || `weather-observation-${dedupeKey}`),
+    briefId: String(brief.id || ""),
+    dedupeKey,
+    observedAt: observationTime,
+    submittedAt,
+    temperatureF: current.temperatureF ?? null,
+    windSpeedMph: current.windSpeedMph ?? null,
+    windDirDeg: current.windFromDeg ?? null,
+    gustMph: current.gustMph ?? null,
+    rh: current.humidity ?? null,
+    pressureInHg: current.pressureInHg ?? null,
+    precipitationIn: current.precipitation ?? null,
+    atmosphericConditions: current.atmosphericConditions || current.conditions || "",
+    precipitationConditions: current.precipitationConditions || "",
+    visibilityMi: current.visibilityMi ?? null,
+    alerts,
+    operationalImpacts: impacts,
+    source: sourceSummary.join(" / ") || current.source || "Weather source unavailable",
+    sourceSummary,
+    submittedBy,
+  };
+}
+
 // Return only the identifying fields needed to request access to another
 // active incident in the same agency. Full incident data remains subject to
 // the membership filter in GET /api/incidents; this endpoint never grants a
@@ -1156,10 +1216,21 @@ function automaticIcsValue(fieldName: string, incident: Record<string, unknown>,
       .join(", ");
   }
   if (normalized === "weather" || normalized.includes("weatherconcerns")) {
+    const latestBrief = incident.latestCommandWeatherBrief && typeof incident.latestCommandWeatherBrief === "object" ? incident.latestCommandWeatherBrief as Record<string, unknown> : {};
+    const current = latestBrief.currentConditions && typeof latestBrief.currentConditions === "object" ? latestBrief.currentConditions as Record<string, unknown> : {};
+    const alerts = Array.isArray(latestBrief.activeAlerts) ? latestBrief.activeAlerts.map((item) => typeof item === "object" ? (item as Record<string, unknown>).event : item).filter(Boolean).join(", ") : "";
+    const impact = Array.isArray(latestBrief.operationalImpacts) ? latestBrief.operationalImpacts.map((item) => typeof item === "object" ? (item as Record<string, unknown>).title : item).filter(Boolean).join(", ") : "";
     return [
       incident.weather,
       incident.windSpeed && `Wind ${textValue(incident.windSpeed)} mph`,
       incident.windDirection,
+      current.temperatureF !== undefined && `Temperature ${textValue(current.temperatureF)} °F`,
+      current.humidity !== undefined && `RH ${textValue(current.humidity)}%`,
+      current.pressureInHg !== undefined && `Pressure ${textValue(current.pressureInHg)} inHg`,
+      current.atmosphericConditions || current.conditions,
+      alerts && `Alerts: ${alerts}`,
+      impact && `Operational impact: ${impact}`,
+      latestBrief.sourceSummary && `Source: ${textValue((latestBrief.sourceSummary as unknown[]).join(" / "))}`,
     ]
       .map(textValue)
       .filter(Boolean)
@@ -3245,6 +3316,18 @@ app.post("/api/incidents", async (c) => {
       }
       const revision = (existing?.revision || 0) + 1;
       const record = { ...incomingContent };
+      if (Array.isArray(record.weatherBriefs)) {
+        const submittedBy = account ? { username: account.username, displayName: account.displayName } : { username: "local-user", displayName: "Local operator" };
+        const weatherBriefs = record.weatherBriefs.filter((item) => item && typeof item === "object").map((item) => {
+          const brief = item as Record<string, unknown>;
+          return brief.deliveryStatus === "pending-offline"
+            ? { ...brief, deliveryStatus: "confirmed", submittedAt: brief.submittedAt || new Date().toISOString(), submittedBy: brief.submittedBy || submittedBy }
+            : brief;
+        });
+        record.weatherBriefs = weatherBriefs;
+        const latestId = record.latestCommandWeatherBrief && typeof record.latestCommandWeatherBrief === "object" ? (record.latestCommandWeatherBrief as Record<string, unknown>).id : null;
+        if (latestId) record.latestCommandWeatherBrief = weatherBriefs.find((brief) => brief.id === latestId) || record.latestCommandWeatherBrief;
+      }
       if (typeof mutation === 'string') record._syncMutation = mutation;
       record._syncFingerprint = fingerprint;
       if (account) {
@@ -3261,6 +3344,66 @@ app.post("/api/incidents", async (c) => {
     }
   });
   return c.json({ saved: accepted.length, ignored, accepted, conflicts }, conflicts.length ? 409 : 200);
+});
+
+// Weather assessments are incident events, not a client-only notification.
+// Persist them through the same tenant and membership boundary as the parent
+// incident, and make retries idempotent so a lost response cannot duplicate a
+// chronological Weather Log entry.
+app.post("/api/incidents/:incidentId/weather-briefs", async (c) => {
+  const account = accountForRequest(c);
+  const organizationId = account?.organizationId || "default-org";
+  const incidentId = c.req.param("incidentId");
+  const body = await c.req.json().catch(() => null) as { brief?: unknown } | null;
+  const submitted = body?.brief && typeof body.brief === "object" ? body.brief as Record<string, unknown> : null;
+  if (!submitted || submitted.incidentId !== incidentId || typeof submitted.id !== "string") {
+    return c.json({ ok: false, error: "A valid incident-bound weather brief is required" }, 400);
+  }
+  const result = getDb().transaction((tx) => {
+    const row = tx.select().from(schema.incidents).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId))).get();
+    if (!row) return { error: "Incident is not available to this organization", status: 404 } as const;
+    let previous: Record<string, unknown>;
+    try { previous = JSON.parse(row.report) as Record<string, unknown>; } catch { return { error: "Incident record is unreadable", status: 409 } as const; }
+    if (!eligibleWeatherIncident(row, previous)) return { error: "A valid active incident is required before sending weather to Command", status: 409 } as const;
+    if (account && account.role !== "owner") {
+      const members = tx.select().from(schema.incidentMembers).where(and(eq(schema.incidentMembers.incidentId, incidentId), eq(schema.incidentMembers.organizationId, organizationId))).all();
+      if (members.length && !members.some((member) => member.username === account.username) && previous.createdBy !== account.username) {
+        return { error: "Incident membership approval is required before sending weather to Command", status: 403 } as const;
+      }
+    }
+    const dedupeKey = weatherBriefDedupeKey(submitted, incidentId);
+    const briefs = Array.isArray(previous.weatherBriefs) ? previous.weatherBriefs.filter((item) => item && typeof item === "object") as Record<string, unknown>[] : [];
+    const duplicate = briefs.find((brief) => brief.dedupeKey === dedupeKey);
+    if (duplicate) {
+      return { ok: true, duplicate: true, revision: row.revision, incident: { ...previous, incidentId, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }, brief: duplicate } as const;
+    }
+    const submittedAt = new Date().toISOString();
+    const submittedBy = { username: account?.username || "local-user", displayName: account?.displayName || "Local operator" };
+    const record: Record<string, unknown> = { ...submitted, dedupeKey, incidentId, createdAt: submittedAt, submittedAt, submittedBy, deliveryStatus: "confirmed", acknowledgedAt: null };
+    const observation = weatherObservationFromBrief(record, submittedBy, submittedAt, dedupeKey);
+    const observations = Array.isArray(previous.weatherObservations) ? previous.weatherObservations.filter((item) => item && typeof item === "object") as Record<string, unknown>[] : [];
+    const notes = Array.isArray(previous.incidentNotes) ? previous.incidentNotes : [];
+    const top = Array.isArray(record.operationalImpacts) ? record.operationalImpacts[0] as Record<string, unknown> | undefined : undefined;
+    const noteText = [`WEATHER BRIEF · ${new Date(observation.observedAt as string).toLocaleString()}`, top?.title ? `${top.title}: ${top.summary || ""}` : "No significant operational weather impacts identified.", `Source: ${observation.source}`].join("\n");
+    const next = {
+      ...previous,
+      incidentId,
+      weatherBriefs: [...briefs, record],
+      weatherObservations: [...observations, observation].sort((left, right) => Date.parse(String(left.observedAt || "")) - Date.parse(String(right.observedAt || ""))),
+      weatherSnapshot: { ...(previous.weatherSnapshot && typeof previous.weatherSnapshot === "object" ? previous.weatherSnapshot as Record<string, unknown> : {}), ...observation, source: observation.source },
+      weather: observation.atmosphericConditions || previous.weather || "",
+      weatherSource: observation.source,
+      weatherObservationTime: observation.observedAt,
+      latestCommandWeatherBrief: record,
+      incidentNotes: [...notes, { createdAt: submittedAt, text: noteText, source: "Weather Intelligence", weatherBriefId: record.id, submittedBy }],
+      updatedAt: submittedAt,
+    };
+    const revision = row.revision + 1;
+    tx.update(schema.incidents).set({ report: JSON.stringify(next), revision, updatedAt: submittedAt }).where(and(eq(schema.incidents.id, incidentId), eq(schema.incidents.organizationId, organizationId), eq(schema.incidents.revision, row.revision))).run();
+    return { ok: true, duplicate: false, persisted: true, revision, incident: { ...next, status: row.status, _syncRevision: revision, _syncUpdatedAt: submittedAt }, brief: record } as const;
+  });
+  if ("error" in result) return c.json({ ok: false, error: result.error }, result.status as 400 | 403 | 404 | 409);
+  return c.json(result, result.duplicate ? 200 : 201);
 });
 
 app.delete("/api/incidents/:incidentId", async (c) => {

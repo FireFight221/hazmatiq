@@ -1,0 +1,7 @@
+/* Canonical EMERGENZ opening artwork. Operational workspaces do not use it. */
+:root { --emergenz-opening-smoke: url('/assets/emergenz-smoke-background-v2.webp?v=opening-smoke-20261210'); }
+html.em-auth-pending,html.em-auth-pending body,#admin-login.admin-login {
+  background-color:#061827;background-image:var(--emergenz-opening-smoke);background-position:center;
+  background-size:cover;background-attachment:fixed;background-repeat:no-repeat;
+}
+@media (prefers-reduced-motion:reduce) { html.em-auth-pending,html.em-auth-pending body,#admin-login.admin-login { background-attachment:scroll; } }

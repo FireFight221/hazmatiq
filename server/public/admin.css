@@ -6,3 +6,4 @@
 .actions .button{flex:0 0 auto}
 @media(max-width:560px){.admin-login{padding:24px 14px}.admin-logo{width:min(330px,82vw);margin-bottom:10px}.admin-login-card{padding:22px 18px}}
 #admin-login[hidden],#admin-app[hidden]{display:none!important}
+#admin-login.admin-login{background:#061827 var(--emergenz-opening-smoke) center/cover fixed no-repeat}

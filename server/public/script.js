@@ -30,171 +30,7 @@ const notificationDrawerBody = document.getElementById('notification-drawer-body
 const notificationDrawerClose = document.getElementById('notification-drawer-close');
 const commandReferencePanels = document.querySelectorAll('[data-command-reference]');
 const commandReferenceStack = document.querySelector('.command-reference-stack');
-const commandSmokeCanvas = document.getElementById('command-smoke-canvas');
 let plumeInitialIsolationToken = 0;
-
-function initializeCommandSmokeCanvas() {
-  if (!(commandSmokeCanvas instanceof HTMLCanvasElement)) return;
-  const context = commandSmokeCanvas.getContext('2d', { alpha: true, desynchronized: true });
-  if (!context) return;
-
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const billows = [];
-  let width = 0;
-  let height = 0;
-  let pixelRatio = 1;
-  let animationFrame = 0;
-  let lastFrame = 0;
-  let spawnCarry = 0;
-  let randomState = 0x4d495148;
-
-  const random = () => {
-    randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
-    return randomState / 4294967296;
-  };
-
-  function makeSmokeTexture(variant) {
-    const texture = document.createElement('canvas');
-    texture.width = 256;
-    texture.height = 256;
-    const textureContext = texture.getContext('2d');
-    if (!textureContext) return texture;
-    const center = 128;
-    const drawPuff = (x, y, radius, opacity) => {
-      const gradient = textureContext.createRadialGradient(x, y, radius * 0.06, x, y, radius);
-      gradient.addColorStop(0, `rgba(255, 255, 255, ${opacity})`);
-      gradient.addColorStop(0.38, `rgba(246, 250, 252, ${opacity * 0.94})`);
-      gradient.addColorStop(0.7, `rgba(222, 233, 240, ${opacity * 0.58})`);
-      gradient.addColorStop(0.9, `rgba(198, 216, 227, ${opacity * 0.18})`);
-      gradient.addColorStop(1, 'rgba(190, 211, 224, 0)');
-      textureContext.fillStyle = gradient;
-      textureContext.beginPath();
-      textureContext.arc(x, y, radius, 0, Math.PI * 2);
-      textureContext.fill();
-    };
-
-    drawPuff(center, center, 82, 0.78);
-    textureContext.globalCompositeOperation = 'screen';
-    for (let index = 0; index < 11; index += 1) {
-      const angle = random() * Math.PI * 2;
-      const distance = 18 + random() * 56;
-      const x = center + Math.cos(angle) * distance * (0.76 + variant * 0.04);
-      const y = center + Math.sin(angle) * distance * 0.72;
-      drawPuff(x, y, 34 + random() * 38, 0.3 + random() * 0.2);
-    }
-    return texture;
-  }
-
-  const smokeTextures = Array.from({ length: 4 }, (_, index) => makeSmokeTexture(index));
-
-  function createBillow(prefill = false) {
-    const life = 5.8 + random() * 2.8;
-    const age = prefill ? random() * life * 0.9 : 0;
-    return {
-      age,
-      life,
-      originX: width * (0.82 + (random() - 0.5) * 0.055),
-      originY: height * (0.98 + random() * 0.05),
-      startSize: Math.max(38, height * (0.14 + random() * 0.07)),
-      rise: height * (0.105 + random() * 0.045),
-      wind: width * (0.022 + random() * 0.018),
-      curl: Math.max(9, height * (0.035 + random() * 0.045)),
-      frequency: 0.72 + random() * 0.55,
-      phase: random() * Math.PI * 2,
-      rotation: (random() - 0.5) * 0.32,
-      spin: (random() - 0.5) * 0.035,
-      texture: smokeTextures[Math.floor(random() * smokeTextures.length)],
-      opacity: 0.34 + random() * 0.22,
-    };
-  }
-
-  function drawSmoke() {
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    context.clearRect(0, 0, width, height);
-    context.globalCompositeOperation = 'screen';
-    for (const billow of billows) {
-      const progress = Math.min(1, billow.age / billow.life);
-      const fadeIn = Math.min(1, progress / 0.08);
-      const fadeOut = Math.min(1, (1 - progress) / 0.24);
-      const alpha = billow.opacity * fadeIn * fadeOut;
-      if (alpha <= 0) continue;
-      const drawSize = billow.startSize * (1 + progress * 2.35);
-      const x = billow.originX
-        - billow.wind * billow.age
-        + Math.sin(billow.phase + billow.age * billow.frequency) * billow.curl;
-      const y = billow.originY - billow.rise * billow.age;
-      context.save();
-      context.globalAlpha = alpha;
-      context.translate(x, y);
-      context.rotate(billow.rotation + billow.spin * billow.age);
-      context.scale(1.18 + progress * 0.22, 0.9 + progress * 0.18);
-      context.drawImage(billow.texture, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
-      context.restore();
-    }
-    context.globalCompositeOperation = 'source-over';
-    context.globalAlpha = 1;
-  }
-
-  function resizeCanvas() {
-    const bounds = commandSmokeCanvas.getBoundingClientRect();
-    width = Math.max(1, bounds.width);
-    height = Math.max(1, bounds.height);
-    pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-    commandSmokeCanvas.width = Math.round(width * pixelRatio);
-    commandSmokeCanvas.height = Math.round(height * pixelRatio);
-    billows.length = 0;
-    const initialCount = reducedMotion.matches ? 18 : Math.min(38, Math.max(24, Math.round(width / 34)));
-    for (let index = 0; index < initialCount; index += 1) billows.push(createBillow(true));
-    drawSmoke();
-  }
-
-  function animate(timestamp) {
-    if (document.hidden || reducedMotion.matches) {
-      animationFrame = 0;
-      return;
-    }
-    const elapsed = Math.min(0.05, Math.max(0, (timestamp - lastFrame) / 1000 || 0));
-    lastFrame = timestamp;
-    spawnCarry += elapsed * Math.max(7.2, width / 145);
-    while (spawnCarry >= 1) {
-      billows.push(createBillow());
-      spawnCarry -= 1;
-    }
-    for (let index = billows.length - 1; index >= 0; index -= 1) {
-      const billow = billows[index];
-      billow.age += elapsed;
-      if (billow.age >= billow.life) billows.splice(index, 1);
-    }
-    drawSmoke();
-    animationFrame = window.requestAnimationFrame(animate);
-  }
-
-  function startAnimation() {
-    if (reducedMotion.matches) {
-      drawSmoke();
-      return;
-    }
-    if (!animationFrame) {
-      lastFrame = performance.now();
-      animationFrame = window.requestAnimationFrame(animate);
-    }
-  }
-
-  const resizeObserver = 'ResizeObserver' in window ? new ResizeObserver(resizeCanvas) : null;
-  resizeObserver?.observe(commandSmokeCanvas);
-  if (!resizeObserver) window.addEventListener('resize', resizeCanvas);
-  reducedMotion.addEventListener?.('change', () => {
-    if (animationFrame) window.cancelAnimationFrame(animationFrame);
-    animationFrame = 0;
-    resizeCanvas();
-    startAnimation();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) startAnimation();
-  });
-  resizeCanvas();
-  startAnimation();
-}
 
 function syncCommandReferenceScrollAreas() {
   commandReferencePanels.forEach((panel) => {
@@ -433,6 +269,10 @@ function acknowledgeWeatherBrief(briefId, incidentId) {
 
 function receiveWeatherBrief(brief) {
   if (!brief) return;
+  if (brief.id && notificationHistory.some((entry) => entry.type === 'WEATHER_BRIEF' && entry.briefId === brief.id)) {
+    renderCommandWeatherBrief(typeof getActiveIncident === 'function' ? getActiveIncident() : null);
+    return;
+  }
   const top = brief.operationalImpacts?.[0];
   const severity = weatherBriefSeverity(brief);
   const summary = top?.title ? `${top.title}${top.summary ? ` · ${top.summary}` : ''}` : 'Weather brief received for Command review.';
@@ -2316,7 +2156,7 @@ async function syncIncidentsToBackend() {
       }
       if (acceptedRevisions.size && typeof writeIncidents === 'function') {
         const acknowledged = readIncidents().map((incident) => acceptedRevisions.has(incident.incidentId)
-          ? { ...incident, _syncRevision: acceptedRevisions.get(incident.incidentId) }
+          ? { ...markConfirmedWeatherBriefs(incident), _syncRevision: acceptedRevisions.get(incident.incidentId) }
           : incident);
         writeIncidents(acknowledged, { sync: false });
       }
@@ -2365,6 +2205,15 @@ function incidentSyncComparable(value) {
 
 function incidentContentMatches(left, right) {
   return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
+}
+
+function markConfirmedWeatherBriefs(incident) {
+  if (!Array.isArray(incident?.weatherBriefs)) return incident;
+  const weatherBriefs = incident.weatherBriefs.map((brief) => brief?.deliveryStatus === 'pending-offline' ? { ...brief, deliveryStatus: 'confirmed' } : brief);
+  const latestCommandWeatherBrief = incident.latestCommandWeatherBrief?.id
+    ? weatherBriefs.find((brief) => brief.id === incident.latestCommandWeatherBrief.id) || incident.latestCommandWeatherBrief
+    : incident.latestCommandWeatherBrief;
+  return { ...incident, weatherBriefs, latestCommandWeatherBrief };
 }
 
 async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
@@ -2418,6 +2267,10 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
       if (pointer && !getActiveIncident()) clearActiveIncidentState();
       if (!document.activeElement?.matches('input,textarea,select,[contenteditable=true]')) renderIncidentLists();
     }
+    const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
+    const remoteActive = result.incidents.find((item) => item.incidentId === activeId);
+    if (remoteActive?.latestCommandWeatherBrief) receiveWeatherBrief(remoteActive.latestCommandWeatherBrief);
+    renderIncidentCommandDashboard?.();
     pruneIncidentOutbox();
     showIncidentSyncStatus(incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · server records available', true);
     if (incidentOutbox.count() && syncPending) await syncIncidentsToBackend();
