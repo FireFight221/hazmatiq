@@ -33,6 +33,8 @@ jobs:
         run: npx vitest run test/monitoring-console-v1.test.ts test/navigation-settings-weather.test.ts
       - name: Install browser smoke tooling
         run: npm install --no-save --package-lock=false playwright
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
       - name: Chromium Monitoring UI smoke
         run: |
           python3 -m http.server 4177 --directory server/public > /tmp/monitoring-static.log 2>&1 &

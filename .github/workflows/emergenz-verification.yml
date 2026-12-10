@@ -26,6 +26,10 @@ jobs:
         run: |
           npm ci
           npm --prefix server ci
+      - name: Initialize shared regression database
+        run: |
+          npm --prefix server run db:init-sqlite
+          npm --prefix server run db:seed
       - name: Build vendored DEGADIS adapter
         run: |
           sudo apt-get update

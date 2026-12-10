@@ -28,3 +28,8 @@
 - Root typecheck, server lint, and `git diff --check` pass after the correction.
 - Next: run full root/server tests and production Docker verification; commit and push this coherent checkpoint to the existing PR branch; verify protected checks; merge PR #28 through GitHub protection; wait for Render deployment; verify live commit/version; then run the authenticated production training-incident plume workflow and capture a new production screenshot.
 - Outstanding infrastructure/scientific disclosure: plume output remains explicitly planning-only and not independently validated; retain all existing source attribution, safeguards, and validation disclosures.
+
+## Protected-check recovery
+
+- The first protected run after `b4a477f` exposed two CI-environment defects before merge: the monitoring smoke job did not install its Playwright Chromium binary, and the clean GitHub runner did not initialize the shared SQLite regression database before the root API suite.
+- Corrective workflow changes now install Chromium explicitly and initialize/seed the shared regression database before verification. No application scope or scientific safeguard was reduced.
