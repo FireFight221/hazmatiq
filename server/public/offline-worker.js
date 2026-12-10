@@ -44,6 +44,21 @@ function networkWithTimeout(request) {
     }, (error) => { clearTimeout(timer); reject(error); });
   });
 }
+async function repairInvalidCoreEntries(cache) {
+  await Promise.all(CORE.filter((url) => url !== '/').map(async (url) => {
+    const request = new Request(new URL(url, self.location.origin), { cache: 'no-store' });
+    const cached = await cache.match(request);
+    if (validShellResponse(cached, url)) return;
+    try {
+      const response = await networkWithTimeout(request);
+      if (validShellResponse(response, url)) await cache.put(request, response.clone());
+    } catch {
+      // Keep the invalid entry out of the usable shell; the active fetch path
+      // will still fail closed if this asset is needed while offline.
+      if (cached && !validShellResponse(cached, url)) await cache.delete(request);
+    }
+  }));
+}
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   // Never cache API responses, credentials, incidents, private imports, live feeds,
@@ -63,6 +78,7 @@ self.addEventListener('fetch', (event) => {
       if (!validShellResponse(response, navigation ? '/' : url.href)) throw new Error(`Invalid offline asset: ${url.pathname}`);
       if (cached && !validShellResponse(cached, navigation ? '/' : url.href)) await cache.delete(key);
       await cache.put(key, response.clone());
+      if (navigation) event.waitUntil(repairInvalidCoreEntries(cache).catch(() => undefined));
       return response;
     } catch {
       if (validShellResponse(cached, navigation ? '/' : url.href)) return cached;

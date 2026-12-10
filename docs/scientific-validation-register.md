@@ -39,6 +39,28 @@ Required before merge/deployment:
 5. The complete root/server test suites, typechecks, lint, Docker build, and
    desktop/mobile browser checks pass after the scientific evidence is added.
 
+## Decontamination source cross-check — 2026-12-10
+
+This redesign uses the following authoritative sources for the operational
+framework and safety boundaries. These sources do **not** independently validate
+any Chemical Companion medium for a particular chemical, physical state, PPE
+assembly, concentration, contact time, or waste stream.
+
+| Source | What it supports | What it does not establish |
+| --- | --- | --- |
+| [OSHA 29 CFR 1910.120(k)](https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.120/) | Written, communicated, monitored decontamination procedures; PPE/equipment decontamination or disposal; compatibility and worker-protection controls. | A universal wash solution, neutralizer, concentration, contact time, or clearance criterion. |
+| [OSHA Hazardous Waste Decontamination](https://www.osha.gov/hazardous-waste/decontamination) | Separate stations, decreasing contamination, containment and collection, PPE/equipment compatibility, and controls for spent wash/rinse solutions. | Chemical-specific effectiveness or permission to mix acids, bases, oxidizers, reducers, or solvents. |
+| [CHEMM Patient Decontamination](https://chemm.hhs.gov/incident-primer/decontamination) | Emergency patient gross/technical decontamination concepts and patient-care boundaries. | Responder/PPE/equipment decontamination instructions or a substitute for medical direction. |
+| [NIOSH CBRN Respiratory Protection Handbook](https://www.cdc.gov/niosh/docs/2025-111/pdfs/2025-111revised092025.pdf) | Respirator decontamination/disposal cautions and the need to follow manufacturer and incident-specific controls. | Reuse or compatibility of a respirator exposed to an unknown chemical or chemical warfare agent. |
+
+The Chemical Companion matrix is therefore rendered as deduplicated,
+source-listed options classified as water only, soap and water, dry, air/
+ventilation, or specialized solution. Acid/base entries are not promoted to
+neutralizing agents unless the record explicitly says so. When identity,
+mixture composition, physical state, water reactivity, PPE compatibility, or
+verification criteria are missing or conflicting, the operational display
+withholds a selection and directs chemical-specific expert review.
+
 ## Terminology and safety distinctions
 
 The register uses these separate quantities:

@@ -3487,6 +3487,7 @@ function clearActiveIncidentState() {
   currentThreatZoneGeoJson = null;
   currentThreatZoneGuideGeoJson = null;
   currentErgIsolationGeoJson = null;
+  currentErgProtectiveActionGeoJson = null;
   currentPlumeHazardsGeoJson = null;
   currentPlumeHazardsSignature = '';
   latestThreatZoneHouseholdEstimate = null;
@@ -5770,7 +5771,7 @@ function createHybridDeconLink() {
   consideration.textContent = 'Consider FirstLine Hybrid Decon only when product-specific guidance is available, agency-approved, and compatible with the selected chemical, its physical state, PPE, and runoff controls.';
 
   link.append(logo, action);
-  section.append(heading, consideration, link);
+  section.append(heading, link, consideration);
   return section;
 }
 
@@ -6047,6 +6048,154 @@ function patientHandlingSteps(values) {
 function deconGuidanceItems(values) {
   return chemicalProfileText.normalizeGuidanceItems(Array.isArray(values) ? values : [values])
     .filter((value) => !/skin is damaged|visible signs of eczema/i.test(String(value)));
+}
+
+function uniqueDeconGuidance(values) {
+  return [...new Set(deconGuidanceItems(values))];
+}
+
+const deconMethodCategoryLabels = Object.freeze({
+  'water-only': 'Water only',
+  'soap-and-water': 'Soap and water',
+  dry: 'Dry decontamination',
+  air: 'Air / ventilation',
+  'specialized-solution': 'Specialized solution (source-listed)',
+  'neutralizing-agent': 'Neutralizing agent (explicit source support)',
+});
+
+function deconMethodRecords(profile) {
+  return profileArray(profile?.decon?.methodRecords)
+    .filter((record) => record && typeof record === 'object' && record.medium)
+    .map((record) => ({
+      ...record,
+      categoryLabel: deconMethodCategoryLabels[record.category] || 'Source-listed method',
+      restrictions: profileArray(record.restrictions),
+    }));
+}
+
+function deconRecordDisplay(record) {
+  const scope = [record.state, record.target].filter(Boolean).join(' / ');
+  const medium = `${record.categoryLabel}: ${record.medium}`;
+  const detail = record.methodInfo && record.methodInfo !== 'Not available' ? ` — ${record.methodInfo}` : '';
+  return `${scope ? `${scope} — ` : ''}${medium}${detail}`;
+}
+
+function deconMethodCategorySummary(records) {
+  const categories = [...new Set(records.map((record) => record.categoryLabel))];
+  return categories.length
+    ? categories.map((category) => `${category}: source-listed; confirm applicability before use.`)
+    : ['No chemical-specific medium is established in the current source set. Obtain expert verification before selecting a medium.'];
+}
+
+function createDeconStageList(title, values, emptyText = 'No chemical-specific detail is available in the current source set.') {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'technical-decon-stage-detail';
+  const label = document.createElement('strong');
+  label.textContent = title;
+  wrapper.append(label);
+  const items = uniqueDeconGuidance(values);
+  const list = document.createElement('ul');
+  list.className = 'chemical-profile-value-list';
+  (items.length ? items : [emptyText]).forEach((value) => {
+    const item = document.createElement('li');
+    item.textContent = normalizeDataSourceOutput(value);
+    list.append(item);
+  });
+  wrapper.append(list);
+  return wrapper;
+}
+
+function createTechnicalDeconSection(profile) {
+  const decon = profile?.decon || {};
+  const records = deconMethodRecords(profile);
+  const equipmentRecords = records.filter((record) => /objects?/i.test(String(record.target || '')));
+  const neutralizers = profileArray(decon.neutralizingAgents).filter(Boolean);
+  const section = document.createElement('section');
+  section.className = 'chemical-profile-section technical-decon-section';
+  section.dataset.section = 'technical-decon';
+
+  const heading = document.createElement('h4');
+  heading.className = 'chemical-profile-section-heading';
+  heading.append(createChemicalProfileIcon('decon'));
+  const headingText = document.createElement('span');
+  headingText.textContent = 'Technical Decon';
+  heading.append(headingText);
+  section.append(heading);
+
+  const notice = document.createElement('p');
+  notice.className = 'technical-decon-notice';
+  notice.textContent = 'Responder and equipment decon only. These four stages are an adaptable line framework, not a universal prescription. Select a medium only after identity, physical state, contamination conditions, PPE compatibility, and runoff controls are confirmed.';
+  section.append(notice);
+
+  const stages = [
+    {
+      number: '01',
+      title: 'Gross Decon',
+      purpose: 'Reduce visible or bulk contamination and prevent transfer into the clean zone.',
+      methods: deconMethodCategorySummary(equipmentRecords),
+      precautions: [...profileArray(decon.waterReactiveCautions), 'Contain and collect contaminated waste and runoff; do not discharge without an approved waste plan.'],
+      equipment: 'Use the source-compatible tools, collection containers, and PPE specified by the site HASP. Do not improvise a chemical solution.',
+    },
+    {
+      number: '02',
+      title: 'Technical Wash/Rinse Station 1',
+      purpose: 'Wash or rinse outer PPE and equipment using the selected source-listed medium, if compatibility is confirmed.',
+      methods: ['Use the approved medium selected from the source records in Scientific Basis / Reference Details; no station-specific preference is established.'],
+      precautions: [...profileArray(decon.waterReactiveCautions), 'Stop if the medium, PPE, equipment, or reaction by-products are incompatible; obtain safety-officer or chemical-expert review.'],
+      equipment: 'Use a contained station with compatible brushes, spray or hand-application equipment, collection points, and attendant PPE.',
+    },
+    {
+      number: '03',
+      title: 'Technical Wash/Rinse Station 2',
+      purpose: 'Complete the documented rinse, verification, or repeat pass only when the approved procedure requires it.',
+      methods: ['No separate second-station medium is designated in the current chemical record. Do not duplicate or add a rinse agent without source-supported compatibility.'],
+      precautions: [...profileArray(decon.runoffContainment), 'Verify the procedure is effective with the site-approved monitoring or clearance method before release to the support zone.'],
+      equipment: 'Keep wash and rinse streams segregated when required by the HASP; retain contaminated solution, wipes, and disposable PPE for controlled disposition.',
+    },
+    {
+      number: '04',
+      title: 'Doffing PPE',
+      purpose: 'Remove contaminated PPE and equipment under an attendant-controlled sequence that minimizes contact and cross-contamination.',
+      methods: ['Follow the site-approved PPE doffing and contamination-control SOP; the chemical record does not establish a universal doffing sequence.'],
+      precautions: ['Keep contaminated items contained and labeled; decontaminate, clean, maintain, or replace PPE only when its protective function is preserved.', ...profileArray(decon.waterReactiveCautions)],
+      equipment: 'Use the chemical-compatible PPE, respiratory protection, removal aids, bags/containers, and monitoring equipment specified in the HASP and PPE manufacturer instructions.',
+    },
+  ];
+
+  const stageGrid = document.createElement('div');
+  stageGrid.className = 'technical-decon-stage-grid';
+  stages.forEach((stage) => {
+    const card = document.createElement('article');
+    card.className = 'technical-decon-stage';
+    const stageHeader = document.createElement('header');
+    const number = document.createElement('span');
+    number.className = 'technical-decon-stage-number';
+    number.textContent = stage.number;
+    const title = document.createElement('h5');
+    title.textContent = stage.title;
+    stageHeader.append(number, title);
+    card.append(stageHeader, Object.assign(document.createElement('p'), { className: 'technical-decon-stage-purpose', textContent: stage.purpose }));
+    card.append(createDeconStageList('Source-backed method / medium', stage.methods));
+    card.append(createDeconStageList('Restrictions / safety verification', stage.precautions));
+    card.append(createDeconStageList('PPE / equipment considerations', [stage.equipment]));
+    stageGrid.append(card);
+  });
+  section.append(stageGrid);
+
+  const reference = document.createElement('details');
+  reference.className = 'technical-decon-reference';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Scientific Basis / Reference Details';
+  reference.append(summary);
+  reference.append(createDeconStageList('Selection status', [decon.selectionStatus || 'No chemical-specific selection status is available.']));
+  reference.append(createDeconStageList('Deduplicated Chemical Companion method records', records.map(deconRecordDisplay)));
+  reference.append(createDeconStageList('Explicit neutralizing agents', neutralizers.length ? neutralizers : ['None explicitly established in the current source set; Acid/Base labels are not treated as neutralizing instructions.']));
+  reference.append(createDeconStageList('Water-reactive limitations', decon.waterReactiveCautions));
+  reference.append(createDeconStageList('Runoff containment', decon.runoffContainment));
+  reference.append(createDeconStageList('Framework references', decon.frameworkSources));
+  reference.append(createDeconStageList('Source basis', decon.sourceBasis));
+  section.append(reference);
+  return section;
 }
 
 function createChemicalProfileEmptyState() {
@@ -6652,17 +6801,16 @@ function renderChemicalProfile(profile, { printPageKeys = null, printSnapshot = 
       ]),
     ] },
     { key: 'decon', title: 'DECON', render: () => [
-      createProfileSection('Personnel / Product Decon', [
-        { label: 'Preferred route / source matrix', value: profile?.decon?.preferredMethod || ['Not available'] },
-        { label: 'HazMat personnel procedure', value: deconGuidanceItems(profile?.decon?.hazmatPersonnelProcedure || ['Not available']) },
-        { label: 'Water-reactive cautions', value: profileArray(profile?.decon?.waterReactiveCautions).join(' · ') || 'Not available' },
-      ]),
-      createProfileSection('Technical Decon', [
-        { label: 'Selected-product methods and process', value: deconGuidanceItems(profile?.decon?.technicalDecon || ['Not available']) },
-        { label: 'Equipment / object decon', value: deconGuidanceItems(profile?.decon?.equipmentDecon || ['Not available']) },
-        { label: 'Runoff containment', value: deconGuidanceItems(profile?.decon?.runoffContainment || ['Not available']) },
-        { label: 'Guidance basis', value: profileArray(profile?.decon?.sourceBasis).join(' · ') || 'Not available' },
-      ]),
+      (() => {
+        const section = createProfileSection('Emergency Patient Decon (Separate Workflow)', [
+          { label: 'Patient / victim guidance', value: profile?.decon?.patientVictimDecon || ['Not available'] },
+          { label: 'Scope boundary', value: ['Use CHEMM/medical direction for patient decontamination. Do not substitute responder/equipment decon records for emergency patient care.'] },
+          { label: 'Water-reactive cautions', value: profileArray(profile?.decon?.waterReactiveCautions).join(' · ') || 'Not available' },
+        ]);
+        section.classList.add('chemical-profile-decon-patient');
+        return section;
+      })(),
+      createTechnicalDeconSection(profile),
       createHybridDeconLink(),
     ] },
     { key: 'sources', title: 'Sources', render: () => [
@@ -11252,10 +11400,9 @@ document.addEventListener('hazmatiq:ppe-selection', (event) => updateIncidentPpe
 
 function syncPlumeChemicalSelection() {
   const plumeChemicalInput = document.getElementById('plume-chemical-input');
-  const plotButton = document.getElementById('plot-plume-btn');
   const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
   if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || '';
-  if (plotButton) plotButton.disabled = false;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
   setText('plume-input-status', '');
   updatePlumeReleaseCapabilities();
   const capabilities = currentPlumeWorkflowCapabilities();
@@ -12573,6 +12720,8 @@ document.addEventListener('click', (event) => {
 
 let plumeRefreshToken = 0;
 let plumePlotRequestToken = 0;
+let plumeWorkspaceRefreshing = false;
+let plumePlotInFlightCount = 0;
 let plumeMap = null;
 let plumeMapReady = null;
 let plumeSourceMarker = null;
@@ -12582,6 +12731,7 @@ let plumeLocationAddressRequest = 0;
 let currentThreatZoneGeoJson = null;
 let currentThreatZoneGuideGeoJson = null;
 let currentErgIsolationGeoJson = null;
+let currentErgProtectiveActionGeoJson = null;
 let ergIsolationVisible = false;
 let currentPlumeHazardsGeoJson = null;
 let currentPlumeHazardsSignature = '';
@@ -12594,13 +12744,20 @@ let latestPlumeModelResult = null;
 let currentPlume3dEnvelopeGeoJson = null;
 let plumeManualLocation = null;
 let plumeWeatherSources = { openMeteo: null, nws: null };
+
+function syncPlumePlotButtonState() {
+  const button = document.getElementById('plot-plume-btn');
+  if (!button) return;
+  button.disabled = plumeWorkspaceRefreshing || plumePlotInFlightCount > 0;
+}
 const plumeHazardsCacheKey = 'hazmatiq_plume_hazards_cache';
-const plumeLayerState = { zones: true, centerline: true, distance: false, hazards: false };
+const plumeLayerState = { zones: false, centerline: false, distance: false, hazards: false, ergProtective: false };
 const plumeLayerIds = {
   zones: ['hazmat-threat-zones-fill', 'hazmat-threat-zones-selection', 'hazmat-threat-zones-border', 'hazmat-threat-zones-outline', 'hazmat-wind-shift-lines', 'hazmat-dense-gas-arcs'],
   centerline: ['hazmat-threat-zone-centerline', 'hazmat-threat-zone-wind-arrow', 'hazmat-threat-zone-wind-label'],
   distance: ['hazmat-threat-zone-distance-line', 'hazmat-threat-zone-distance-ticks', 'hazmat-threat-zone-distance-points', 'hazmat-threat-zone-distance-labels'],
   hazards: ['hazmat-plume-hazards-points', 'hazmat-plume-hazards-labels'],
+  ergProtective: ['hazmat-erg-protective-action-fill', 'hazmat-erg-protective-action-line'],
 };
 let threatZoneInteractionBound = false;
 let demographicsRequestToken = 0;
@@ -13127,6 +13284,9 @@ async function fitPlumeToView() {
   if (currentErgIsolationGeoJson?.features?.length) {
     forEachCoordinate(currentErgIsolationGeoJson, (coordinate) => bounds.extend(coordinate));
   }
+  if (currentErgProtectiveActionGeoJson?.features?.length) {
+    forEachCoordinate(currentErgProtectiveActionGeoJson, (coordinate) => bounds.extend(coordinate));
+  }
   const releasePoint = plumeSourceMarker?.getLngLat?.();
   if (!bounds.isEmpty() && releasePoint) bounds.extend([releasePoint.lng, releasePoint.lat]);
   if (!bounds.isEmpty()) {
@@ -13413,6 +13573,7 @@ function restorePlumeMapOverlays() {
   if (!plumeMap?.getStyle()) return;
   detectConfiguredPlumeBuildings();
   if (currentThreatZoneGeoJson?.features?.length) addThreatZoneLayers();
+  if (currentErgProtectiveActionGeoJson?.features?.length) addErgProtectiveActionLayers();
   if (ergIsolationVisible && currentErgIsolationGeoJson?.features?.length) addErgIsolationLayer();
   if (plumeLayerState.hazards && currentPlumeHazardsGeoJson) addPlumeHazardsLayers(currentPlumeHazardsGeoJson);
   Object.entries(plumeLayerState).forEach(([layerName, visible]) => setPlumeLayerVisibility(layerName, visible));
@@ -14226,25 +14387,27 @@ async function renderErgOverlay(geojson, label) {
   const isolationFeatures = geojson.features.filter((feature) => feature.properties?.zoneId === 'erg-initial-isolation');
   const protectiveFeatures = geojson.features.filter((feature) => feature.properties?.zoneId !== 'erg-initial-isolation');
   currentErgIsolationGeoJson = { type: 'FeatureCollection', features: isolationFeatures };
+  currentErgProtectiveActionGeoJson = {
+    type: 'FeatureCollection',
+    features: protectiveFeatures.map((feature, index) => ({
+      ...feature,
+      id: feature.id ?? index,
+      properties: {
+        ...feature.properties,
+        zoneId: String(feature.properties?.zoneId || `erg-protective-${index}`),
+        colorName: 'erg-protective-action',
+        color: '#ff7a00',
+      },
+    })),
+  };
   ergIsolationVisible = isolationFeatures.length > 0;
   if (protectiveFeatures.length) {
-    currentThreatZoneGeoJson = {
-      type: 'FeatureCollection',
-      features: protectiveFeatures.map((feature, index) => ({
-        ...feature,
-        id: feature.id ?? index,
-        properties: {
-          ...feature.properties,
-          zoneId: String(feature.properties?.zoneId || `erg-protective-${index}`),
-          threatRank: 2,
-          colorName: 'erg-protective-action',
-          color: '#ff7a00',
-        },
-      })),
-    };
     await plumeMapReady;
-    addThreatZoneLayers();
-    setPlumeLayerVisibility('zones', true);
+    addErgProtectiveActionLayers();
+    plumeLayerState.ergProtective = true;
+    const protectiveButton = document.querySelector('[data-plume-layer="ergProtective"]');
+    protectiveButton?.classList.add('active');
+    protectiveButton?.setAttribute('aria-pressed', 'true');
   }
   await plumeMapReady;
   if (ergIsolationVisible) addErgIsolationLayer();
@@ -14735,6 +14898,11 @@ async function renderThreatZones(geojson, label) {
   resetThreatZoneCensusStats(currentThreatZoneGeoJson.features);
   void loadThreatZoneCensusStats(currentThreatZoneGeoJson.features);
   addThreatZoneLayers();
+  const centerlineAvailable = currentThreatZoneGuideGeoJson?.features?.some((feature) => feature.properties?.guideType === 'centerline');
+  plumeLayerState.centerline = Boolean(centerlineAvailable);
+  const centerlineButton = document.querySelector('[data-plume-layer="centerline"]');
+  centerlineButton?.classList.toggle('active', centerlineAvailable);
+  centerlineButton?.setAttribute('aria-pressed', centerlineAvailable ? 'true' : 'false');
   setPlumeLayerVisibility('zones', true);
   if (plumeLayerState.hazards) void showPlumeHazards();
   if (plumeMap.getLayer('hazmat-threat-zones-selection')) {
@@ -15472,6 +15640,32 @@ function setPlumeLayerVisibility(layerName, visible) {
   if (layerName === 'zones') syncDenseGasLabelMarkers();
 }
 
+function addErgProtectiveActionLayers() {
+  if (!plumeMap?.getStyle() || !currentErgProtectiveActionGeoJson?.features?.length) return;
+  const sourceId = 'hazmat-erg-protective-action';
+  const source = plumeMap.getSource(sourceId);
+  if (source) source.setData(currentErgProtectiveActionGeoJson);
+  else plumeMap.addSource(sourceId, { type: 'geojson', data: currentErgProtectiveActionGeoJson });
+  if (!plumeMap.getLayer('hazmat-erg-protective-action-fill')) {
+    plumeMap.addLayer({
+      id: 'hazmat-erg-protective-action-fill',
+      type: 'fill',
+      source: sourceId,
+      layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
+      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.22 },
+    });
+  }
+  if (!plumeMap.getLayer('hazmat-erg-protective-action-line')) {
+    plumeMap.addLayer({
+      id: 'hazmat-erg-protective-action-line',
+      type: 'line',
+      source: sourceId,
+      layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
+      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.95 },
+    });
+  }
+}
+
 function syncDistanceDomMarkers() {
   plumeDistanceMarkers.forEach((marker) => marker.remove());
   plumeDistanceMarkers = [];
@@ -15892,6 +16086,16 @@ async function clearThreatZones(message = '') {
   }
   currentThreatZoneGeoJson = null;
   currentThreatZoneGuideGeoJson = null;
+  currentErgProtectiveActionGeoJson = null;
+  plumeLayerState.ergProtective = false;
+  plumeLayerState.zones = false;
+  plumeLayerState.centerline = false;
+  plumeLayerState.distance = false;
+  ['zones', 'centerline', 'distance', 'ergProtective'].forEach((layerName) => {
+    const button = document.querySelector(`[data-plume-layer="${layerName}"]`);
+    button?.classList.remove('active');
+    button?.setAttribute('aria-pressed', 'false');
+  });
   currentPlume3dEnvelopeGeoJson = null;
   setPlume3dEnvelopeVisibility(false);
   const plume3dStatus = document.getElementById('plume-3d-envelope-status');
@@ -17234,7 +17438,7 @@ function readPlumeModelInputs(location) {
   if (!['plume', 'puff'].includes(releaseKind)) throw new Error('Select an airborne release type.');
   const capabilities = currentPlumeWorkflowCapabilities();
   if (!capabilities.releaseTypes.includes(releaseKind)) throw new Error('The verified chemical profile does not support this release type.');
-  if (capabilities.hasLiquidState && !capabilities.hasGasState && !isAirborneReleasePhaseConfirmed()) {
+  if (!isAirborneReleasePhaseConfirmed()) {
     throw new Error('Confirm the release phase as Gas / vapor, Aerosol / mist, or Two-phase before modeling airborne material.');
   }
   if (!Number.isFinite(releaseQuantity) || releaseQuantity <= 0) throw new Error('Enter a release quantity greater than zero.');
@@ -17582,7 +17786,7 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
   const cas = availability?.chemicalIdentity?.casNumber || result?.chemicalIdentity?.casNumber
     || chemicalContext.profile?.header?.cas || chemicalContext.chemical?.cas || '';
   const missing = getMissingPlumeRequiredInputs();
-  const releaseLabels = new Set(['Release Type', 'Release Quantity', 'Puff Evaluation Time', 'Release Duration', 'Valid Release Height']);
+  const releaseLabels = new Set(['Release Type', 'Release Quantity', 'Puff Evaluation Time', 'Release Duration', 'Release Phase', 'Valid Release Height']);
   const weatherLabels = new Set(['Wind Speed', 'Wind Direction', 'Temperature', 'Current Weather Observation', 'Configured Live Weather Source']);
   const missingRelease = missing.filter((item) => releaseLabels.has(item));
   const missingWeather = missing.filter((item) => weatherLabels.has(item));
@@ -18136,6 +18340,7 @@ function getMissingPlumeRequiredInputs() {
   if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
   if (releaseType === 'puff' && !(Number(document.getElementById('plume-puff-duration')?.value) > 0)) missing.push('Puff Evaluation Time');
   if (releaseType === 'plume' && !(Number(document.getElementById('plume-release-duration')?.value) > 0)) missing.push('Release Duration');
+  if (!isAirborneReleasePhaseConfirmed()) missing.push('Release Phase');
   const releaseHeight = document.getElementById('plume-release-height')?.value;
   if (releaseHeight !== '' && (!Number.isFinite(Number(releaseHeight)) || Number(releaseHeight) < 0)) missing.push('Valid Release Height');
   if (!(Number(document.getElementById('plume-wind-speed')?.value) > 0)) missing.push('Wind Speed');
@@ -18544,12 +18749,14 @@ function saveLatestPlumeOverlay({ location, releaseType, windSpeed, windDirectio
 }
 
 async function plotPlumeFromControls(locationOverride = null) {
+  window.clearTimeout(plumeAutomaticCalculationTimer);
   const plotRequestToken = ++plumePlotRequestToken;
+  plumePlotInFlightCount += 1;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
   const isCurrentPlotRequest = () => plotRequestToken === plumePlotRequestToken;
   const ensureCurrentPlotRequest = () => {
     if (!isCurrentPlotRequest()) throw new Error('PLUME PLOT SUPERSEDED');
   };
-  const plotButton = document.getElementById('plot-plume-btn');
   const plottingIncidentId = getActiveIncident()?.incidentId || null;
   const plotChemicalContext = getIncidentChemicalContext(getActiveIncident());
   const plotChemical = plotChemicalContext.chemical;
@@ -18565,7 +18772,6 @@ async function plotPlumeFromControls(locationOverride = null) {
       throw new Error('PLUME SAVE BLOCKED — ACTIVE INCIDENT / PLUME CHEMICAL MISMATCH');
     }
   };
-  if (plotButton) plotButton.disabled = true;
   setText('plume-input-status', 'Checking source-backed plume and ERG guidance…');
   document.getElementById('plume-input-status')?.setAttribute('data-state', 'working');
   setText('plume-overlay-status', 'Calculating plume zones…');
@@ -18627,35 +18833,13 @@ async function plotPlumeFromControls(locationOverride = null) {
     if (availability.result?.mode === 'aegl-plume') {
       const missingInputs = getMissingPlumeRequiredInputs();
       if (missingInputs.length) {
-        const ergFallback = await getErgIsolationAvailability();
-        if (!ergFallback.result) throw new Error(`Cannot plot plume yet. Missing: ${missingInputs.join(', ')}. ${ergFallback.summary}`);
-        ergFallbackReason = `The dispersion model was not run because required inputs are missing: ${missingInputs.join(', ')}.`;
-        modeled = ergFallback;
-        inputs = {
-          chemicalId: plotChemical?.selectedChemicalId ?? activeChemical?.selectedChemicalId ?? activeChemical?.id,
-          windDirDeg: Number(document.getElementById('plume-wind-direction')?.value),
-          lat: location.lat,
-          lng: location.lon,
-        };
-        modeled.result.inputs = inputs;
+        throw new Error(`Cannot plot the atmospheric plume yet. Missing or unconfirmed input: ${missingInputs.join(', ')}. ERG isolation remains an independent layer; it is not substituted for the dispersion result.`);
       } else {
         inputs = readPlumeModelInputs(location);
         modeled = await runBackendPlume(inputs);
         ensureCurrentPlotRequest();
         if (!modeled.result) {
-          const modelFailure = modeled.summary;
-          const ergFallback = await getErgIsolationAvailability();
-          if (ergFallback.result) {
-            ergFallbackReason = `The dispersion model was not completed: ${modelFailure}`;
-            modeled = ergFallback;
-            modeled.result.inputs = {
-              chemicalId: plotChemical?.selectedChemicalId ?? activeChemical?.selectedChemicalId ?? activeChemical?.id,
-              windDirDeg: Number(document.getElementById('plume-wind-direction')?.value),
-              lat: location.lat,
-              lng: location.lon,
-            };
-            inputs = modeled.result.inputs;
-          }
+          throw new Error(`Atmospheric dispersion calculation failed: ${modeled.summary}. ERG isolation remains available independently and was not substituted for this result.`);
         }
       }
     } else if (availability.result?.mode === 'erg-protective-action') {
@@ -18730,13 +18914,13 @@ async function plotPlumeFromControls(locationOverride = null) {
       renderIncidentCommandSnapshot();
       setText('plume-input-status', `${ergFallbackReason ? `${ergFallbackReason} ` : ''}ERG protective-action guide displayed. Verify spill size, day/night condition, current ERG, field observations, monitoring, and Incident Command.`);
       document.getElementById('plume-input-status')?.setAttribute('data-state', 'planning');
+      updatePlumeCommandPanel(modeled.result);
       setText('selected-model-summary', 'ERG Overlay — Not a Plume Model');
       setText('plume-endpoint-summary', `${erg.source} · UN ${erg.un} · Guide ${erg.guide} · ${erg.spillSize} spill · ${erg.period}`);
       setText('plume-zone-meaning-summary', 'Bright orange circle: ERG Initial Isolation. Any protective-action guide area is separate; neither is a toxic concentration zone.');
       setText('plume-endpoint-status', modeled.result.endpointStatus);
       setText('plume-model-time-summary', new Date(workflowRecord.createdAt).toLocaleString());
       setText('plume-result-summary', `${ergFallbackReason ? `${ergFallbackReason} ` : ''}ERG protective-action overlay displayed. Verify with the current ERG, field observations, monitoring, and Incident Command.`);
-      updatePlumeCommandPanel(modeled.result);
       setPlumeMapResultVisible(true);
       updatePlumeModeLabel();
       setText('plume-live-status', `ERG protective-action overlay displayed ${formatCentralZuluHtml()}.`);
@@ -18748,7 +18932,10 @@ async function plotPlumeFromControls(locationOverride = null) {
     const rendered = await renderThreatZones(geojson, label);
     ensureCurrentPlotRequest();
     if (!rendered) throw new Error('The model did not return a displayable threshold polygon.');
-    await loadThreatIntelligence(currentThreatZoneGeoJson?.features || [], modeled.result);
+    // Modeled geometry is the critical operator result. Receptor/facility
+    // enrichment is supplementary and must not hold the plume summary, save,
+    // or map-rendering workflow behind an external data-source timeout.
+    void loadThreatIntelligence(currentThreatZoneGeoJson?.features || [], modeled.result);
     ensureCurrentPlotRequest();
     const releaseQuantity = document.getElementById('plume-release-quantity')?.value;
     const releaseUnit = document.getElementById('plume-release-unit')?.selectedOptions?.[0]?.textContent;
@@ -18787,7 +18974,8 @@ async function plotPlumeFromControls(locationOverride = null) {
     renderIncidentCommandSnapshot();
     setText('plume-input-status', '');
     document.getElementById('plume-input-status')?.removeAttribute('data-state');
-    setText('selected-model-summary', 'Planning Estimate');
+    updatePlumeCommandPanel(modeled.result);
+    setText('selected-model-summary', modeled.result.modelModeLabel || modeled.result.modelName || modeled.result.modelMode || 'Planning Plume');
     setText('plume-release-summary', `${releaseType} · ${releaseQuantity} ${releaseUnit} · ${controlValue('plume-container-type', { selectedLabel: true })}`);
     setText('plume-weather-input-summary', `${workflowRecord.weather.source} · ${windSpeed} mph from ${windDirection}° · stability ${stability}`);
     setText('plume-endpoint-summary', `EPA AEGL · ${modeled.result.endpoint.selectedDurationMinutes}-minute endpoint · AEGL-1 ${modeled.result.endpoint.aegl1} / AEGL-2 ${modeled.result.endpoint.aegl2} / AEGL-3 ${modeled.result.endpoint.aegl3} ${modeled.result.endpoint.units}`);
@@ -18795,7 +18983,6 @@ async function plotPlumeFromControls(locationOverride = null) {
     setText('plume-endpoint-status', `EPA final AEGL values linked by Chemical Companion master record and CAS ${modeled.result.endpoint.casNumber}.`);
     setText('plume-model-time-summary', new Date(workflowRecord.createdAt).toLocaleString());
     setText('plume-result-summary', 'Planning plume plotted. Field monitoring and Incident Command verification are required.');
-    updatePlumeCommandPanel(modeled.result);
     setPlumeMapResultVisible(true);
     updatePlumeModeLabel();
     setText('plume-live-status', `Plume plotted ${formatCentralZuluHtml()}.`);
@@ -18808,7 +18995,8 @@ async function plotPlumeFromControls(locationOverride = null) {
     updateOperationalPlumeReadiness(latestPlumeAvailability, null, message);
     setText('plume-overlay-status', message);
   } finally {
-    if (plotButton && isCurrentPlotRequest()) plotButton.disabled = false;
+    plumePlotInFlightCount = Math.max(0, plumePlotInFlightCount - 1);
+    if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
   }
 }
 
@@ -18881,6 +19069,9 @@ async function restoreSavedIncidentPlume(incident, refreshToken) {
 
 async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } = {}) {
   const token = ++plumeRefreshToken;
+  plumeWorkspaceRefreshing = true;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
+  try {
   // Opening an existing incident must replay its completed run before any GPS,
   // live-weather refresh, or automatic calculation can replace the evidence.
   if (replaySaved && await restoreSavedIncidentPlume(getActiveIncident(), token)) return;
@@ -18957,7 +19148,7 @@ async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } 
   if (plumeAddressInput && incidentIsActive && resolvedIncidentAddress) {
     plumeAddressInput.value = resolvedIncidentAddress;
   }
-  setText('selected-model-summary', 'Plume Model');
+  setText('selected-model-summary', 'Atmospheric Dispersion Model');
 
   // Map tiles and styles are visual support, not a prerequisite for weather.
   // Begin map initialization without allowing it to gate current conditions.
@@ -19012,6 +19203,12 @@ async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } 
   if (status) status.innerHTML = `Location and weather updated ${formatCentralZuluHtml()}.`;
   updatePlumeInputSummaries();
   scheduleAutomaticPlanningPlume();
+  } finally {
+    if (token === plumeRefreshToken) {
+      plumeWorkspaceRefreshing = false;
+      if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
+    }
+  }
 }
 
 let plumeAutomaticCalculationTimer = null;
@@ -19045,12 +19242,11 @@ function invalidatePlumeInputs() {
     try { window.localStorage.setItem(latestPlumeOverlayStorageKey, JSON.stringify(overlay)); } catch { /* In-memory state still invalidated. */ }
   }
   updatePlumeEvidenceStatus(null);
-  void clearThreatZones('Inputs changed — recalculate the Threat Zones.');
+  void clearThreatZones('Inputs changed — recalculate the modeled AEGL zones.');
   updateLivePlumeOverlay();
   renderIncidentCommandSnapshot();
   window.HazMatIQ.refreshIncidentCommand?.();
-  const plotButton = document.getElementById('plot-plume-btn');
-  if (plotButton) plotButton.disabled = false;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
 }
 
 let plumeNavigationContext = null;
@@ -19242,6 +19438,8 @@ function resetStandalonePlume() {
   clearPlumeChemicalSuggestions();
   plumeRefreshToken += 1;
   plumePlotRequestToken += 1;
+  plumeWorkspaceRefreshing = false;
+  plumePlotInFlightCount = 0;
   if (typeof plumeInitialIsolationToken === 'number') plumeInitialIsolationToken += 1;
   window.clearTimeout(plumeAutomaticCalculationTimer);
   activeChemical = null;
@@ -19931,17 +20129,22 @@ document.querySelectorAll('[data-plume-layer]').forEach((button) => {
       if (layerName === 'distance') clearPlumePointMeasurement();
       button.classList.remove('active');
       button.setAttribute('aria-pressed', 'false');
-      setText('plume-layers-status', layerName === 'hazards' ? 'Hazards layer hidden.' : `${layerName === 'zones' ? 'Threat zones' : 'Plume'} layer hidden.`);
+      const hiddenLabel = layerName === 'zones' ? 'Modeled AEGL zones' : layerName === 'centerline' ? 'Modeled plume / centerline' : layerName === 'ergProtective' ? 'ERG protective-action zone' : 'Plume';
+      setText('plume-layers-status', layerName === 'hazards' ? 'Hazards layer hidden.' : `${hiddenLabel} layer hidden.`);
       return;
     }
 
+    if (layerName === 'ergProtective' && !currentErgProtectiveActionGeoJson?.features?.length) {
+      setText('plume-layers-status', 'ERG protective-action zone unavailable until an ERG overlay is selected. It is not a modeled AEGL result.');
+      return;
+    }
     const guidesAvailable = currentThreatZoneGuideGeoJson?.features?.some((feature) => feature.properties?.guideType === 'centerline');
     if (layerName === 'zones' && !currentThreatZoneGeoJson?.features?.length) {
-      setText('plume-layers-status', 'Threat zones unavailable until plume model is run.');
+      setText('plume-layers-status', 'Modeled AEGL zones unavailable until the atmospheric dispersion model is run.');
       return;
     }
     if (layerName === 'centerline' && !guidesAvailable) {
-      setText('plume-layers-status', 'Centerline unavailable until plume model is run.');
+      setText('plume-layers-status', 'Modeled plume / centerline unavailable until calculated dispersion geometry is returned.');
       return;
     }
     if (layerName === 'distance' && !guidesAvailable) {
@@ -19959,6 +20162,7 @@ document.querySelectorAll('[data-plume-layer]').forEach((button) => {
       button.classList.add('active');
       button.setAttribute('aria-pressed', 'true');
       if (layerName === 'distance') setText('plume-layers-status', 'Click anywhere on the map to measure from the red release pin.');
+      else if (layerName === 'ergProtective') setText('plume-layers-status', 'ERG protective-action zone shown independently of modeled AEGL zones.');
       else if (layerName !== 'hazards') setText('plume-layers-status', '');
     } catch {
       plumeLayerState[layerName] = false;

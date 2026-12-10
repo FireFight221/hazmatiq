@@ -1439,9 +1439,10 @@
                       </div>
                       <div class="plume-map-layer-controls" role="group" aria-label="Map layers and overlays">
                         <span class="plume-map-control-label">LAYERS</span>
-                        <button class="plume-layer-button active" type="button" data-plume-layer="zones" aria-pressed="true">Threat Zones</button>
-                        <button class="plume-layer-button active" type="button" data-plume-layer="centerline" aria-pressed="true">Plume</button>
+                        <button class="plume-layer-button" type="button" data-plume-layer="zones" aria-pressed="false">Modeled AEGL Zones</button>
+                        <button class="plume-layer-button" type="button" data-plume-layer="centerline" aria-pressed="false">Modeled Plume / Centerline</button>
                         <button class="plume-layer-button" type="button" data-plume-layer="distance" aria-pressed="false">Distance</button>
+                        <button class="plume-layer-button" type="button" data-plume-layer="ergProtective" aria-pressed="false">ERG Protective Action</button>
                         <button class="plume-layer-button" id="plume-isolation-toggle" type="button" aria-pressed="false" title="ERG initial isolation rings around the incident. Shown automatically until a plume is run.">Isolation</button>
                         <button class="plume-layer-button" id="plume-buildings-toggle" type="button" aria-pressed="false" disabled>Buildings</button>
                       </div>

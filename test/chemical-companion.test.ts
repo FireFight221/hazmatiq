@@ -323,6 +323,13 @@ describe('normalizeChemicalProfile', () => {
     expect(profile?.medical.emsConsiderations.length).toBeGreaterThan(0);
     expect(profile?.decon.preferredMethod.length).toBeGreaterThan(0);
     expect(profile?.decon.technicalDecon.length).toBeGreaterThan(0);
+    expect(profile?.decon.methodRecords).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'water-only', medium: 'Water' }),
+      expect.objectContaining({ category: 'soap-and-water', medium: 'Water/Detergent' }),
+      expect.objectContaining({ category: 'dry', medium: 'Dry' }),
+    ]));
+    expect(profile?.decon.selectionStatus).toMatch(/no universal preference/i);
+    expect(profile?.decon.neutralizingAgents).toEqual([]);
     expect(queryChemicalProfile('Hydrazine')).toBeNull();
   });
 
@@ -452,6 +459,12 @@ describe('normalizeChemicalProfile', () => {
       'Chemical Companion decontamination method matrix',
       'Chemical Companion decontamination notes',
     ]);
+    expect(profile?.decon.methodRecords).toEqual(expect.arrayContaining([
+      expect.objectContaining({ target: 'Objects', category: 'water-only', medium: 'Water' }),
+      expect.objectContaining({ target: 'Objects', category: 'dry', medium: 'Dry' }),
+      expect.objectContaining({ target: 'Objects', category: 'specialized-solution', medium: 'Base' }),
+    ]));
+    expect(profile?.decon.neutralizingAgents).toEqual([]);
   });
 
   it.each([
@@ -462,6 +475,32 @@ describe('normalizeChemicalProfile', () => {
     expect(result).toMatchObject({ ChemicalID, ChemicalName, CasNumber, UnnaNumber });
     expect(result).toHaveProperty('ErgNumber');
     expect(result).toHaveProperty('matchReason');
+  });
+
+  it('runs isolated decon readiness scenarios without creating incident records', () => {
+    for (const ChemicalID of [10, 22, 515]) {
+      const profile = queryChemicalProfile(ChemicalID);
+      expect(profile?.decon.methodRecords.length).toBeGreaterThan(0);
+      expect(profile?.decon.selectionStatus).toMatch(/confirm physical state/i);
+    }
+
+    const waterReactive = normalizeChemicalProfile({ ChemicalID: 9001, ChemicalName: 'Training water-reactive material' }, {
+      physicalStates: [{ ChemicalPhysicalState: 'Solid' }],
+      decon: [{ state: 'Solid', type: 'Objects', method: 'Water' }],
+      deconWaterReactiveCautions: ['Reacts violently with water; keep dry.'],
+    });
+    expect(waterReactive.decon.waterReactiveCautions).toContain('Reacts violently with water; keep dry.');
+    expect(waterReactive.decon.methodRecords).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'water-only', medium: 'Water' }),
+    ]));
+
+    const unknownMixture = normalizeChemicalProfile({ ChemicalID: 9002, ChemicalName: 'Unknown training mixture' }, {
+      physicalStates: [{ ChemicalPhysicalState: 'Liquid' }],
+      decon: [],
+      deconNotes: [],
+    });
+    expect(unknownMixture.decon.methodRecords).toEqual([]);
+    expect(unknownMixture.decon.selectionStatus).toMatch(/expert verification/i);
   });
 
   it('keeps ammonia records distinct and does not promote Acetaldehyde ammonia', () => {

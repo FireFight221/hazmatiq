@@ -15,6 +15,7 @@
     "plume:aloha:compare": "npm --prefix server run plume:aloha:compare --",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:browser:plume": "node scripts/plume-browser-smoke.mjs",
     "test:watch": "vitest",
     "data:niosh": "node scripts/niosh/index.js",
     "import:tier2-facilities": "npm --prefix server run import:tier2-facilities --",

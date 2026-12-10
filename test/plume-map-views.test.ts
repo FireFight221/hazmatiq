@@ -51,10 +51,12 @@ describe("plume map views", () => {
   });
 
   it("restores and reveals calculated plume zones after map and layer state changes", () => {
-    expect(plumeUi).toContain("const plumeLayerState = { zones: true, centerline: true, distance: false, hazards: false }");
+    expect(plumeUi).toContain("const plumeLayerState = { zones: false, centerline: false, distance: false, hazards: false, ergProtective: false }");
     expect(plumeUi).toContain("plumeLayerState.zones = true;");
     expect(plumeUi).toContain("setPlumeLayerVisibility('zones', true);");
     expect(plumeUi).toContain("plumeLayerState[layerName] = true;");
+    expect(plumeUi).toContain("plumeLayerState.ergProtective = true;");
+    expect(plumeUi).toContain("addErgProtectiveActionLayers();");
     expect(plumeUi).toContain("restorePlumeMapOverlays();");
     expect(plumeUi).toContain("plumeMap.resize();");
   });
@@ -296,8 +298,9 @@ describe("plume map views", () => {
   });
 
   it("aggregates required-field validation into an actionable plume message", () => {
-    expect(plumeUi).toContain("Cannot plot plume yet. Missing: ${missingInputs.join(', ')}.");
+    expect(plumeUi).toContain("Cannot plot the atmospheric plume yet. Missing or unconfirmed input: ${missingInputs.join(', ')}.");
     expect(plumeUi).toContain("Cannot plot plume yet. Missing: Incident Location.");
+    expect(plumeUi).toContain("ERG isolation remains an independent layer; it is not substituted for the dispersion result.");
     expect(plumeUi).toContain("getMissingPlumeRequiredInputs()");
     expect(plumeUi).toContain("const saveMode = savePlumeResult(activePlumeCommand, workflowRecord");
   });

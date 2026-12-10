@@ -1,0 +1,35 @@
+# EMERGENZ release checkpoint — 2026-12-10
+
+## Recovery state
+
+- Existing PR: #28, `decon-operational-readiness-20261209` → `current-hazscope-migration`.
+- Recovered release candidate: `e701ccf4bcca3f6439aed786f3cd4bf9902d378c`.
+- No reset, clean, overwrite, duplicate PR, or customer-data discard performed.
+- This checkpoint is updated with the interactive plume correction before release work continues.
+
+## Plume blocker diagnosis and correction
+
+- A browser refresh could leave weather inputs partially populated while the workspace was still resolving location/weather/map state. Plot is now disabled during workspace refresh and while a plot request is in flight.
+- Automatic planning could run before the operator confirmed the airborne release phase. Airborne readiness and model input parsing now require Gas / vapor, Aerosol / mist, or Two-phase confirmation; the manual Plot action also cancels a pending automatic timer.
+- `/api/plume/run` returned a valid modeled result, but a later command-panel refresh overwrote the explicit completion state. Modeled AEGL zone and centerline state is now applied before the final operator-facing completion summary.
+- Optional Census/facility enrichment is now asynchronous after modeled geometry is rendered; external receptor-source delays cannot block the critical plume result, map, or saved workflow.
+- ERG protective-action overlays remain separate from modeled AEGL geometry and are not substituted for calculated dispersion output.
+
+## Fresh browser evidence
+
+- Interactive Playwright regression passed against a freshly initialized and seeded SQLite server using the actual Hazard ID search, verified suggestion, location entry, weather selection, container release-phase confirmation, and Plot Plume button.
+- Verified one `POST /api/plume/run` response with HTTP 200, rendered satellite map, modeled AEGL zones, modeled plume/centerline, and ERG Protective Action layer inactive.
+- New screenshot: `artifacts/plume-browser-smoke-ammonia-20261210.png`.
+- Permanent command: `npm run test:browser:plume`.
+
+## Verification and next steps
+
+- Focused plume suite: 97 tests passed, including ammonia API geometry, liquid spill/ERG separation, Gaussian/DEGADIS selection, release-rate workflows, validation, workspace runtime, and map-layer contracts.
+- Root typecheck, server lint, and `git diff --check` pass after the correction.
+- Next: run full root/server tests and production Docker verification; commit and push this coherent checkpoint to the existing PR branch; verify protected checks; merge PR #28 through GitHub protection; wait for Render deployment; verify live commit/version; then run the authenticated production training-incident plume workflow and capture a new production screenshot.
+- Outstanding infrastructure/scientific disclosure: plume output remains explicitly planning-only and not independently validated; retain all existing source attribution, safeguards, and validation disclosures.
+
+## Protected-check recovery
+
+- The first protected run after `b4a477f` exposed two CI-environment defects before merge: the monitoring smoke job did not install its Playwright Chromium binary, and the clean GitHub runner did not initialize the shared SQLite regression database before the root API suite.
+- Corrective workflow changes now install Chromium explicitly and initialize/seed the shared regression database before verification. No application scope or scientific safeguard was reduced.
