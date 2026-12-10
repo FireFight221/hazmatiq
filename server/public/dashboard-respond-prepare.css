@@ -90,3 +90,113 @@
   .overview-joinable-dialog-list .overview-joinable-row button { width: 100%; }
   #overview-join-incident-dialog .overview-join-incident-shell { padding: 18px; }
 }
+
+/* Shared bottom action row: desktop keeps the title and controls together;
+   narrower cards wrap the controls without changing card dimensions. */
+#overview .incident-overview-actions .overview-action-copy {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 360px);
+  column-gap: 16px;
+  align-items: center;
+  gap: 0 !important;
+}
+#overview .incident-overview-actions .overview-action-controls {
+  grid-column: 2;
+  width: 100%;
+  max-width: 360px;
+  padding-left: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+}
+#overview .incident-overview-actions .overview-action-cta {
+  width: min(230px, calc((100% - 16px) / 2));
+  min-width: 0;
+  min-height: 50px;
+  margin: 0 !important;
+  padding: 12px 14px;
+  font-size: 16px;
+  line-height: 1.1;
+}
+#overview .incident-overview-actions .overview-action-cta[hidden] { display: none !important; }
+#overview .incident-overview-actions .overview-action-prepare .overview-action-cta { width: min(230px, 100%); }
+
+@media (max-width: 1100px) {
+  #overview .incident-overview-actions .overview-action-copy {
+    grid-template-columns: 1fr;
+    row-gap: 24px !important;
+  }
+  #overview .incident-overview-actions .overview-action-controls {
+    grid-column: auto;
+    max-width: none;
+    justify-content: flex-start;
+  }
+  #overview .incident-overview-actions .overview-action-cta,
+  #overview .incident-overview-actions .overview-action-prepare .overview-action-cta {
+    width: min(230px, 100%);
+  }
+}
+
+/* Desktop action-row contract: reserve real space for the large title before
+   sizing the controls. Buttons share the available control width instead of
+   relying on offsets that can overlap the title at narrower desktop widths. */
+@media (min-width: 1101px) {
+  #overview .incident-overview-actions .overview-action-btn {
+    padding: clamp(24px, 2.2vw, 34px) !important;
+  }
+
+  #overview .incident-overview-actions .overview-action-copy {
+    grid-template-columns: minmax(0, 1fr) minmax(0, min(492px, 48%));
+    row-gap: 0 !important;
+    column-gap: 24px !important;
+    min-width: 0;
+  }
+
+  #overview .incident-overview-actions .overview-action-title {
+    min-width: 0;
+    white-space: nowrap !important;
+  }
+
+  #overview .incident-overview-actions .overview-action-controls {
+    display: flex;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    gap: 16px;
+  }
+
+  #overview .incident-overview-actions .overview-action-cta {
+    flex: 1 1 0;
+    width: auto;
+    max-width: 250px;
+    height: 50px !important;
+    min-height: 50px !important;
+    max-height: 50px !important;
+    box-sizing: border-box !important;
+    border-width: 2px !important;
+  }
+
+  #overview .incident-overview-actions .overview-action-controls .overview-action-cta:only-child {
+    flex: 0 1 250px;
+    width: min(250px, 100%);
+  }
+}
+
+@media (max-width: 760px) {
+  /* Keep the compact stack uniform; the legacy fit-content rule otherwise
+     sizes each label independently and makes the action group look uneven. */
+  #overview .incident-overview-actions .overview-action-controls {
+    gap: 16px !important;
+  }
+
+  #overview .incident-overview-actions .overview-action-cta,
+  #overview .incident-overview-actions .overview-action-prepare .overview-action-cta {
+    flex: 0 0 min(230px, 100%) !important;
+    width: min(230px, 100%) !important;
+    height: 50px !important;
+    min-height: 50px !important;
+    max-height: 50px !important;
+    box-sizing: border-box !important;
+    border-width: 2px !important;
+  }
+}

@@ -1,4 +1,4 @@
-.em-platform-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:6px 12px;background:#081d30;color:#f4f7fa;font:600 13px/1.4 Arial,sans-serif;border-bottom:1px solid #476276}
+.em-platform-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:6px 12px;background:#081d30;color:#f4f7fa;font:600 13px/1.4 Arial,sans-serif;border-bottom:0}
 html.em-auth-pending{min-height:100%;background:#061827 url('/assets/emergenz-smoke-background-v2.webp') center/cover fixed no-repeat}
 html.em-auth-pending body{background:transparent}
 html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar-spacer{visibility:hidden}
@@ -19,7 +19,7 @@ html.em-auth-pending .app-shell,html.em-auth-pending .em-platform-bar-spacer{vis
 .em-platform-dialog button{margin:5px 6px 5px 0}.em-platform-dialog p{margin:10px 0}.em-platform-dialog article{border-top:1px solid #476276;padding:12px 0}
 @media print{.em-platform-bar,.em-platform-dialog{display:none!important}}
 /* Compact connection indicator; installation and account details live in Settings. */
-.em-platform-bar-spacer{height:34px;box-sizing:border-box;background:#081d30;border-bottom:1px solid #476276}
+.em-platform-bar-spacer{height:34px;box-sizing:border-box;background:#081d30;border-bottom:0}
 .em-platform-bar{position:absolute;top:0;right:0;left:0;z-index:10}
 .em-platform-bar{padding:3px 12px;gap:10px;font-size:12px;min-height:27px}
 .em-platform-connection{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}

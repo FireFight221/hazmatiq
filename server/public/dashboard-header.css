@@ -25,7 +25,7 @@ body {
 
 .app-shell {
   box-sizing: border-box;
-  padding: var(--app-top-space) !important;
+  padding: 0 !important;
 }
 
 .app-shell > .app-header-row {
@@ -46,10 +46,10 @@ body {
   overflow: hidden !important;
   margin-top: 0 !important;
   margin-bottom: var(--header-content-gap) !important;
-  border: 1px solid rgba(104, 151, 185, 0.68) !important;
-  border-radius: 12px !important;
-  background: linear-gradient(180deg, #0b2944 0%, #061a2e 100%) !important;
-  box-shadow: 0 7px 18px rgba(6, 26, 46, 0.28) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #081d30 !important;
+  box-shadow: none !important;
 }
 
 .app-shell > .app-header-row .command-header-plume {
@@ -76,7 +76,7 @@ body {
 }
 
 .app-shell > .app-header-row .hazmat-command-identity {
-  padding: 5px 12px !important;
+  padding: 0 12px !important;
 }
 
 .app-shell > .app-header-row .hazmat-command-identity .brand,
@@ -98,7 +98,7 @@ body {
   gap: 5px !important;
   width: 100% !important;
   height: 100% !important;
-  max-height: 70px !important;
+  max-height: none !important;
   max-width: none !important;
   overflow: hidden !important;
   filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.42));
@@ -111,7 +111,7 @@ body {
   height: 100% !important;
   aspect-ratio: 604 / 589;
   max-width: 26% !important;
-  max-height: 72px !important;
+  max-height: none !important;
   object-fit: contain !important;
   object-position: center !important;
 }
@@ -124,7 +124,7 @@ body {
   aspect-ratio: 1524 / 295;
   min-width: 0 !important;
   max-width: calc(100% - 76px) !important;
-  max-height: 70px !important;
+  max-height: none !important;
   object-fit: contain !important;
   object-position: left center !important;
 }
@@ -249,6 +249,14 @@ body {
   }
 }
 
+/* The status strip and application header share one uninterrupted navy field
+   on compact dashboard viewports as well as desktop. */
+@media (max-width: 760px) {
+  .app-shell:has(#overview.view.active) {
+    padding: 0 !important;
+  }
+}
+
 .app-shell:has(#overview.view.active) > .layout {
   padding-top: 0 !important;
   padding-right: var(--dashboard-content-gutter) !important;
@@ -272,7 +280,7 @@ body {
     grid-column: 1;
     grid-row: 1;
     height: 88px !important;
-    padding: 5px 12px !important;
+    padding: 0 12px !important;
   }
 
   .app-shell > .app-header-row .app-primary-nav {
@@ -769,7 +777,7 @@ body {
   }
   .app-shell > .command-header.app-header-row .hazmat-command-identity,
   .app-shell:not(:has(#overview.view.active)) > .command-header.app-header-row .hazmat-command-identity {
-    padding-block: 2px !important;
+    padding-block: 0 !important;
     padding-right: var(--dashboard-card-gap) !important;
   }
 }
