@@ -27,6 +27,15 @@
 - Existing browser evidence was inspected for the current Decon and ammonia plume workflows (`artifacts/decon-desktop-20261210.png`, `artifacts/ammonia-plume-desktop-20261210.png`). No browser-control MCP tool or local Chromium executable is available in this Codespace, so a new interactive browser session could not be launched here; the focused API/UI regression suites and retained browser captures remain the available acceptance evidence.
 - Remaining release work is external-state verification only: protected GitHub promotion and Render live deployment/version confirmation. No production deploy was triggered from this unmerged feature branch.
 
+## Browser and resilience continuation — 2026-12-10
+
+- Real Playwright offline-shell regression passed at 1440px and 390px after deliberately corrupting seven cached image/SVG entries; the service worker now repairs invalid core entries after a successful navigation and caches the WebP assets actually used by the live shell.
+- Real Playwright monitoring workflow passed: 19-unit starter inventory, deployment/coordinate update, and manual NH3 reading/status update.
+- Real Playwright Hazard ID/Decon workflow passed through the ammonia profile: all four technical stages rendered, the FirstLine DFG link resolved to the authenticated DFG entrypoint, and no page errors were reported.
+- The retained ammonia plume browser capture shows calculated modeled geometry. The synthetic backend regression remains green (`HTTP 200`, `aegl-plume`, non-empty AEGL geometry, `mapOverlay: null`), and all plume safeguards/model-selection API tests remain green. A fresh automated browser attempt was not accepted as a completed plume submission because the local map/location refresh timing stalled before a `/api/plume/run` request; this remains a browser-environment acceptance limitation to verify in CI/interactive Chrome before production promotion, not evidence to bypass the dispersion safeguards.
+- Added/updated validation coverage for the ammonia API contract, offline shell repair, and portable bundled-Chromium monitoring smoke runner.
+- Full validation after these changes: root `83` files / `793` tests passed; server `16` files / `155` tests passed; root/server typechecks passed; root/server lint passed with only 9 pre-existing root warnings.
+
 ## Recovery state
 
 - Production baseline: PR #22, merge commit `337c347`, deployed from `current-hazscope-migration`.

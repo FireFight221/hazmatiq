@@ -15,12 +15,18 @@ async function shellManifest(publicDirectory: string): Promise<ShellManifest> {
   // installed shell can load successfully offline with blank branding/cards.
   const sharedVisuals = [
     '/assets/emergenz-compass-tight.png?v=1',
+    '/assets/emergenz-compass-tight.webp?v=1',
     '/assets/emergenz-wordmark-tight.png?v=1',
+    '/assets/emergenz-wordmark-tight.webp?v=1',
+    '/assets/emergenz-logo-transparent.webp?v=1',
     '/assets/page-nav-icons.svg',
     '/assets/monitor-device.svg?gold=1',
     '/assets/home-action-incident-v2.png?v=1',
+    '/assets/home-action-incident-v2.webp?v=2',
     '/assets/home-action-planning-v2.png?v=3',
+    '/assets/home-action-planning-v2.webp?v=4',
     '/assets/home-action-reports-v2.png?v=3',
+    '/assets/home-action-reports-v2.webp?v=4',
     '/assets/emergenz-smoke-background-v2.webp?v=opening-smoke-20261210',
   ];
   const core = [...new Set(['/', '/manifest.webmanifest', '/assets/emergenz-app-32-v2.png', '/assets/emergenz-app-192-v2.png', '/assets/emergenz-app-512-v2.png', '/assets/emergenz-app-maskable-512-v2.png', ...sharedVisuals, ...links.map((link) => {

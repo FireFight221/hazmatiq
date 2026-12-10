@@ -33,6 +33,7 @@ describe("ammonia plume API regression", () => {
     const zones = Array.isArray(body.threatZones)
       ? body.threatZones as Array<{ polygon?: unknown }>
       : [];
+    const endpoint = body.endpoint as Record<string, unknown> | undefined;
 
     expect(response.status).toBe(200);
     expect(body).toMatchObject({
@@ -40,7 +41,7 @@ describe("ammonia plume API regression", () => {
       modelMode: "HAZMATIQ_PLANNING_ESTIMATE",
       validation: { validationStatus: "Not independently validated" },
     });
-    expect(body.endpoint?.casNumber).toBe("7664-41-7");
+    expect(endpoint?.casNumber).toBe("7664-41-7");
     expect(zones).toEqual(expect.arrayContaining([
       expect.objectContaining({ thresholdKind: "AEGL", polygon: expect.arrayContaining([expect.any(Array)]) }),
     ]));
