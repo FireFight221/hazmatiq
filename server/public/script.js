@@ -5590,25 +5590,36 @@ function createChemmMedicalGuidance(profile) {
   const heading = document.createElement('h4');
   heading.className = 'chemical-profile-section-heading';
   const headingText = document.createElement('span');
-  headingText.textContent = 'CHEMM Medical Guidance';
+  headingText.textContent = 'MEDICAL GUIDANCE';
   heading.append(createChemicalProfileIcon('medical'), headingText);
 
   const description = document.createElement('p');
   description.className = 'chemical-profile-medical-guidance-description';
-  description.textContent = `Chemical Hazards Emergency Medical Management guidance for ${profile?.header?.name || 'the selected chemical'}.`;
+  const identity = profile?.header || {};
+  const identityParts = [identity.name, identity.cas && `CAS ${identity.cas}`, identity.un && `UN ${identity.un}`].filter(Boolean);
+  description.textContent = `CHEMM remains the primary medical reference. Search the selected identity${identityParts.length ? ` (${identityParts.join(' · ')})` : ''} in its official Patient Care portal.`;
 
   const warning = document.createElement('p');
   warning.className = 'chemical-profile-medical-guidance-warning';
   warning.textContent = 'Verify patient care with medical direction and current official guidance.';
 
-  const link = document.createElement('a');
-  link.className = 'chemical-profile-medical-link';
-  link.href = 'https://chemm.hhs.gov/mmghome.htm';
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  link.textContent = 'Open CHEMM Medical Management Guidelines';
+  const actions = document.createElement('div');
+  actions.className = 'chemical-profile-medical-actions';
+  const sources = Array.isArray(profile?.medicalSources) ? profile.medicalSources : [];
+  sources.slice(0, 2).forEach((source) => {
+    if (!source?.url) return;
+    const link = document.createElement('a');
+    link.className = `chemical-profile-medical-link ${source.sourceName === 'CDC/ATSDR' ? 'chemical-profile-medical-link-cdc' : 'chemical-profile-medical-link-chemm'}`;
+    link.href = source.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = source.sourceName === 'CHEMM' ? 'Open CHEMM Patient Care' : 'Open CDC/ATSDR Medical Management Guidelines';
+    link.dataset.sourceScope = source.scope || 'general-reference';
+    link.title = source.matchBasis || '';
+    actions.append(link);
+  });
 
-  section.append(heading, description, warning, link);
+  section.append(heading, description, warning, actions);
   return section;
 }
 

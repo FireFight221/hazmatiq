@@ -170,7 +170,8 @@ describe("Chemical Profile UI system", () => {
     }
     expect(script).toContain('function createChemmMedicalGuidance(profile)');
     expect(script).toContain("createProfileSection('Entry Cautions'");
-    expect(script).toContain('Open CHEMM Medical Management Guidelines');
+    expect(script).toContain('Open CHEMM Patient Care');
+    expect(script).toContain('Open CDC/ATSDR Medical Management Guidelines');
     expect(script).toContain("createProfileSection('Source Traceability', chemicalProfileSources(profile), true)");
     expect(script).toContain('content.replaceChildren(fragment);');
     expect(styles).toContain('.chemical-profile-content-card');
@@ -182,7 +183,7 @@ describe("Chemical Profile UI system", () => {
     const medical = script.slice(script.indexOf("{ key: 'medical'"), script.indexOf("{ key: 'fire'"));
     expect(medical).toContain('createChemmMedicalGuidance(profile)');
     expect(medical).toContain("createProfileSection('Entry Cautions'");
-    expect(script).toContain("link.href = 'https://chemm.hhs.gov/mmghome.htm'");
+    expect(script).toContain('source.url');
     expect(script).toContain("link.target = '_blank'");
     expect(styles).toContain('grid-template-columns: minmax(0, 1fr) !important;');
     expect(styles).toContain('.chemical-profile-medical-link');

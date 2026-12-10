@@ -7,9 +7,10 @@ This registry governs which official sources may populate the separate CBRNE/Rad
 | `NIOSH_ERSH_DB` | [NIOSH Emergency Response Safety and Health Database](https://www.cdc.gov/niosh/ershdb/default.html) | Primary multi-domain responder facts |
 | `NRT_CBRN_QRG` | [National Response Team CBRN Quick Reference Guides](https://www.epa.gov/emergency-response/chemical-biological-radiological-and-nuclear-quick-reference-guides) | Early consequence-management guidance |
 | `NRT_ANTHRAX_QRG` | [NRT Anthrax QRG](https://nrt.response.epa.gov/sites/2/files/NRT%20CBRN%20BIO%20UPDATE%20Anthrax%20QRG_FINAL%202022%2002%2016.pdf) | Anthrax-specific responder pack |
-| `CHEMM` | [Chemical Hazards Emergency Medical Management](https://chemm.hhs.gov/) | CWA medical context |
-| `CHEMM_NERVE_AGENTS` | [CHEMM Nerve Agents](https://chemm.hhs.gov/nerveagents.htm) | Nerve-agent recognition and medical context |
-| `CHEMM_SARIN_PREHOSPITAL` | [CHEMM Sarin Prehospital Medical Management](https://chemm-cms.beam.hhs.gov/sarin_prehospital_mmg) | Sarin prehospital medical target; import blocked while unavailable |
+| `CHEMM` | [CHEMM Patient Care](https://www.chemm.hhs.gov/patient-care) | Chemical-specific patient-care index and CWA medical context |
+| `CHEMM_DOWNLOAD` | [Download CHEMM](https://www.chemm.hhs.gov/download-chemm) | Official optional offline package; external links still require connectivity |
+| `CHEMM_NERVE_AGENTS` | [CHEMM Patient Care](https://www.chemm.hhs.gov/patient-care) | Nerve-agent recognition and medical context; verify selected chemical record |
+| `CHEMM_SARIN_PREHOSPITAL` | [CHEMM Patient Care](https://www.chemm.hhs.gov/patient-care) | Sarin prehospital medical target; no legacy deep route is assumed |
 | `CAMEO_CHEMICALS` | [CAMEO Chemicals](https://cameochemicals.noaa.gov/) | Supporting CWA/TIC properties and response facts |
 | `EPA_AEGL` | [EPA AEGL values](https://www.epa.gov/aegl/access-acute-exposure-guideline-levels-aegls-values) | Exact chemical/CAS-linked inhalation endpoints |
 | `OPCW_SCHEDULED_CHEMICALS` | [OPCW Scheduled Chemicals Database](https://apps.opcw.org/cas/default.aspx) | Identity and classification only |

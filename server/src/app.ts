@@ -68,6 +68,8 @@ import { requestFingerprint, sendCustomerRequestEmails, webhookStatus, type Cust
 import { Resend } from "resend";
 import { honeywellSafetySuiteReadiness } from "./monitoring-readiness.js";
 import { pipelineIntelligenceContract } from "./pipeline-intelligence.js";
+import { medicalSourcesForChemical } from "../../src/data/medical-source-registry.js";
+import { AUTHORITATIVE_SOURCE_REGISTRY } from "../../src/data/authoritative-source-registry.js";
 
 const planningModelMode = PLUME_MODEL_MODES.HAZMATIQ_PLANNING_ESTIMATE;
 const ergModelMode = PLUME_MODEL_MODES.ERG_ISOLATION_PROTECTIVE_ACTION_OVERLAY;
@@ -534,6 +536,12 @@ app.get("/api/admin/dashboard", async (c) => {
     overview: { agencies: organizations.filter((item) => item.id !== "platform-owner").length, accounts: accounts.filter((item) => item.role !== "owner").length, activeTrials: organizations.filter((item) => item.plan === "commander_trial" && item.status === "active").length, pilotPartners: accounts.filter((item) => item.plan === "pilot").length },
     requests: requests.slice(0, 100), support: support.slice(0, 100), organizations, accounts: accounts.slice(0, 200), audit, health: { application: "Operational", database: "Operational", authentication: "Operational", email: process.env.RESEND_API_KEY ? "Configured" : "Not Configured", synchronization: "Operational", version: (await appVersion(publicDirectory)).commit },
   });
+});
+
+app.get("/api/admin/source-registry", (c) => {
+  const owner = ownerForRequest(c);
+  if (!owner) return c.json({ error: "Owner authorization required" }, 403);
+  return c.json({ generatedAt: new Date().toISOString(), sources: AUTHORITATIVE_SOURCE_REGISTRY });
 });
 
 // ─── Preparedness workspaces ────────────────────────────────────────────
@@ -1437,6 +1445,11 @@ app.get("/api/chemicals/:id/profile", async (c) => {
       reviewStatus: "master-record",
     },
     sourceLinks,
+    medicalSources: medicalSourcesForChemical({
+      name: profile.header.name,
+      cas: profile.header.cas,
+      un: profile.header.un,
+    }),
     ...profile,
     isolationErg: {
       ...profile.isolationErg,

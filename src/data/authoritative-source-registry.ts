@@ -1,0 +1,24 @@
+export type AuthoritativeSourceStatus = "verified" | "review-required" | "legacy-unavailable";
+
+export type AuthoritativeSourceRegistryEntry = {
+  id: string;
+  agency: string;
+  name: string;
+  url: string | null;
+  status: AuthoritativeSourceStatus;
+  lastVerified: string;
+  notes: string;
+};
+
+export const AUTHORITATIVE_SOURCE_REGISTRY: readonly AuthoritativeSourceRegistryEntry[] = Object.freeze([
+  { id: "CHEMM_PATIENT_CARE", agency: "HHS / ASPR", name: "CHEMM Patient Care", url: "https://www.chemm.hhs.gov/patient-care", status: "verified", lastVerified: "2026-12-09", notes: "Official searchable chemical-specific patient-care index; deep routes are not guessed." },
+  { id: "CHEMM_DOWNLOAD", agency: "HHS / ASPR", name: "Download CHEMM offline package", url: "https://www.chemm.hhs.gov/download-chemm", status: "verified", lastVerified: "2026-12-09", notes: "Official PWA download; requires user acknowledgement and initial connectivity, with external links unavailable offline." },
+  { id: "CDC_ATSDR_MMG", agency: "CDC / ATSDR", name: "Medical Management Guidelines", url: "https://wwwn.cdc.gov/TSP/MMG/MMGLanding.aspx", status: "verified", lastVerified: "2026-12-09", notes: "Use a chemical-specific record only after CAS/UN/name match." },
+  { id: "NIOSH_NPG", agency: "CDC / NIOSH", name: "NIOSH Pocket Guide", url: "https://www.cdc.gov/niosh/npg/", status: "verified", lastVerified: "2026-12-09", notes: "Bundled chemical records remain available offline." },
+  { id: "CAMEO_CHEMICALS", agency: "NOAA / EPA", name: "CAMEO Chemicals", url: "https://cameochemicals.noaa.gov/", status: "verified", lastVerified: "2026-12-09", notes: "Use exact chemical identity linkage." },
+  { id: "OSHA_CHEMICAL_DATA", agency: "OSHA", name: "OSHA Chemical Data", url: "https://www.osha.gov/chemicaldata", status: "verified", lastVerified: "2026-12-09", notes: "Regulatory reference; not a treatment or plume model." },
+  { id: "EPA_AEGL", agency: "EPA", name: "Acute Exposure Guideline Levels", url: "https://www.epa.gov/aegl/access-acute-exposure-guideline-levels-aegls-values", status: "verified", lastVerified: "2026-12-09", notes: "Exact CAS and duration linkage required." },
+  { id: "PHMSA_ERG", agency: "PHMSA", name: "Emergency Response Guidebook", url: "https://www.phmsa.dot.gov/training/hazmat/erg/emergency-response-guidebook-erg", status: "verified", lastVerified: "2026-12-09", notes: "2024 ERG data is bundled for offline use." },
+  { id: "REMM", agency: "HHS / REMM", name: "Radiation Emergency Medical Management", url: "https://remm.hhs.gov/", status: "verified", lastVerified: "2026-12-09", notes: "Radiological medical reference; medical direction remains required." },
+  { id: "WISER", agency: "NIH / NLM", name: "WISER", url: null, status: "legacy-unavailable", lastVerified: "2026-12-09", notes: "Legacy reference retired from active links; no replacement is presented as equivalent." },
+]);
