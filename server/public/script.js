@@ -11400,10 +11400,9 @@ document.addEventListener('hazmatiq:ppe-selection', (event) => updateIncidentPpe
 
 function syncPlumeChemicalSelection() {
   const plumeChemicalInput = document.getElementById('plume-chemical-input');
-  const plotButton = document.getElementById('plot-plume-btn');
   const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
   if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || '';
-  if (plotButton) plotButton.disabled = false;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
   setText('plume-input-status', '');
   updatePlumeReleaseCapabilities();
   const capabilities = currentPlumeWorkflowCapabilities();
@@ -12721,6 +12720,8 @@ document.addEventListener('click', (event) => {
 
 let plumeRefreshToken = 0;
 let plumePlotRequestToken = 0;
+let plumeWorkspaceRefreshing = false;
+let plumePlotInFlightCount = 0;
 let plumeMap = null;
 let plumeMapReady = null;
 let plumeSourceMarker = null;
@@ -12743,6 +12744,12 @@ let latestPlumeModelResult = null;
 let currentPlume3dEnvelopeGeoJson = null;
 let plumeManualLocation = null;
 let plumeWeatherSources = { openMeteo: null, nws: null };
+
+function syncPlumePlotButtonState() {
+  const button = document.getElementById('plot-plume-btn');
+  if (!button) return;
+  button.disabled = plumeWorkspaceRefreshing || plumePlotInFlightCount > 0;
+}
 const plumeHazardsCacheKey = 'hazmatiq_plume_hazards_cache';
 const plumeLayerState = { zones: false, centerline: false, distance: false, hazards: false, ergProtective: false };
 const plumeLayerIds = {
@@ -17431,7 +17438,7 @@ function readPlumeModelInputs(location) {
   if (!['plume', 'puff'].includes(releaseKind)) throw new Error('Select an airborne release type.');
   const capabilities = currentPlumeWorkflowCapabilities();
   if (!capabilities.releaseTypes.includes(releaseKind)) throw new Error('The verified chemical profile does not support this release type.');
-  if (capabilities.hasLiquidState && !capabilities.hasGasState && !isAirborneReleasePhaseConfirmed()) {
+  if (!isAirborneReleasePhaseConfirmed()) {
     throw new Error('Confirm the release phase as Gas / vapor, Aerosol / mist, or Two-phase before modeling airborne material.');
   }
   if (!Number.isFinite(releaseQuantity) || releaseQuantity <= 0) throw new Error('Enter a release quantity greater than zero.');
@@ -17779,7 +17786,7 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
   const cas = availability?.chemicalIdentity?.casNumber || result?.chemicalIdentity?.casNumber
     || chemicalContext.profile?.header?.cas || chemicalContext.chemical?.cas || '';
   const missing = getMissingPlumeRequiredInputs();
-  const releaseLabels = new Set(['Release Type', 'Release Quantity', 'Puff Evaluation Time', 'Release Duration', 'Valid Release Height']);
+  const releaseLabels = new Set(['Release Type', 'Release Quantity', 'Puff Evaluation Time', 'Release Duration', 'Release Phase', 'Valid Release Height']);
   const weatherLabels = new Set(['Wind Speed', 'Wind Direction', 'Temperature', 'Current Weather Observation', 'Configured Live Weather Source']);
   const missingRelease = missing.filter((item) => releaseLabels.has(item));
   const missingWeather = missing.filter((item) => weatherLabels.has(item));
@@ -18333,6 +18340,7 @@ function getMissingPlumeRequiredInputs() {
   if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
   if (releaseType === 'puff' && !(Number(document.getElementById('plume-puff-duration')?.value) > 0)) missing.push('Puff Evaluation Time');
   if (releaseType === 'plume' && !(Number(document.getElementById('plume-release-duration')?.value) > 0)) missing.push('Release Duration');
+  if (!isAirborneReleasePhaseConfirmed()) missing.push('Release Phase');
   const releaseHeight = document.getElementById('plume-release-height')?.value;
   if (releaseHeight !== '' && (!Number.isFinite(Number(releaseHeight)) || Number(releaseHeight) < 0)) missing.push('Valid Release Height');
   if (!(Number(document.getElementById('plume-wind-speed')?.value) > 0)) missing.push('Wind Speed');
@@ -18741,12 +18749,14 @@ function saveLatestPlumeOverlay({ location, releaseType, windSpeed, windDirectio
 }
 
 async function plotPlumeFromControls(locationOverride = null) {
+  window.clearTimeout(plumeAutomaticCalculationTimer);
   const plotRequestToken = ++plumePlotRequestToken;
+  plumePlotInFlightCount += 1;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
   const isCurrentPlotRequest = () => plotRequestToken === plumePlotRequestToken;
   const ensureCurrentPlotRequest = () => {
     if (!isCurrentPlotRequest()) throw new Error('PLUME PLOT SUPERSEDED');
   };
-  const plotButton = document.getElementById('plot-plume-btn');
   const plottingIncidentId = getActiveIncident()?.incidentId || null;
   const plotChemicalContext = getIncidentChemicalContext(getActiveIncident());
   const plotChemical = plotChemicalContext.chemical;
@@ -18762,7 +18772,6 @@ async function plotPlumeFromControls(locationOverride = null) {
       throw new Error('PLUME SAVE BLOCKED — ACTIVE INCIDENT / PLUME CHEMICAL MISMATCH');
     }
   };
-  if (plotButton) plotButton.disabled = true;
   setText('plume-input-status', 'Checking source-backed plume and ERG guidance…');
   document.getElementById('plume-input-status')?.setAttribute('data-state', 'working');
   setText('plume-overlay-status', 'Calculating plume zones…');
@@ -18905,13 +18914,13 @@ async function plotPlumeFromControls(locationOverride = null) {
       renderIncidentCommandSnapshot();
       setText('plume-input-status', `${ergFallbackReason ? `${ergFallbackReason} ` : ''}ERG protective-action guide displayed. Verify spill size, day/night condition, current ERG, field observations, monitoring, and Incident Command.`);
       document.getElementById('plume-input-status')?.setAttribute('data-state', 'planning');
+      updatePlumeCommandPanel(modeled.result);
       setText('selected-model-summary', 'ERG Overlay — Not a Plume Model');
       setText('plume-endpoint-summary', `${erg.source} · UN ${erg.un} · Guide ${erg.guide} · ${erg.spillSize} spill · ${erg.period}`);
       setText('plume-zone-meaning-summary', 'Bright orange circle: ERG Initial Isolation. Any protective-action guide area is separate; neither is a toxic concentration zone.');
       setText('plume-endpoint-status', modeled.result.endpointStatus);
       setText('plume-model-time-summary', new Date(workflowRecord.createdAt).toLocaleString());
       setText('plume-result-summary', `${ergFallbackReason ? `${ergFallbackReason} ` : ''}ERG protective-action overlay displayed. Verify with the current ERG, field observations, monitoring, and Incident Command.`);
-      updatePlumeCommandPanel(modeled.result);
       setPlumeMapResultVisible(true);
       updatePlumeModeLabel();
       setText('plume-live-status', `ERG protective-action overlay displayed ${formatCentralZuluHtml()}.`);
@@ -18923,7 +18932,10 @@ async function plotPlumeFromControls(locationOverride = null) {
     const rendered = await renderThreatZones(geojson, label);
     ensureCurrentPlotRequest();
     if (!rendered) throw new Error('The model did not return a displayable threshold polygon.');
-    await loadThreatIntelligence(currentThreatZoneGeoJson?.features || [], modeled.result);
+    // Modeled geometry is the critical operator result. Receptor/facility
+    // enrichment is supplementary and must not hold the plume summary, save,
+    // or map-rendering workflow behind an external data-source timeout.
+    void loadThreatIntelligence(currentThreatZoneGeoJson?.features || [], modeled.result);
     ensureCurrentPlotRequest();
     const releaseQuantity = document.getElementById('plume-release-quantity')?.value;
     const releaseUnit = document.getElementById('plume-release-unit')?.selectedOptions?.[0]?.textContent;
@@ -18962,6 +18974,7 @@ async function plotPlumeFromControls(locationOverride = null) {
     renderIncidentCommandSnapshot();
     setText('plume-input-status', '');
     document.getElementById('plume-input-status')?.removeAttribute('data-state');
+    updatePlumeCommandPanel(modeled.result);
     setText('selected-model-summary', modeled.result.modelModeLabel || modeled.result.modelName || modeled.result.modelMode || 'Planning Plume');
     setText('plume-release-summary', `${releaseType} · ${releaseQuantity} ${releaseUnit} · ${controlValue('plume-container-type', { selectedLabel: true })}`);
     setText('plume-weather-input-summary', `${workflowRecord.weather.source} · ${windSpeed} mph from ${windDirection}° · stability ${stability}`);
@@ -18970,7 +18983,6 @@ async function plotPlumeFromControls(locationOverride = null) {
     setText('plume-endpoint-status', `EPA final AEGL values linked by Chemical Companion master record and CAS ${modeled.result.endpoint.casNumber}.`);
     setText('plume-model-time-summary', new Date(workflowRecord.createdAt).toLocaleString());
     setText('plume-result-summary', 'Planning plume plotted. Field monitoring and Incident Command verification are required.');
-    updatePlumeCommandPanel(modeled.result);
     setPlumeMapResultVisible(true);
     updatePlumeModeLabel();
     setText('plume-live-status', `Plume plotted ${formatCentralZuluHtml()}.`);
@@ -18983,7 +18995,8 @@ async function plotPlumeFromControls(locationOverride = null) {
     updateOperationalPlumeReadiness(latestPlumeAvailability, null, message);
     setText('plume-overlay-status', message);
   } finally {
-    if (plotButton && isCurrentPlotRequest()) plotButton.disabled = false;
+    plumePlotInFlightCount = Math.max(0, plumePlotInFlightCount - 1);
+    if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
   }
 }
 
@@ -19056,6 +19069,9 @@ async function restoreSavedIncidentPlume(incident, refreshToken) {
 
 async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } = {}) {
   const token = ++plumeRefreshToken;
+  plumeWorkspaceRefreshing = true;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
+  try {
   // Opening an existing incident must replay its completed run before any GPS,
   // live-weather refresh, or automatic calculation can replace the evidence.
   if (replaySaved && await restoreSavedIncidentPlume(getActiveIncident(), token)) return;
@@ -19187,6 +19203,12 @@ async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } 
   if (status) status.innerHTML = `Location and weather updated ${formatCentralZuluHtml()}.`;
   updatePlumeInputSummaries();
   scheduleAutomaticPlanningPlume();
+  } finally {
+    if (token === plumeRefreshToken) {
+      plumeWorkspaceRefreshing = false;
+      if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
+    }
+  }
 }
 
 let plumeAutomaticCalculationTimer = null;
@@ -19224,8 +19246,7 @@ function invalidatePlumeInputs() {
   updateLivePlumeOverlay();
   renderIncidentCommandSnapshot();
   window.HazMatIQ.refreshIncidentCommand?.();
-  const plotButton = document.getElementById('plot-plume-btn');
-  if (plotButton) plotButton.disabled = false;
+  if (typeof syncPlumePlotButtonState === 'function') syncPlumePlotButtonState();
 }
 
 let plumeNavigationContext = null;
@@ -19417,6 +19438,8 @@ function resetStandalonePlume() {
   clearPlumeChemicalSuggestions();
   plumeRefreshToken += 1;
   plumePlotRequestToken += 1;
+  plumeWorkspaceRefreshing = false;
+  plumePlotInFlightCount = 0;
   if (typeof plumeInitialIsolationToken === 'number') plumeInitialIsolationToken += 1;
   window.clearTimeout(plumeAutomaticCalculationTimer);
   activeChemical = null;
