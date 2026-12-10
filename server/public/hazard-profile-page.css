@@ -678,6 +678,24 @@
   transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
 }
 
+#chemical-id-results .chemical-profile-medical-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 2px;
+}
+
+#chemical-id-results .chemical-profile-medical-link-cdc {
+  border-color: #2f86bd;
+  background: #1765b0;
+  color: #fff;
+}
+
+#chemical-id-results .chemical-profile-medical-link-cdc:hover,
+#chemical-id-results .chemical-profile-medical-link-cdc:focus-visible {
+  background: #287fc4;
+}
+
 #chemical-id-results .chemical-profile-medical-link::after {
   content: "↗";
   flex: 0 0 auto;

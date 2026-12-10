@@ -26,6 +26,7 @@
     "import:tier2-details": "node --import tsx src/import-tier2-details.ts",
     "import:tier2-private": "node --import tsx src/import-tier2-private.ts",
     "verify:tier2-links": "node --import tsx src/verify-tier2-links.ts",
+    "sources:validate": "node --import tsx src/validate-authoritative-sources.ts",
     "plume:validation": "node --import tsx src/validate-plume-model.ts",
     "plume:validation:gate": "node --import tsx src/validate-plume-model.ts --require-validated",
     "plume:aloha:compare": "node --import tsx ../scripts/aloha/compare.ts",

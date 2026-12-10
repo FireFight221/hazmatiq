@@ -200,7 +200,7 @@ export const CBRNE_MANUAL_SOURCE_PACKS: readonly CbrneImportPackage[] = [
     sourceRegistryId: "CHEMM_NERVE_AGENTS",
     sourceName: "CHEMM Nerve Agents",
     sourceDocumentTitle: "Organophosphorus Pesticides and Nerve Agents — Cholinergic or Nerve Agent Toxidrome",
-    sourceUrl: "https://chemm.hhs.gov/nerveagents.htm",
+    sourceUrl: "https://www.chemm.hhs.gov/patient-care",
     importedAt: IMPORTED_AT,
     importedBy: "Manual",
     reviewStatus: "Requires SME Review",

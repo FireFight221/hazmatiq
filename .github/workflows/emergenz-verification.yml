@@ -4,6 +4,8 @@ on:
     branches: ["development", "current-hazscope-migration"]
   pull_request:
     branches: ["development", "current-hazscope-migration"]
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,3 +43,13 @@ jobs:
         run: |
           npm test
           npm --prefix server test
+      - name: Validate authoritative source registry
+        run: npm --prefix server run sources:validate -- --output authoritative-source-validation-report.json
+        continue-on-error: true
+      - name: Upload authoritative source report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authoritative-source-validation-report
+          path: server/authoritative-source-validation-report.json
+          if-no-files-found: ignore
