@@ -1,0 +1,461 @@
+From 66cbb958a863689da9db63430095f3fe126ebda7 Mon Sep 17 00:00:00 2001
+From: EMERGENZ Development <development@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 14:57:24 -0500
+Subject: [PATCH] Correct standalone plume and liquid spill isolation workflows
+
+---
+ server/public/index.html             |   4 +-
+ server/public/script.js              | 162 ++++++++++++++++++++++-----
+ test/plume-liquid-spill.test.ts      |  73 ++++++++++++
+ test/plume-workspace-runtime.test.ts |   2 +-
+ 4 files changed, 211 insertions(+), 30 deletions(-)
+ create mode 100644 test/plume-liquid-spill.test.ts
+
+diff --git a/server/public/index.html b/server/public/index.html
+index 756e60e..fd0539e 100644
+--- a/server/public/index.html
++++ b/server/public/index.html
+@@ -1100,13 +1100,15 @@
+                       </div>
+                       <select id="plume-release-type" aria-required="true">
+                         <option value="plume">Continuous release</option>
+-                        <option value="puff">Instantaneous release</option>
++                        <option value="puff">Instantaneous airborne release</option>
++                        <option value="liquid-spill">Liquid spill / pool (ERG isolation)</option>
+                       </select>
+                     </div>
+                     <div class="plume-model-field plume-release-quantity-field plume-required-field">
+                       <div class="plume-field-label-row">
+                         <label for="plume-release-quantity"><span id="plume-release-quantity-label">Release rate</span> <b>Required</b></label>
+                       </div>
++                      <small id="plume-liquid-spill-note" hidden>Liquid inventory is not airborne mass. ERG isolation only; pool evaporation is not calculated.</small>
+                       <div class="plume-quantity-input">
+                         <input id="plume-release-quantity" type="number" min="0" step="any" inputmode="decimal" placeholder="Enter value" aria-required="true" required />
+                       </div>
+diff --git a/server/public/script.js b/server/public/script.js
+index 9ccc8cb..1b8afef 100644
+--- a/server/public/script.js
++++ b/server/public/script.js
+@@ -10763,9 +10763,10 @@ function syncPlumeChemicalSelection() {
+   const plumeChemicalInput = document.getElementById('plume-chemical-input');
+   const plotButton = document.getElementById('plot-plume-btn');
+   const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
+-  if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || 'No identified chemical';
++  if (plumeChemicalInput) plumeChemicalInput.value = chemical?.name || '';
+   if (plotButton) plotButton.disabled = false;
+   setText('plume-input-status', '');
++  updatePlumeReleaseQuantityLabel();
+   updatePlumeInputSummaries();
+ }
+ 
+@@ -10822,6 +10823,9 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true, refe
+   if (changed && clearOverlay) {
+     try {
+       clearErgIsolationOverlay();
++      plumeInitialIsolationToken += 1;
++      plumeInitialIsolationGeoJson = null;
++      removeInitialIsolationLayers(plumeMap);
+       void Promise.resolve(clearThreatZones(activeChemical
+         ? 'Chemical changed. Confirm inputs and select Plot Plume.'
+         : 'Identify a chemical before plotting a plume.')).catch((error) => {
+@@ -10862,7 +10866,9 @@ function setActiveChemical(chemical, { persist = true, clearOverlay = true, refe
+   }
+ }
+ 
++let plumeChemicalRestoreGeneration = 0;
+ async function restoreSelectedChemical() {
++  const generation = ++plumeChemicalRestoreGeneration;
+   try {
+     const incident = getActiveIncident();
+     const saved = incident
+@@ -10881,7 +10887,7 @@ async function restoreSelectedChemical() {
+       return;
+     }
+     const chemical = await fetchJson(`/api/chemicals/${encodeURIComponent(savedId)}`);
+-    if (selectedChemicalId !== selectionAtStart) return;
++    if (generation !== plumeChemicalRestoreGeneration || selectedChemicalId !== selectionAtStart) return;
+     if (chemical && !chemical.error) {
+       setActiveChemical(chemical, { persist: false, clearOverlay: false });
+       const recordPromise = buildFullChemicalRecord(chemical).catch(() => null);
+@@ -11957,6 +11963,10 @@ async function selectPlumeChemical(chemical) {
+   }
+   applyChemicalContainerProfile();
+   restoreIncidentContainerData();
++  if (isPlumeFlammableLiquid(activeChemicalRecord?.profile)) {
++    document.getElementById('plume-release-type').value = 'liquid-spill';
++    updatePlumeReleaseQuantityLabel();
++  }
+   updateActiveIncidentRecord();
+   renderIncidentCommandSnapshot();
+   syncPlumeChemicalSelection();
+@@ -13549,7 +13559,7 @@ function initialIsolationRingsFromProfile(profile, { period = 'day' } = {}) {
+   const erg = source.isolationErg && typeof source.isolationErg === 'object' ? source.isolationErg : null;
+   if (!erg) return [];
+   const guide = erg.ergGuide ? ` · Guide ${erg.ergGuide}` : '';
+-  const table1 = Array.isArray(erg.ergTable1) ? erg.ergTable1[0] : null;
++  const table1 = Array.isArray(erg.ergTable1) && erg.ergTable1[0] && typeof erg.ergTable1[0] === 'object' ? erg.ergTable1[0] : null;
+   if (table1) {
+     // ERG Table 1 publishes one initial isolation distance per spill size
+     // (day/night only changes the downwind protective action distance).
+@@ -13574,14 +13584,14 @@ function initialIsolationRingsFromProfile(profile, { period = 'day' } = {}) {
+     // Non-Table-1 materials: the Orange Guide "immediate precautionary
+     // measure" is the isolation ring. The large-spill value is a downwind
+     // evacuation distance, not an all-directions isolation, so it is not drawn.
+-    const immediateM = parseDistanceToMeters(erg.initialIsolationDistance) || parseDistanceToMeters(erg.smallSpill);
+-    if (immediateM) rings.push({ id: 'small', radiusM: immediateM, label: `IMMEDIATE ISOLATION · ${formatIsolationDistance(immediateM)}`, basis: `ERG 2024 Orange Guide${guide}` });
++    const immediateM = String(erg.ergGuide).trim() === '128' ? 50 : (parseDistanceToMeters(erg.initialIsolationDistance) || parseDistanceToMeters(erg.smallSpill));
++    if (immediateM) rings.push({ id: 'small', radiusM: immediateM, label: `IMMEDIATE ISOLATION · ${String(erg.ergGuide).trim() === '128' ? '50 m (150 ft)' : formatIsolationDistance(immediateM)}`, basis: `ERG 2024 Orange Guide${guide}` });
+   }
+   const fireText = profileArray(source.response?.evacuation).map(String).find((line) => /fire/i.test(line) && /isolate\s+for/i.test(line));
+   const fireMatch = fireText?.match(/isolate\s+for\s+([\d,.]+\s*(?:meters|metres|m|km|feet|ft))/i);
+-  const fireM = fireMatch ? parseDistanceToMeters(fireMatch[1]) : null;
++  const fireM = String(erg.ergGuide).trim() === '128' ? 800 : (fireMatch ? parseDistanceToMeters(fireMatch[1]) : null);
+   if (fireM && !rings.some((ring) => Math.abs(ring.radiusM - fireM) < 1)) {
+-    rings.push({ id: 'fire', radiusM: fireM, label: `IF TANK IN FIRE · ISOLATE ${formatIsolationDistance(fireM)}`, basis: `ERG 2024 Orange Guide${guide} · Evacuation — Fire` });
++    rings.push({ id: 'fire', radiusM: fireM, label: `IF TANK IN FIRE · ISOLATE ${String(erg.ergGuide).trim() === '128' ? '800 m (½ mi)' : formatIsolationDistance(fireM)}`, basis: `ERG 2024 Orange Guide${guide} · Evacuation — Fire` });
+   }
+   return rings.sort((a, b) => a.radiusM - b.radiusM);
+ }
+@@ -13690,8 +13700,11 @@ function syncPlumeInitialIsolationVisibility() {
+ async function refreshPlumeInitialIsolation(location = null) {
+   const token = ++plumeInitialIsolationToken;
+   if (!plumeMap) return;
+-  const center = normalizePlumeLocation(location) || await getIncidentCoordinates({ requestGps: false }).catch(() => null);
+-  const { rings, hazardName } = await resolveIncidentInitialIsolation();
++  const center = normalizePlumeLocation(location) || await getIncidentCoordinates({ requestGps: false, allowPlumeManual: true }).catch(() => null);
++  const context = getIncidentChemicalContext(getActiveIncident());
++  const { rings, hazardName } = context.incident
++    ? await resolveIncidentInitialIsolation(context.incident)
++    : { rings: initialIsolationRingsFromProfile(context.profile), hazardName: context.chemical?.name || '' };
+   if (token !== plumeInitialIsolationToken || !plumeMap?.getStyle?.()) return;
+   plumeInitialIsolationGeoJson = center && rings.length ? initialIsolationGeoJson(center, rings) : { type: 'FeatureCollection', features: [] };
+   syncPlumeInitialIsolationVisibility();
+@@ -16467,24 +16480,58 @@ function renderResolvedPlumeStability(result) {
+   }
+ }
+ 
++function isPlumeFlammableLiquid(profile) {
++  const hazard = String(profile?.header?.hazardClass || '');
++  return /\bflammable liquid|class\s*3\b|^3(?:\s|$)/i.test(hazard)
++    || /\bflammable liquid/i.test(String(profile?.header?.hazard || ''))
++    || /(?:^|[^0-9])1203(?:$|[^0-9])/.test(String(profile?.header?.un || ''));
++}
++
++function plumeQuantityUnits(kind) {
++  if (kind === 'liquid-spill') return [['gal', 'US gal'], ['L', 'L'], ['lb', 'lb'], ['kg', 'kg']];
++  if (kind === 'puff') return [['lb', 'lb'], ['kg', 'kg']];
++  return [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec'], ['kg-min', 'kg/min'], ['kg-sec', 'kg/sec']];
++}
++
+ function updatePlumeReleaseQuantityLabel() {
+   const releaseKind = document.getElementById('plume-release-type')?.value;
++  const liquidSpill = releaseKind === 'liquid-spill';
+   const puffDurationField = document.getElementById('plume-puff-duration-field');
+   if (puffDurationField) puffDurationField.hidden = releaseKind !== 'puff';
+   const releaseDurationField = document.getElementById('plume-release-duration-field');
+-  if (releaseDurationField) releaseDurationField.hidden = releaseKind === 'puff';
++  if (releaseDurationField) releaseDurationField.hidden = releaseKind !== 'plume';
+   const unitSelect = document.getElementById('plume-release-unit');
+-  setText('plume-release-quantity-label', releaseKind === 'puff' ? 'Total released mass' : 'Release rate');
++  setText('plume-release-quantity-label', liquidSpill ? 'Liquid spill quantity' : releaseKind === 'puff' ? 'Total released mass' : 'Release rate');
++  const note = document.getElementById('plume-liquid-spill-note');
++  if (note) note.hidden = !liquidSpill;
++  for (const selector of ['.plume-release-height-field', '.plume-release-rate-mode-field', '#plume-release-calculator']) {
++    const field = document.querySelector(selector);
++    if (field) field.hidden = liquidSpill;
++  }
+   if (!unitSelect) return;
+-  const units = releaseKind === 'puff'
+-    ? [['lb', 'lb']]
+-    : [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec']];
++  const previous = unitSelect.value;
++  const previousKind = unitSelect.dataset.releaseKind;
++  const units = plumeQuantityUnits(releaseKind);
+   unitSelect.replaceChildren(...units.map(([value, label]) => {
+     const option = document.createElement('option');
+     option.value = value;
+     option.textContent = label;
+     return option;
+   }));
++  if (previousKind === releaseKind && units.some(([value]) => value === previous)) unitSelect.value = previous;
++  else if (previousKind && previousKind !== releaseKind) {
++    const quantity = document.getElementById('plume-release-quantity');
++    if (quantity) quantity.value = '';
++  }
++  unitSelect.dataset.releaseKind = releaseKind;
++}
++
++function plumeAirborneQuantityKg(quantity, unit, kind) {
++  const factors = kind === 'puff'
++    ? { lb: 0.45359237, kg: 1 }
++    : { 'lb-min': 0.45359237 / 60, 'lb-sec': 0.45359237, 'kg-min': 1 / 60, 'kg-sec': 1 };
++  if (!Object.hasOwn(factors, unit)) throw new Error('Select a valid airborne mass unit.');
++  return quantity * factors[unit];
+ }
+ 
+ function readPlumeModelInputs(location) {
+@@ -16522,9 +16569,7 @@ function readPlumeModelInputs(location) {
+   if (!Number.isFinite(temperatureF)) throw new Error('Enter the current air temperature.');
+   if (!Number.isFinite(releaseHeightFt) || releaseHeightFt < 0) throw new Error('Release height must be zero or greater when entered.');
+ 
+-  const releaseQuantityKg = releaseKind === 'puff'
+-    ? releaseQuantity * 0.45359237
+-    : releaseQuantity * ({ 'lb-min': 0.45359237 / 60, 'lb-sec': 0.45359237 }[releaseUnit] ?? 0.45359237 / 60);
++  const releaseQuantityKg = plumeAirborneQuantityKg(releaseQuantity, releaseUnit, releaseKind);
+ 
+   return {
+     chemicalId: String(chemical.selectedChemicalId ?? chemical.id),
+@@ -16806,7 +16851,7 @@ function updateRequiredPlumeFieldStyles() {
+   const finite = (id) => value(id) !== '' && Number.isFinite(Number(value(id)));
+   const complete = {
+     'plume-chemical-input': Boolean(activeChemical && /^\d+$/.test(String(activeChemical.selectedChemicalId ?? activeChemical.id ?? ''))),
+-    'plume-release-type': ['plume', 'puff'].includes(releaseType),
++    'plume-release-type': ['plume', 'puff', 'liquid-spill'].includes(releaseType),
+     'plume-release-quantity': Number(value('plume-release-quantity')) > 0,
+     'plume-puff-duration': releaseType !== 'puff' || Number(value('plume-puff-duration')) > 0,
+     'plume-release-duration': releaseType !== 'plume' || Number(value('plume-release-duration')) > 0,
+@@ -16910,13 +16955,13 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
+     ? missingWeather.join(', ')
+     : weatherMode === 'manual' ? 'Manual Entry — verify field conditions.' : 'Live weather available.');
+ 
+-  const selectedMode = endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
++  const selectedMode = document.getElementById('plume-release-type')?.value === 'liquid-spill' ? 'ERG isolation only' : endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
+   setPlumeStatusBadge(
+     'plume-command-model-mode',
+-    selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
++    selectedMode === 'ERG isolation only' ? 'ERG isolation only' : selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
+     selectedMode === 'Planning Plume' ? 'verified' : 'missing',
+   );
+-  const readinessReason = reason || (endpointFound
++  const readinessReason = selectedMode === 'ERG isolation only' ? 'Liquid spill inventory is not airborne vapor. ERG guidance only; no pool evaporation model.' : reason || (endpointFound
+     ? missing.length ? `AEGL / LOC found. Missing: ${missing.join(', ')}.` : 'AEGL / LOC and required plume inputs are available.'
+     : 'No verified AEGL / LOC endpoint is available for this plume estimate.');
+   setText('plume-readiness-reason', readinessReason);
+@@ -17404,6 +17449,10 @@ function getMissingPlumeRequiredInputs() {
+   const chemical = getIncidentChemicalContext(getActiveIncident()).chemical;
+   if (!chemical || !/^\d+$/.test(String(chemical.selectedChemicalId ?? chemical.id ?? ''))) missing.push('Verified Chemical Link');
+   const releaseType = document.getElementById('plume-release-type')?.value;
++  if (releaseType === 'liquid-spill') {
++    if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
++    return missing;
++  }
+   if (!['plume', 'puff'].includes(releaseType)) missing.push('Release Type');
+   if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
+   if (releaseType === 'puff' && !(Number(document.getElementById('plume-puff-duration')?.value) > 0)) missing.push('Puff Evaluation Time');
+@@ -17842,6 +17891,27 @@ async function plotPlumeFromControls(locationOverride = null) {
+   document.getElementById('plume-input-status')?.setAttribute('data-state', 'working');
+   setText('plume-overlay-status', 'Calculating plume zones…');
+   try {
++    if (document.getElementById('plume-release-type')?.value === 'liquid-spill') {
++      if (!plotChemical?.id && !plotChemical?.selectedChemicalId) throw new Error('Select a verified chemical.');
++      if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) throw new Error('Enter the liquid spill quantity.');
++      const location = locationOverride || await getIncidentCoordinates({ requestGps: true, allowPlumeManual: true });
++      ensureCurrentPlotRequest();
++      await ensurePlumeMap(location);
++      ensureCurrentPlotRequest();
++      await clearThreatZones();
++      updatePlumeEvidenceStatus(null);
++      plumeInitialIsolationMode = 'on';
++      await refreshPlumeInitialIsolation(location);
++      ensureCurrentPlotRequest();
++      if (!plumeInitialIsolationGeoJson?.features?.length) throw new Error('No verified isolation distance available. Consult the current ERG and Incident Command.');
++      const bounds = new window.maplibregl.LngLatBounds();
++      forEachCoordinate(plumeInitialIsolationGeoJson, coordinate => bounds.extend(coordinate));
++      if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
++      setText('plume-overlay-status', 'ERG initial isolation — not a calculated vapor plume.');
++      setText('plume-input-status', 'Liquid inventory recorded in the form. Pool evaporation and flammable vapor dispersion are not modeled. Verify with field monitoring and the current ERG.');
++      document.getElementById('plume-input-status')?.removeAttribute('data-state');
++      return;
++    }
+     const availability = await getPlumeModeAvailability();
+     ensureCurrentPlotRequest();
+     latestPlumeAvailability = availability.result;
+@@ -18267,7 +18337,7 @@ let plumeAutomaticCalculationTimer = null;
+ function scheduleAutomaticPlanningPlume() {
+   window.clearTimeout(plumeAutomaticCalculationTimer);
+   if (!document.getElementById('plume')?.classList.contains('active')) return;
+-  if (getMissingPlumeRequiredInputs().length) return;
++  if (document.getElementById('plume-release-type')?.value === 'liquid-spill' || getMissingPlumeRequiredInputs().length) return;
+   plumeAutomaticCalculationTimer = window.setTimeout(() => {
+     setText('plume-input-status', 'Release and weather inputs complete. Calculating Planning Plume…');
+     void plotPlumeFromControls();
+@@ -18443,12 +18513,13 @@ function applyPlumeNavigationContext(context) {
+     if (control && value !== undefined && value !== null && value !== '') control.value = String(value);
+   };
+   const release = context.releaseData || {};
+-  const kind = ['plume', 'puff'].includes(release.releaseKind) ? release.releaseKind : '';
++  const kind = ['plume', 'puff', 'liquid-spill'].includes(release.releaseKind) ? release.releaseKind : '';
+   if (kind) setControl('plume-release-type', kind);
+   setControl('plume-release-quantity', release.quantity);
+   setControl('plume-release-duration', release.durationMinutes);
+   setControl('plume-puff-duration', release.puffDurationSeconds);
+   setControl('plume-release-height', release.releaseHeightFt);
++  if (!getActiveIncident() && context.chemicalRecord && isPlumeFlammableLiquid(context.chemicalRecord.profile)) setControl('plume-release-type', 'liquid-spill');
+   updatePlumeReleaseQuantityLabel();
+ 
+   const weather = context.weatherData || {};
+@@ -18475,7 +18546,42 @@ function applyPlumeNavigationContext(context) {
+   updateOperationalPlumeReadiness();
+ }
+ 
++function resetStandalonePlume() {
++  plumeChemicalRestoreGeneration += 1;
++  latestPlumeChemicalSearch += 1;
++  window.clearTimeout(plumeChemicalSearchTimer);
++  clearPlumeChemicalSuggestions();
++  plumeRefreshToken += 1;
++  plumePlotRequestToken += 1;
++  plumeInitialIsolationToken += 1;
++  window.clearTimeout(plumeAutomaticCalculationTimer);
++  activeChemical = null;
++  selectedChemicalId = null;
++  activeChemicalRecord = null;
++  latestPlumeAvailability = null;
++  latestPlumeWeather = null;
++  plumeInitialIsolationMode = 'auto';
++  plumeInitialIsolationGeoJson = null;
++  removeInitialIsolationLayers(plumeMap);
++  clearPlumeLocationState();
++  if (!window.HazMatIQ.latestPlumeOverlay?.incidentId) {
++    window.HazMatIQ.latestPlumeOverlay = null;
++    try { window.localStorage.removeItem(latestPlumeOverlayStorageKey); } catch { /* in-memory reset */ }
++  }
++  try { window.localStorage.removeItem(plumePlanningStorageKey); } catch { /* in-memory reset still applies */ }
++  document.getElementById('plume-model-form')?.reset();
++  document.getElementById('plume-map-address-form')?.reset();
++  updatePlumeReleaseQuantityLabel();
++  applyChemicalContainerProfile();
++  updatePlumeEvidenceStatus(null);
++  void clearThreatZones('Select a chemical and release location to begin.');
++  syncPlumeChemicalSelection();
++}
++
+ function openPlumeModel(context = {}) {
++  if (!getActiveIncident() && !context.chemical && !context.chemicalId && activeViewId() !== 'plume') {
++    resetStandalonePlume();
++  }
+   let normalized;
+   try {
+     normalized = normalizePlumeNavigationContext(context);
+@@ -18527,8 +18633,8 @@ function openPlumeModel(context = {}) {
+ function openPlumeWorkspace(context = {}) {
+   return openPlumeModel({
+     sourcePage: context.sourcePage || activeViewId(),
+-    chemical: context.chemical || activeChemical,
+-    chemicalRecord: context.chemicalRecord || activeChemicalRecord,
++    chemical: context.chemical,
++    chemicalRecord: context.chemicalRecord,
+     ...context,
+   });
+ }
+@@ -19074,12 +19180,12 @@ document.getElementById('plume-isolation-toggle')?.addEventListener('click', asy
+     return;
+   }
+   plumeInitialIsolationMode = 'on';
+-  if (!plumeInitialIsolationGeoJson?.features?.length) await refreshPlumeInitialIsolation();
++  await refreshPlumeInitialIsolation();
+   syncPlumeInitialIsolationVisibility();
+   if (!plumeInitialIsolationGeoJson?.features?.length) {
+-    setText('plume-layers-status', 'No ERG initial isolation distance exists for the incident hazard.');
++    setText('plume-layers-status', 'No ERG initial isolation distance or valid release location is available for the selected chemical.');
+   } else {
+-    setText('plume-layers-status', 'Initial isolation rings shown (ERG 2024).');
++    setText('plume-layers-status', 'Initial isolation rings shown (ERG 2024).' + (String(getIncidentChemicalContext(getActiveIncident()).profile?.isolationErg?.ergGuide).trim() === '128' ? ' Large spill: consider 300 m downwind evacuation; tank-fire ring is conditional.' : ''));
+   }
+ });
+ document.getElementById('plume-recenter-incident-btn')?.addEventListener('click', () => void recenterPlumeOnIncident());
+diff --git a/test/plume-liquid-spill.test.ts b/test/plume-liquid-spill.test.ts
+new file mode 100644
+index 0000000..d251de5
+--- /dev/null
++++ b/test/plume-liquid-spill.test.ts
+@@ -0,0 +1,73 @@
++import { readFileSync } from 'node:fs';
++import { runInNewContext } from 'node:vm';
++import { parse } from 'acorn';
++import { describe, expect, it } from 'vitest';
++const script = readFileSync(new URL('../server/public/script.js', import.meta.url), 'utf8');
++const program = parse(script, { ecmaVersion: 'latest' });
++function decl(name: string) {
++  const node = program.body.find((item) => item.type === 'FunctionDeclaration' && item.id?.name === name);
++  if (!node) throw Error(name);
++  return script.slice(node.start, node.end);
++}
++function run(expression: string) {
++  return runInNewContext([
++    ...['isPlumeFlammableLiquid','plumeQuantityUnits','plumeAirborneQuantityKg','parseDistanceToMeters','formatIsolationDistance','initialIsolationRingsFromProfile'].map(decl),
++    'function profileArray(value) { return Array.isArray(value) ? value : []; }',
++    expression,
++  ].join('\n'));
++}
++describe('liquid spill workflow', () => {
++  it('recognizes gasoline and Class 3 but not compressed chlorine', () => {
++    expect(run("isPlumeFlammableLiquid({header:{un:'1203'}})")).toBe(true);
++    expect(run("isPlumeFlammableLiquid({header:{hazardClass:'Class 3'}})")).toBe(true);
++    expect(run("isPlumeFlammableLiquid({header:{hazardClass:'2.3'}})")).toBe(false);
++  });
++  it('supports gallons and liters only for liquid inventory, never as vapor mass', () => {
++    expect(run("plumeQuantityUnits('liquid-spill').map(x=>x[0])")).toEqual(['gal','L','lb','kg']);
++    expect(run("plumeAirborneQuantityKg(60,'kg-min','plume')")).toBe(1);
++    expect(run("plumeAirborneQuantityKg(1,'lb','puff')")).toBeCloseTo(0.45359237);
++    expect(() => run("plumeAirborneQuantityKg(300,'gal','puff')")).toThrow();
++  });
++  it('uses Guide 128 initial isolation and conditional tank fire distances, not the downwind distance as a ring', () => {
++    expect(run("initialIsolationRingsFromProfile({isolationErg:{ergGuide:'128',ergTable1:['Not listed in ERG Table 1'],largeSpill:'300 meters'}}).map(r=>[r.id,r.radiusM])")).toEqual([['small',50],['fire',800]]);
++  });
++});
++it('resets an old standalone planning session only for non-contextual entry', () => {
++  const calls: string[] = [];
++  const context = {
++    getActiveIncident: () => null,
++    activeViewId: () => 'overview',
++    resetStandalonePlume: () => calls.push('reset'),
++    normalizePlumeNavigationContext: (input: unknown) => input,
++    showView: () => undefined,
++    window: { HazMatIQ: {}, requestAnimationFrame: () => undefined },
++    applyPlumeNavigationContext: () => undefined,
++    plumeNavigationContext: null,
++  };
++  runInNewContext(decl('openPlumeModel') + '\nopenPlumeModel({}); openPlumeModel({chemical:{id:412}});', context);
++  expect(calls).toEqual(['reset']);
++});
++it('resolves selected chemical isolation outside an active incident and uses manual release coordinates', async () => {
++  let called = false;
++  const context = {
++    plumeInitialIsolationToken: 0,
++    plumeMap: { getStyle: () => ({}) },
++    normalizePlumeLocation: () => null,
++    getIncidentCoordinates: (options: {allowPlumeManual: boolean}) => {
++      called = options.allowPlumeManual;
++      return Promise.resolve({lat: 33, lon: -86});
++    },
++    getActiveIncident: () => null,
++    getIncidentChemicalContext: () => ({incident:null, chemical:{name:'Gasoline'}, profile:{isolationErg:{ergGuide:'128'}}}),
++    initialIsolationRingsFromProfile: () => [{label:'50 m',radiusM:50}],
++    initialIsolationGeoJson: (center: unknown, rings: unknown) => ({center,rings}),
++    plumeInitialIsolationGeoJson: null,
++    syncPlumeInitialIsolationVisibility: () => undefined,
++    plumeInitialIsolationShouldShow: () => true,
++    currentThreatZoneGeoJson:null,
++    setText: () => undefined,
++  };
++  await runInNewContext(decl('refreshPlumeInitialIsolation') + '\nrefreshPlumeInitialIsolation()', context);
++  expect(called).toBe(true);
++  expect(context.plumeInitialIsolationGeoJson).toEqual({center:{lat:33,lon:-86},rings:[{label:'50 m',radiusM:50}]});
++});
+diff --git a/test/plume-workspace-runtime.test.ts b/test/plume-workspace-runtime.test.ts
+index f780335..a76a966 100644
+--- a/test/plume-workspace-runtime.test.ts
++++ b/test/plume-workspace-runtime.test.ts
+@@ -40,7 +40,7 @@ describe('Plume workspace initialization', () => {
+   it('restores the saved incident chemical even without a separate selection cache', async () => {
+     const context = {
+       window: { localStorage: { getItem: () => null } }, selectedChemicalStorageKey: 'chemical',
+-      selectedChemicalId: null as number | null, activeChemical: null as { id: string } | null,
++      plumeChemicalRestoreGeneration: 0, selectedChemicalId: null as number | null, activeChemical: null as { id: string } | null,
+       activeChemicalRecord: null,
+       getActiveIncident: () => ({ selectedChemicalId: 22, chemicalName: 'Chlorine' }),
+       fetchJson: vi.fn().mockResolvedValueOnce({ id: 22, name: 'Chlorine' }).mockResolvedValueOnce({ header: { name: 'Chlorine' } }),
+-- 
+2.56.1
+

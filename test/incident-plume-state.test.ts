@@ -49,6 +49,14 @@ describe('Incident Command plume ownership', () => {
     expect(check({ windSpeed: '15' })).toBe(false);
     expect(check({ quantity: '20 lb/min' })).toBe(false);
   });
+
+  it('preserves the saved weather snapshot through asynchronous workspace refreshes', () => {
+    const form = script.slice(script.indexOf('function getIncidentFormData'), script.indexOf('function updateActiveIncidentRecord'));
+    expect(form).toContain("weather: latestPlumeWeather?.conditions || existingIncident?.weather || ''");
+    expect(form).toContain('weatherSnapshot: latestPlumeWeather || existingIncident?.weatherSnapshot || null');
+    expect(script.slice(script.indexOf('async function plotPlumeFromControls'), script.indexOf('async function refreshPlumeWorkspace')))
+      .toContain('if (getActiveIncident()) updateActiveIncidentRecord();');
+  });
   it('rejects a Hydrazine plume when Ammonia is the active incident', () => {
     const isCurrent = plumeIdentityApi();
     expect(isCurrent({

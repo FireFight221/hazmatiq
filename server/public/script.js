@@ -3609,7 +3609,11 @@ function getIncidentFormData() {
     zip: document.getElementById('incident-zip')?.value.trim() || '',
     latitude: coordinates?.lat ?? '',
     longitude: coordinates?.lon ?? '',
-    weather: latestPlumeWeather?.conditions || '',
+    // A failed or manual-source refresh must not erase the last incident
+    // weather description. Saved plume replay compares this field to the run
+    // snapshot, and clearing it asynchronously would invalidate valid geometry
+    // after an incident is reopened.
+    weather: latestPlumeWeather?.conditions || existingIncident?.weather || '',
     weatherSnapshot: latestPlumeWeather || existingIncident?.weatherSnapshot || null,
     weatherObservations: mergeIncidentWeatherLog(existingIncident, latestPlumeWeather),
     weatherSource: document.getElementById('plume-weather-source-name')?.textContent?.trim() || noCurrentDataText,
@@ -18365,9 +18369,14 @@ function getMissingErgOverlayInputs() {
 
 function showPlumeWorkflowMessage(message) {
   const status = document.getElementById('plume-input-status');
-  if (!status) return;
-  status.textContent = message;
-  status.dataset.state = 'error';
+  if (status) {
+    status.textContent = message;
+    status.dataset.state = 'error';
+  }
+  // Keep a failed submission visible in the map's live status area as well as
+  // the technical diagnostics row, so validation never appears silent.
+  setText('plume-live-status', message);
+  setText('plume-layers-status', message);
 }
 
 function buildPlumeWorkflowRecord({ location, inputs, modeled, command }) {
@@ -18867,6 +18876,13 @@ async function plotPlumeFromControls(locationOverride = null) {
       return;
     }
 
+    // Capture incident-owned inputs after the validated request completes.
+    // Weather/geocoding refreshes can finish while the model is running; the
+    // persisted replay snapshot must describe the same controls and
+    // coordinates that produced this result, or a valid plume is incorrectly
+    // invalidated on reopen.
+    if (getActiveIncident()) updateActiveIncidentRecord();
+
     modeled.result.submittedInputs = { ...inputs };
     updatePlumeEvidenceStatus(modeled.result);
 
@@ -19121,6 +19137,20 @@ async function refreshPlumeWorkspace({ requestGps = true, replaySaved = false } 
     if (status) status.textContent = message;
     setText('plume-map-address-status', message);
     return;
+  }
+
+  // Keep the operator-facing location field aligned with the same normalized
+  // coordinates used for the marker and subsequent plume request. Coordinate-
+  // only incidents otherwise show a release marker while leaving Plume
+  // Location blank, which makes a valid submission look unlocated.
+  if (plumeAddressInput && !plumeAddressInput.value.trim()) {
+    plumeAddressInput.value = location.address || `${location.lat.toFixed(6)}, ${location.lon.toFixed(6)}`;
+  }
+  if (incidentIsActive) {
+    const incidentCoordinateInput = document.getElementById('incident-coordinates-input');
+    if (incidentCoordinateInput && (plumeLocationSelectionLocked || !parseGpsCoordinate(incidentCoordinateInput.value))) {
+      incidentCoordinateInput.value = `${location.lat.toFixed(6)}, ${location.lon.toFixed(6)}`;
+    }
   }
 
   const incident = getActiveIncident();
@@ -20062,7 +20092,25 @@ function applyReleaseRateCalculation() {
     duration.dispatchEvent(new Event('change', { bubbles: true }));
   }
   const workflow = document.getElementById('plume-release-rate-mode');
-  if (workflow) workflow.value = result.releaseRateMode === 'variable' ? 'variable' : 'fixed';
+  if (workflow) {
+    workflow.value = result.releaseRateMode === 'variable' ? 'variable' : 'fixed';
+    workflow.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  // The calculator's leak-point phase is an explicit operator input. Carry it
+  // into the shared release-phase control so applying a calculated rate does
+  // not leave the atmospheric model blocked on a second, hidden confirmation.
+  // This does not infer a phase for manually entered fixed rates; those still
+  // require the responder to confirm Gas / vapor, Aerosol / mist, or Two-phase.
+  const calculatedPhase = {
+    gas: 'Gas / vapor',
+    liquid: 'Liquid',
+    'two-phase': 'Two-phase',
+  }[document.getElementById('calc-release-phase')?.value || ''];
+  const releasePhase = document.getElementById('container-release-phase');
+  if (calculatedPhase && releasePhase) {
+    releasePhase.value = calculatedPhase;
+    releasePhase.dispatchEvent(new Event('change', { bubbles: true }));
+  }
   setText('calc-release-result', `Applied ${Number(result.lbPerMin).toLocaleString()} lb/min to Release rate. Plot Plume to update the model.`);
 }
 document.getElementById('plume-release-calculator')?.addEventListener('toggle', (event) => { if (event.target.open) prefillReleaseCalculator(); });

@@ -1,5 +1,13 @@
 # EMERGENZ release checkpoint — 2026-12-10
 
+## Codespace recovery continuation — 2026-12-10
+
+- Reopened on `decon-operational-readiness-20261209` at `c1046a3`; the branch still matches `origin/decon-operational-readiness-20261209` before this recovery checkpoint.
+- Preserved the Codespaces export commit `b4976b4` (parent `c1046a3`) as the source of the recovered screenshots, validation artifacts, `emergenz-plume-liquid-spill.patch`, and pending `server/public/script.js` changes. No recovery/export branch was present on the configured remote; no reset, clean, merge, or production-data mutation was performed.
+- Completed the interrupted plume persistence correction: async weather refreshes retain the incident's last saved weather description/snapshot, the validated plot captures the incident record after its request completes, and coordinate-only locations populate the operator-facing location fields used by the replay snapshot. Applying a calculated release rate now also propagates the confirmed leak-point phase into the shared release-phase control.
+- Render production remains `emergenz` (`srv-davkdq0u01pc73f463b0`) on `current-hazscope-migration`, with deploy `dep-dcd2ultg1s2s73ffsokg` live from merge commit `5cad13c`. Recent error logs are empty; the single instance is healthy with low CPU/memory. Direct endpoint probing from this Codespace was blocked by restricted DNS, so the Render MCP state and retained release evidence remain the authoritative production confirmation.
+- Recovery host snapshot: workspace volume 32G total / 4.2G free, 7.8G memory / 5.4G available, 2 CPUs, no swap, and no stranded application/test process. No historical Codespaces diagnostic evidence was found locally, so the prior interruptions cannot be attributed to a confirmed cause.
+
 ## Recovery state
 
 - Existing PR: #28, `decon-operational-readiness-20261209` → `current-hazscope-migration`.
