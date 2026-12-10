@@ -11,10 +11,21 @@
 
 ### Exact next steps
 
-1. Run root/server typechecks, lint, full root/server tests, and Docker build verification serially.
-2. Complete browser acceptance against a fresh server using the actual Decon and ammonia plume workflows; retain existing screenshots and add only needed evidence.
-3. Inspect the single Render workspace/service, latest deploy, logs, metrics, and production health/version endpoints. Do not trigger production until the complete validated checkpoint is committed and pushed.
-4. Push the verified coherent commit to the authorized development target, verify remote `HEAD`, then use protected GitHub PR/merge flow and verify the resulting Render deployment live.
+1. Inspect the single Render workspace/service, latest deploy, logs, metrics, and production health/version endpoints.
+2. Push the verified coherent commit to the authorized development target, verify remote `HEAD`, then use protected GitHub PR/merge flow and verify the resulting Render deployment live.
+
+## Validation continuation — 2026-12-10
+
+- Current implementation commit: `9619276` (`Complete decon redesign and isolate plume overlays`).
+- Root typecheck: passed.
+- Server typecheck: passed.
+- Root lint: passed with 9 pre-existing warnings and 0 errors.
+- Root suite: `83` files / `793` tests passed.
+- Server suite: `16` files / `155` tests passed.
+- Production image: `docker build --tag emergenz-release-check:9619276 .` passed; the image includes the statically built DEGADIS binary.
+- Container smoke: the image served `/health` with HTTP 200 and served the EMERGENZ HTML shell with the expected build metadata.
+- Existing browser evidence was inspected for the current Decon and ammonia plume workflows (`artifacts/decon-desktop-20261210.png`, `artifacts/ammonia-plume-desktop-20261210.png`). No browser-control MCP tool or local Chromium executable is available in this Codespace, so a new interactive browser session could not be launched here; the focused API/UI regression suites and retained browser captures remain the available acceptance evidence.
+- Remaining release work is external-state verification only: protected GitHub promotion and Render live deployment/version confirmation. No production deploy was triggered from this unmerged feature branch.
 
 ## Recovery state
 
