@@ -37,7 +37,8 @@ describe('Plume Model Tactical 3D map restoration', () => {
     expect(setView).not.toContain('plotPlumeFromControls(');
     expect(setView).toContain('buildTacticalPlumeMapStyle()');
     expect(setView).toContain('restorePlumeMapOverlays();');
-    expect(script).toContain('const plumeLayerState = { zones: true, centerline: true, distance: false, hazards: false }');
+    expect(script).toContain('const plumeLayerState = { zones: false, centerline: false, distance: false, hazards: false, ergProtective: false }');
+    expect(script).toContain('addErgProtectiveActionLayers();');
     expect(script).toContain("const plumeSatelliteSourceId = 'plume-satellite-basemap'");
     expect(script).toContain("const plumeTerrainSourceId = 'plume-terrain-dem'");
     expect(script).toContain('plumeMap.setTerrain({ source: plumeTerrainSourceId, exaggeration: 1.05 })');

@@ -3535,6 +3535,10 @@ h1 { font-weight: 800; }
     0 7px 18px rgba(0, 0, 0, 0.24);
 }
 
+.chemical-profile-content[data-active-tab="decon"] > .chemical-profile-decon-patient {
+  grid-column: 1 / -1;
+}
+
 .chemical-profile-content[data-active-tab="decon"] .chemical-profile-section h4 {
   color: var(--text);
 }
@@ -11779,18 +11783,79 @@ body,
 }
 #chemical-id-results .chemical-profile-content[data-active-tab="medical"] > .chemical-profile-section { grid-column: 1 !important; }
 
-/* Decon follows a symmetric three-part operational sequence. */
+/* Decon follows a four-stage operational sequence while preserving the full source detail. */
 #chemical-id-results .chemical-profile-content[data-active-tab="decon"] {
   grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  align-items: stretch;
+  align-items: start;
 }
 #chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .chemical-profile-section {
   grid-column: auto !important;
   min-width: 0;
-  height: 100%;
+  height: auto;
 }
 #chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .chemical-profile-source-summary {
   grid-column: 1 / -1 !important;
+}
+#chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .technical-decon-section,
+#chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .hybrid-decon-section {
+  grid-column: 1 / -1 !important;
+}
+.technical-decon-section { gap: 14px; }
+.technical-decon-notice {
+  margin: 0;
+  color: #334e68;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.technical-decon-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.technical-decon-stage {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #b8bec4;
+  border-top: 3px solid #2bc7ad;
+  border-radius: 10px;
+  background: #fff;
+  color: #071f36;
+}
+.technical-decon-stage header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.technical-decon-stage-number {
+  color: #8a6511;
+  font-weight: 900;
+  letter-spacing: .08em;
+}
+.technical-decon-stage h5 { margin: 0; color: #071f36; font-size: .88rem; line-height: 1.2; }
+.technical-decon-stage-purpose { margin: 0; color: #526579; font-size: .78rem; line-height: 1.4; }
+.technical-decon-stage-detail { display: grid; gap: 5px; }
+.technical-decon-stage-detail > strong { color: #334e68; font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }
+.technical-decon-stage-detail .chemical-profile-value-list { margin: 0; padding-left: 17px; font-size: .78rem; line-height: 1.35; }
+.technical-decon-stage-detail .chemical-profile-value-list li { margin: 0 0 4px; }
+.technical-decon-reference {
+  border-top: 1px solid #b8bec4;
+  padding-top: 10px;
+}
+.technical-decon-reference summary { cursor: pointer; color: #0b4d75; font-weight: 800; }
+.technical-decon-reference[open] { display: grid; gap: 10px; }
+.technical-decon-reference .technical-decon-stage-detail { padding: 8px 10px; border-radius: 8px; background: #eef2f5; }
+#chemical-id-results .technical-decon-notice { color: #d7e6f2; }
+#chemical-id-results .technical-decon-stage-purpose { color: #526579; }
+#chemical-id-results .technical-decon-stage-detail > strong { color: #334e68; }
+#chemical-id-results .technical-decon-stage-detail .chemical-profile-value-list { color: #071f36; }
+
+#chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .technical-decon-section,
+#chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .hybrid-decon-section {
+  height: auto;
 }
 .hybrid-decon-consideration {
   margin: 0;
@@ -11799,7 +11864,7 @@ body,
   line-height: 1.5;
 }
 #chemical-id-results .hybrid-decon-link {
-  margin-top: auto;
+  margin-top: 0;
   flex-direction: column;
   align-items: stretch;
 }
@@ -11913,10 +11978,15 @@ button[data-command-view="guided-response"]:not([data-incident-flow-action]):dis
   #chemical-id-results .chemical-profile-content[data-active-tab="medical"] > .chemical-profile-section { grid-column: 1 !important; }
   #chemical-id-results .chemical-profile-content[data-active-tab="decon"] { grid-template-columns: 1fr !important; }
   #chemical-id-results .chemical-profile-content[data-active-tab="decon"] > .chemical-profile-section { grid-column: 1 !important; }
+  .technical-decon-stage-grid { grid-template-columns: 1fr; }
   #incident .incident-command-title { font-size: clamp(2.7rem, 13vw, 4.5rem); }
   .incident-command-hero { align-items: end; min-height: 138px; padding: 16px; }
   .incident-command-banner-identity { display: none; }
   .incident-command-guided-links { grid-template-columns: 1fr; }
+}
+
+@media (min-width: 761px) and (max-width: 1180px) {
+  .technical-decon-stage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* Superseded legacy homepage rollback retained outside the active cascade. */

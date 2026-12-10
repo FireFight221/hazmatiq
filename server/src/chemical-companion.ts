@@ -180,6 +180,60 @@ function cleanDeconText(value: unknown): string {
   return normalizeValue(value).replace(/,\s*\d+\s*$/, '').trim();
 }
 
+type DeconMethodCategory = 'water-only' | 'soap-and-water' | 'dry' | 'air' | 'specialized-solution' | 'neutralizing-agent';
+
+function deconMethodCategory(method: string, methodInfo: string): DeconMethodCategory {
+  // A caution to seek expert advice about neutralization is not itself an
+  // endorsed neutralizer. Only an explicit medium or method description can
+  // earn the neutralizing-agent category.
+  const text = `${method} ${methodInfo}`.trim();
+  if (/neutraliz|neutralis/i.test(text)) return 'neutralizing-agent';
+  if (/water\s*\/\s*detergent|soap|detergent/i.test(method)) return 'soap-and-water';
+  if (/^water$/i.test(method)) return 'water-only';
+  if (/^dry$/i.test(method) || /hepa|vacuum|cloth|absorb/i.test(methodInfo)) return 'dry';
+  if (/^air$/i.test(method) || /ventilat/i.test(text)) return 'air';
+  return 'specialized-solution';
+}
+
+function deconMethodRecords(rows: Record<string, unknown>[], physicalStates: string[]) {
+  const grouped = new Map<string, {
+    state: string;
+    target: string;
+    medium: string;
+    category: DeconMethodCategory;
+    methodInfo: string;
+    restrictions: string[];
+    source: string;
+  }>();
+  rows
+    .filter((row) => deconRowMatchesPhysicalState(row, physicalStates))
+    .forEach((row) => {
+      const state = normalizeValue(row.state);
+      const target = normalizeValue(row.type);
+      const medium = cleanDeconText(row.method);
+      const methodInfo = cleanDeconText(row.method_info);
+      const restrictions = [cleanDeconText(row.notes), cleanDeconText(row.state_notes)]
+        .filter((value) => value !== 'Not available');
+      if ([state, target, medium].some((value) => value === 'Not available')) return;
+      const key = [state, target, medium, methodInfo].join('|').toLowerCase();
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.restrictions = [...new Set([...existing.restrictions, ...restrictions])];
+        return;
+      }
+      grouped.set(key, {
+        state,
+        target,
+        medium,
+        category: deconMethodCategory(medium, methodInfo),
+        methodInfo,
+        restrictions: [...new Set(restrictions)],
+        source: 'Chemical Companion decontamination method matrix',
+      });
+    });
+  return [...grouped.values()];
+}
+
 function deconStateKinds(physicalStates: string[]): Set<string> {
   const kinds = new Set<string>();
   physicalStates.forEach((state) => {
@@ -692,6 +746,7 @@ export function normalizeChemicalProfile(chemical: Record<string, unknown>, rela
 
   const personnelDeconMatrix = deconMatrixSummary(deconRows, physicalStates, 'People');
   const objectDeconMatrix = deconMatrixSummary(deconRows, physicalStates, 'Objects');
+  const methodRecords = deconMethodRecords(deconRows, physicalStates);
   const ergContaminationControl = ergFirstAid.filter((value) => /contamin|remove|clothing|shoe|flush|wash|skin|eyes?/i.test(value));
   const hasCompanionDecon = Boolean(deconRows.length || deconNotes.length || protocols.length);
   const decon = {
@@ -702,7 +757,14 @@ export function normalizeChemicalProfile(chemical: Record<string, unknown>, rela
       const note = cleanDeconText(row.notes);
       return `${normalizeValue(row.state)} — ${normalizeValue(row.type)}: ${method}${note !== 'Not available' ? ` (${note})` : ''}`;
     })),
-    waterReactiveCautions: available(relatedStrings(relatedData.deconWaterReactiveCautions)),
+    waterReactiveCautions: available([
+      ...relatedStrings(relatedData.deconWaterReactiveCautions),
+      ...[
+        normalizeValue(chemical.ChemicalMixtureReactivity),
+        ...reactiveGroups,
+        ...compatibility,
+      ].filter((value) => /water-reactive|reacts?\s+with\s+water|water\s+contact/i.test(value)),
+    ]),
     grossDecon: available(deconNotes),
     technicalDecon: available([
       ...protocols.flatMap((row: Record<string, unknown>) => [normalizeValue(row.DecontaminationProtocol), normalizeValue(row.DecontaminationProtocolInfo)]),
@@ -714,6 +776,18 @@ export function normalizeChemicalProfile(chemical: Record<string, unknown>, rela
       ...objectDeconMatrix,
       ...technicalDeconSteps(deconRows, physicalStates),
     ]),
+    methodRecords,
+    neutralizingAgents: methodRecords
+      .filter((record) => record.category === 'neutralizing-agent')
+      .map((record) => `${record.medium}${record.methodInfo ? ` — ${record.methodInfo}` : ''}`),
+    selectionStatus: methodRecords.length
+      ? 'Source-listed methods are available; no universal preference is established. Confirm physical state, contamination conditions, PPE compatibility, runoff controls, and the site HASP before selection.'
+      : 'No chemical-specific technical decontamination method is established in the current source set. Obtain chemical-specific expert verification before selecting a medium.',
+    frameworkSources: [
+      'OSHA 29 CFR 1910.120(k): written, communicated, monitored decontamination procedures and PPE/equipment decontamination.',
+      'OSHA Hazardous Waste Decontamination: station sequencing, containment, compatibility, and spent-solution controls.',
+      'CHEMM Patient Decontamination: patient gross/technical decontamination is a separate workflow from responder and equipment decontamination.',
+    ],
     runoffContainment: available(relatedStrings(relatedData.deconRunoffContainment)),
     sourceBasis: available([
       deconRows.length ? 'Chemical Companion decontamination method matrix' : '',
