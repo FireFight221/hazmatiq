@@ -56,6 +56,8 @@ describe('Incident Command plume ownership', () => {
     expect(form).toContain('weatherSnapshot: latestPlumeWeather || existingIncident?.weatherSnapshot || null');
     expect(script.slice(script.indexOf('async function plotPlumeFromControls'), script.indexOf('async function refreshPlumeWorkspace')))
       .toContain('if (getActiveIncident()) updateActiveIncidentRecord();');
+    expect(script).toContain('plumeResult.controlInputs = {');
+    expect(script).toContain('restoreSavedPlumeControls(workflow);');
   });
   it('rejects a Hydrazine plume when Ammonia is the active incident', () => {
     const isCurrent = plumeIdentityApi();
