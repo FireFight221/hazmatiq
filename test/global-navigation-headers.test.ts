@@ -45,7 +45,7 @@ describe('global navigation and page header contract', () => {
   });
 
   it('shows all nine primary modules in a three-column phone grid without sideways nav scrolling', () => {
-    expect(html).toContain('dashboard-header.css?v=17');
+    expect(html).toContain('dashboard-header.css?v=18');
     const phoneRules = sharedHeaderStyles.slice(sharedHeaderStyles.indexOf('/* Phone navigation: show all nine modules'));
     expect(phoneRules).toContain('@media (max-width: 767px)');
     expect(phoneRules).toContain('grid-template-columns: repeat(3, minmax(0, 1fr)) !important;');
@@ -85,14 +85,14 @@ describe('global navigation and page header contract', () => {
 
   it('shares a bounded logo, one-third desktop brand area, and consistent page heroes', () => {
     expect(sharedHeaderStyles).toContain('--dashboard-header-height: 72px;');
-    expect(sharedHeaderStyles).toContain('max-height: 70px !important;');
+    expect(sharedHeaderStyles).toContain('max-height: none !important;');
     expect(sharedHeaderStyles).toContain('max-width: calc(100% - 76px) !important;');
     expect(sharedHeaderStyles).toContain('max-width: none !important;');
     expect(sharedHeaderStyles).toContain('margin-bottom: 14px !important;');
     expect(sharedHeaderStyles).toContain(
       'grid-template-columns: calc((100% + var(--dashboard-card-gap)) / 3) minmax(0, 1fr) !important;',
     );
-    expect(sharedHeaderStyles).toContain('padding-block: 2px !important;');
+    expect(sharedHeaderStyles).toContain('padding-block: 0 !important;');
     expect(sharedHeaderStyles).toContain('padding-right: var(--dashboard-card-gap) !important;');
     expect(sharedHeaderStyles).toContain('grid-template-rows: 22px minmax(0, auto) !important;');
     expect(sharedHeaderStyles).toContain('width: 20px !important;\n  height: 20px !important;');
