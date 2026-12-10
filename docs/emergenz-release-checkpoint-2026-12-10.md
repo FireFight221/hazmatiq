@@ -33,3 +33,16 @@
 
 - The first protected run after `b4a477f` exposed two CI-environment defects before merge: the monitoring smoke job did not install its Playwright Chromium binary, and the clean GitHub runner did not initialize the shared SQLite regression database before the root API suite.
 - Corrective workflow changes now install Chromium explicitly and initialize/seed the shared regression database before verification. No application scope or scientific safeguard was reduced.
+
+## Merge and production state
+
+- Protected GitHub checks passed: `verify` and `monitoring-check`.
+- PR #28 merged through GitHub protection at `5cad13c5446ed583ab28db2ca51e0a8b71808765`.
+- Render deploy `dep-dcd2ultg1s2s73ffsokg` is live for that merge commit.
+- Live `/health` returned 200; live `/app-version.json` reports commit `5cad13c` and build `d3d324ba8c602d12`.
+- Live unauthenticated `/api/manifest` correctly returns `401 SIGN_IN_REQUIRED`.
+- Codespace resource snapshot after release: 4.3 GiB disk available at 86% used; 4.2 GiB memory available; no swap; no stranded application/test process. This does not establish historical cause for earlier Codespace shutdowns, but disk pressure is now material and should be monitored.
+
+## Remaining acceptance blocker
+
+- The required authenticated production training-incident plume run and new live screenshot cannot be executed without an authorized production account/session. No production credentials are present in the workspace, and no authentication bypass is permitted. Resume from this checkpoint with an authorized temporary training account or an authenticated browser session; then run `npm run test:browser:plume` against the live authenticated base with a production screenshot path and verify the same independent modeled/ERG layer assertions.
