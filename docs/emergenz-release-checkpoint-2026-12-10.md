@@ -1,5 +1,13 @@
 # EMERGENZ release checkpoint — 2026-12-10
 
+## Codespace recovery continuation — 2026-12-10
+
+- Reopened on `decon-operational-readiness-20261209` at `c1046a3`; the branch still matches `origin/decon-operational-readiness-20261209` before this recovery checkpoint.
+- Preserved the Codespaces export commit `b4976b4` (parent `c1046a3`) as the source of the recovered screenshots, validation artifacts, `emergenz-plume-liquid-spill.patch`, and pending `server/public/script.js` changes. No recovery/export branch was present on the configured remote; no reset, clean, merge, or production-data mutation was performed.
+- Completed the interrupted plume persistence correction: async weather refreshes retain the incident's last saved weather description/snapshot, the validated plot captures the incident record after its request completes, and coordinate-only locations populate the operator-facing location fields used by the replay snapshot. Applying a calculated release rate now also propagates the confirmed leak-point phase into the shared release-phase control.
+- Render production remains `emergenz` (`srv-davkdq0u01pc73f463b0`) on `current-hazscope-migration`, with deploy `dep-dcd2ultg1s2s73ffsokg` live from merge commit `5cad13c`. Recent error logs are empty; the single instance is healthy with low CPU/memory. Direct endpoint probing from this Codespace was blocked by restricted DNS, so the Render MCP state and retained release evidence remain the authoritative production confirmation.
+- Recovery host snapshot: workspace volume 32G total / 4.2G free, 7.8G memory / 5.4G available, 2 CPUs, no swap, and no stranded application/test process. No historical Codespaces diagnostic evidence was found locally, so the prior interruptions cannot be attributed to a confirmed cause.
+
 ## Recovery state
 
 - Existing PR: #28, `decon-operational-readiness-20261209` → `current-hazscope-migration`.
@@ -33,3 +41,16 @@
 
 - The first protected run after `b4a477f` exposed two CI-environment defects before merge: the monitoring smoke job did not install its Playwright Chromium binary, and the clean GitHub runner did not initialize the shared SQLite regression database before the root API suite.
 - Corrective workflow changes now install Chromium explicitly and initialize/seed the shared regression database before verification. No application scope or scientific safeguard was reduced.
+
+## Merge and production state
+
+- Protected GitHub checks passed: `verify` and `monitoring-check`.
+- PR #28 merged through GitHub protection at `5cad13c5446ed583ab28db2ca51e0a8b71808765`.
+- Render deploy `dep-dcd2ultg1s2s73ffsokg` is live for that merge commit.
+- Live `/health` returned 200; live `/app-version.json` reports commit `5cad13c` and build `d3d324ba8c602d12`.
+- Live unauthenticated `/api/manifest` correctly returns `401 SIGN_IN_REQUIRED`.
+- Codespace resource snapshot after release: 4.3 GiB disk available at 86% used; 4.2 GiB memory available; no swap; no stranded application/test process. This does not establish historical cause for earlier Codespace shutdowns, but disk pressure is now material and should be monitored.
+
+## Remaining acceptance blocker
+
+- The required authenticated production training-incident plume run and new live screenshot cannot be executed without an authorized production account/session. No production credentials are present in the workspace, and no authentication bypass is permitted. Resume from this checkpoint with an authorized temporary training account or an authenticated browser session; then run `npm run test:browser:plume` against the live authenticated base with a production screenshot path and verify the same independent modeled/ERG layer assertions.

@@ -158,7 +158,10 @@ describe("plume map views", () => {
     expect(plumeStyles).toContain('min-height: 0;\n  margin-bottom: 3px;');
     expect(plumeStyles).toContain('#plume.view.active .container-profile > summary {\n  color: #fff;\n  font-weight: 950;\n}');
     expect(styles).toContain('.container-bubble > span {\n  color: #fff;\n  font-weight: 850;\n}');
-    expect(plumeHtml.match(/<b>Required<\/b>/g)).toHaveLength(8);
+    expect(plumeHtml.match(/<b>Required<\/b>/g)).toHaveLength(9);
+    expect(plumeHtml.indexOf('id="container-release-phase"')).toBeLessThan(plumeHtml.indexOf('class="container-profile"'));
+    expect(plumeHtml.slice(plumeHtml.indexOf('class="container-profile"'), plumeHtml.indexOf('class="container-profile"') + 1200)).not.toContain('id="container-release-phase"');
+    expect(plumeHtml).toContain('Direct release inputs are sufficient. Container and tank details remain optional planning context.');
     expect(plumeStyles).toContain('grid-template-rows: auto minmax(34px, auto);');
     expect(plumeStyles).not.toContain('.plume-weather-grid > .plume-weather-review { grid-column: 1 / -1; }');
     expect(plumeStyles).toContain('label[for="plume-surface-roughness"] { grid-column: 1; }');
@@ -414,8 +417,8 @@ describe("plume map views", () => {
       'plume-release-duration', 'plume-wind-speed', 'plume-wind-direction', 'plume-temperature',
       'plume-stability-class', 'plume-surface-roughness',
     ]) expect(plumeHtml).toContain(`id="${id}"`);
-    expect(plumeHtml.match(/plume-required-field/g)).toHaveLength(8);
-    expect(plumeHtml.match(/<b>Required<\/b>/g)).toHaveLength(8);
+    expect(plumeHtml.match(/plume-required-field/g)).toHaveLength(9);
+    expect(plumeHtml.match(/<b>Required<\/b>/g)).toHaveLength(9);
     expect(plumeStyles).toContain('#plume.view.active .plume-model-field input');
     expect(plumeStyles).toContain('border: 1px solid #9db2c4;');
     expect(plumeUi).toContain('function updateRequiredPlumeFieldStyles()');
