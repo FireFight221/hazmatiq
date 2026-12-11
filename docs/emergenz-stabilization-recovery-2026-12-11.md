@@ -30,6 +30,7 @@
 
 ## Remaining release gates
 
-- Commit this coherent recovery milestone and push it with the repository-required `env -u GITHUB_TOKEN -u GH_TOKEN git push origin development` workflow only after the final validation tree is confirmed.
-- Inspect Render workspace/service/deploy state, then deploy the verified commit through the existing protected workflow. A deploy is not complete until Render reports the target deploy `live`, `/health` and `/app-version.json` report the new commit, recent error logs are clean, and live behavior is verified.
+- Recovery milestone committed as `06ceb2c` (`Recover EMERGENZ stabilization safeguards`) and pushed to `origin/development` with the repository-required credential-safe workflow. `HEAD` and `origin/development` matched after push.
+- GitHub comparison shows `development` is one commit ahead of `current-hazscope-migration` with no divergence, but protected PR creation was rejected by the connected integration with HTTP 403 (`Resource not accessible by integration`). No protection bypass was attempted. The commit currently has no reported GitHub Actions runs or status checks.
+- Render inspection confirmed the production `emergenz` service is healthy and configured to auto-deploy `current-hazscope-migration`. The current live deploy remains `28c708a`; `/health` returned 200 and `/app-version.json` returned commit `28c708a`, so the recovered milestone is not production-live. Render log retrieval returned HTTP 503 because Loki was unavailable.
 - Authenticated production plume verification still requires an authorized production session; no authentication bypass is permitted.
