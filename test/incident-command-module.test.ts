@@ -54,6 +54,19 @@ describe('Incident Command operational hub', () => {
     expect(navigations).toBe(0);
   });
 
+  it('starts a saved active incident before opening Command and keeps join access intentional', () => {
+    expect(html).not.toContain('class="incident-join-panel');
+    expect(html).not.toContain('id="incident-join-form"');
+    expect(html).toContain('id="overview-join-request-form"');
+    expect(html).toContain('id="incident-personnel-dialog"');
+    expect(html).toContain('id="incident-manage-personnel-btn"');
+    expect(html).toContain('id="incident-join-request-badge"');
+    const entry = script.slice(script.indexOf('function openNewIncidentEntry()'), script.indexOf('function switchActiveIncident('));
+    expect(entry).toContain("beginNewIncident({ createRecord: true });");
+    expect(script).toContain("incident.status === 'Active'");
+    expect(script).toContain("action === 'manage-personnel'");
+  });
+
   it('loads as the page-owned module and provides direct command actions', () => {
     expect(html.indexOf('<script src="incident-command.js?v=final-audit-1"></script>')).toBeGreaterThan(html.indexOf('<script src="script.js'));
     expect(html).toContain('id="ic-command-actions"');

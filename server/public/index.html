@@ -135,13 +135,30 @@
       </dialog>
 
       <dialog id="overview-join-incident-dialog" class="overview-join-incident-dialog" aria-labelledby="overview-join-incident-title">
-        <form method="dialog" class="overview-join-incident-shell">
+        <div class="overview-join-incident-shell">
           <header>
             <div><p class="eyebrow">AGENCY RESPONSE ACCESS</p><h2 id="overview-join-incident-title">Join incident</h2></div>
-            <button class="ghost-btn" value="cancel" type="submit" aria-label="Close incident selection">Close</button>
+            <button class="ghost-btn" id="overview-join-dialog-close" type="button" aria-label="Close incident selection">Close</button>
           </header>
           <p id="overview-joinable-status" class="overview-joinable-status">Select an active agency incident to request access.</p>
           <div id="overview-joinable-incidents" class="overview-joinable-dialog-list" role="listbox" aria-label="Eligible agency incidents"></div>
+          <form id="overview-join-request-form" class="overview-join-request-form" hidden>
+            <div id="overview-join-request-summary" class="overview-join-request-summary"></div>
+            <label>Your name<input id="overview-join-requester" required autocomplete="name" /></label>
+            <label>Incident number<input id="overview-join-number" readonly /></label>
+            <div class="button-row"><button class="ghost-btn" id="overview-join-back-btn" type="button">Choose another incident</button><button class="primary-btn" type="submit">Request to Join</button></div>
+          </form>
+        </div>
+      </dialog>
+
+      <dialog id="incident-personnel-dialog" class="incident-personnel-dialog" aria-labelledby="incident-personnel-title">
+        <form method="dialog" class="incident-personnel-dialog-shell">
+          <header class="incident-personnel-dialog-header">
+            <div><p class="eyebrow">AUTHORIZED COMMAND ACCESS</p><h2 id="incident-personnel-title">Manage Personnel / Join Requests</h2></div>
+            <button class="ghost-btn" value="cancel" type="submit" aria-label="Close personnel management">Close</button>
+          </header>
+          <p id="incident-personnel-status" class="incident-personnel-status" role="status" aria-live="polite">Review pending requests for this active incident.</p>
+          <div id="incident-join-request-list" class="incident-join-request-list"></div>
         </form>
       </dialog>
 
@@ -422,13 +439,6 @@
 
                 </section>
 
-                <section class="incident-join-panel panel-card" aria-labelledby="incident-join-title">
-                  <div class="incident-join-heading"><div><p class="eyebrow">MULTI-USER AGENCY WORKFLOW</p><h2 id="incident-join-title">Join This Incident</h2><p>Request access using the incident name, address, and incident number. Approval adds the user to this incident only; it does not change chemical research or other agency incidents.</p></div></div>
-                  <form id="incident-join-form" class="incident-join-form"><label>Your name<input id="incident-join-requester" required autocomplete="name" /></label><label>Incident number<input id="incident-join-number" placeholder="Optional" /></label><button class="ghost-btn" type="submit">Request to Join</button></form>
-                  <p id="incident-join-status" class="planning-tools-status" role="status" aria-live="polite">Incident owner approval is required.</p>
-                  <div id="incident-join-requests" hidden><h3>Pending Join Requests</h3><div id="incident-join-request-list"></div></div>
-                </section>
-
                 <section class="incident-command-weather-bar" id="incident-command-weather-bar" aria-label="Current weather intelligence">
                   <div class="incident-weather-lead"><span class="incident-weather-icon" aria-hidden="true">☀️</span><div><strong>Current Weather</strong><span id="ic-weather-condition">From best available source</span></div></div>
                   <div class="incident-weather-metric"><span class="incident-weather-icon" aria-hidden="true">🌡</span><div><span>Temp</span><strong id="ic-weather-temperature">No Current Data Exists</strong></div></div>
@@ -461,6 +471,7 @@
                   <article class="incident-command-panel incident-command-brief-panel">
                     <h2><span class="incident-command-card-icon incident-command-card-icon-brief" aria-hidden="true"><svg viewBox="0 0 48 48" focusable="false"><rect x="12" y="7" width="24" height="34" rx="3" /><path d="M18 7.5h12v5H18zM18 20h12M18 26h12M18 32h8" /></svg></span><span class="incident-command-panel-title">Incident Brief</span><small class="incident-command-panel-subtitle">Identity, scene context, and commander record</small><span class="incident-command-panel-actions"><button class="incident-command-panel-action" type="button" data-incident-command-action="export-package" aria-label="Print or export incident brief" title="Print or export incident brief"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H5a2 2 0 0 0-2 2v1h18v-1a2 2 0 0 0-2-2M3 10h18v7H3zM7 14h10" /></svg></button></span></h2>
                     <dl id="ic-brief-list" class="incident-command-brief-list"></dl>
+                    <div class="incident-personnel-action-row"><button class="incident-personnel-btn incident-command-panel-action" id="incident-manage-personnel-btn" type="button" data-incident-command-action="manage-personnel" hidden><span>Manage Personnel</span><span class="incident-join-request-badge" id="incident-join-request-badge" hidden aria-label="Pending join requests">0</span></button></div>
                     <div id="ic-chemical-summary" class="incident-command-chemical-summary" aria-live="polite"></div>
                     <details class="incident-command-panel incident-command-operational-details">
                       <summary><strong>Operational Details</strong><span>Detailed information, full guidance, and supporting resources.</span></summary>

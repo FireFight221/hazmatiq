@@ -673,6 +673,7 @@ app.get("/api/monitoring/integrations/readiness", (c) => c.json(honeywellSafetyS
 
 function eligibleJoinableIncident(row: { status: string }, report: Record<string, unknown>) {
   if (row.status !== "Active") return false;
+  if (report.closedAt || report.completedAt || report.archivedAt) return false;
   if (report.initialized === false || report.initialized === "false") return false;
   if ([report.training, report.isTraining, report.exercise, report.isExercise].some((value) => value === true || value === "true")) return false;
   const mode = [report.operationalMode, report.mode, report.incidentMode, report.type, report.planType]
@@ -680,7 +681,23 @@ function eligibleJoinableIncident(row: { status: string }, report: Record<string
   if (/training|tabletop|exercise|demo/.test(mode)) return false;
   const incidentName = typeof report.incidentName === "string" ? report.incidentName.trim() : "";
   const address = typeof report.address === "string" ? report.address.trim() : "";
+  if (/^(?:new|current|untitled) incident$/i.test(incidentName)) return false;
   return Boolean(incidentName && address);
+}
+
+function incidentCommanderAuthorized(account: ReturnType<typeof accountForRequest>, row: { id: string; organizationId: string }, report: Record<string, unknown>, memberships?: Array<{ incidentId: string; username: string; role: string }>) {
+  // The access guard is disabled in local development/test mode. In that mode
+  // the route remains usable for the local operator; production requires the
+  // authenticated account supplied by accessGuard.
+  if (!account) return true;
+  if (account.role === "owner" || report.createdBy === account.username) return true;
+  const member = memberships?.find((item) => item.incidentId === row.id && item.username === account.username)
+    || getDb().select().from(schema.incidentMembers).where(and(
+      eq(schema.incidentMembers.incidentId, row.id),
+      eq(schema.incidentMembers.organizationId, row.organizationId),
+      eq(schema.incidentMembers.username, account.username),
+    )).get();
+  return member?.role === "owner" || member?.role === "creator" || member?.role === "commander";
 }
 
 function eligibleWeatherIncident(row: { status: string }, report: Record<string, unknown>) {
@@ -767,6 +784,7 @@ app.get("/api/incidents/joinable", (c) => {
     let report: Record<string, unknown>;
     try { report = JSON.parse(row.report) as Record<string, unknown>; } catch { return []; }
     if (!eligibleJoinableIncident(row, report)) return [];
+    if (incidentCommanderAuthorized(account, row, report, memberships)) return [];
     const request = requestByIncident.get(row.id);
     return [{
       incidentId: row.id,
@@ -794,6 +812,13 @@ app.post("/api/incidents/:incidentId/join-requests", async (c) => {
   let report: Record<string, unknown> = {};
   try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { /* the record remains requestable by id only if its metadata is valid */ }
   if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Incident is not available to this organization" }, 404);
+  if (incidentCommanderAuthorized(account, incident, report)) return c.json({ error: "Incident owners and approved commanders do not submit join requests" }, 409);
+  const membership = account && getDb().select().from(schema.incidentMembers).where(and(
+    eq(schema.incidentMembers.incidentId, incident.id),
+    eq(schema.incidentMembers.organizationId, organizationId),
+    eq(schema.incidentMembers.username, account.username),
+  )).get();
+  if (membership) return c.json({ error: "Incident membership is already approved" }, 409);
   const requesterName = planningText(account?.displayName || body?.requesterName || "", 120);
   const incidentName = planningText(report.incidentName || body?.incidentName, 180);
   const address = planningText(report.address || body?.address, 240);
@@ -813,16 +838,26 @@ app.post("/api/incidents/:incidentId/join-requests", async (c) => {
 
 app.get("/api/incidents/:incidentId/join-requests", (c) => {
   const account = accountForRequest(c);
-  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
   const organizationId = account?.organizationId || "default-org";
+  const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  let report: Record<string, unknown> = {};
+  try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { return c.json({ error: "Incident record is unreadable" }, 409); }
+  if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Join requests are available only for a valid active incident" }, 409);
+  if (!incidentCommanderAuthorized(account, incident, report)) return c.json({ error: "Incident commander authorization required" }, 403);
   const requests = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).all();
   return c.json({ requests });
 });
 
 app.post("/api/incidents/:incidentId/join-requests/:requestId/:decision", (c) => {
   const account = accountForRequest(c);
-  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
   const organizationId = account?.organizationId || "default-org";
+  const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  let report: Record<string, unknown> = {};
+  try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { return c.json({ error: "Incident record is unreadable" }, 409); }
+  if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Join requests can be reviewed only for a valid active incident" }, 409);
+  if (!incidentCommanderAuthorized(account, incident, report)) return c.json({ error: "Incident commander authorization required" }, 403);
   const decision = c.req.param("decision");
   if (decision !== "approve" && decision !== "deny") return c.json({ error: "Decision must be approve or deny" }, 400);
   const request = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.id, c.req.param("requestId")), eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).get();

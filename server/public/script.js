@@ -649,6 +649,31 @@ function platformCsrfHeader() {
   return user?.csrf ? { 'X-EMERGENZ-CSRF': user.csrf } : {};
 }
 
+let overviewJoinIncidentSelection = null;
+
+function resetOverviewJoinRequestForm() {
+  overviewJoinIncidentSelection = null;
+  document.getElementById('overview-join-request-form')?.toggleAttribute('hidden', true);
+  document.getElementById('overview-joinable-incidents')?.toggleAttribute('hidden', false);
+}
+
+function openOverviewJoinRequestForm(incident) {
+  overviewJoinIncidentSelection = incident;
+  const list = document.getElementById('overview-joinable-incidents');
+  const form = document.getElementById('overview-join-request-form');
+  const summary = document.getElementById('overview-join-request-summary');
+  const requester = document.getElementById('overview-join-requester');
+  const number = document.getElementById('overview-join-number');
+  const account = window.EMERGENZPlatform?.user?.();
+  if (!form || !summary || !requester || !number) return;
+  summary.textContent = `${incident.incidentName || 'Active agency incident'} · ${overviewIncidentLocation(incident)}`;
+  requester.value = account?.displayName || '';
+  number.value = incident.incidentNumber || '';
+  list?.toggleAttribute('hidden', true);
+  form.toggleAttribute('hidden', false);
+  requester.focus();
+}
+
 async function refreshOverviewJoinableIncidents() {
   const trigger = document.getElementById('overview-join-incident-btn');
   const list = document.getElementById('overview-joinable-incidents');
@@ -677,7 +702,7 @@ async function refreshOverviewJoinableIncidents() {
       const action = document.createElement('button'); action.type = 'button'; action.className = incident.requestStatus === 'approved' ? 'overview-mini-btn' : 'primary-btn';
       action.textContent = incident.requestStatus === 'pending' ? 'Request Pending' : incident.requestStatus === 'approved' ? 'Approved' : 'Request to Join';
       action.disabled = incident.requestStatus === 'pending' || incident.requestStatus === 'approved';
-      action.addEventListener('click', () => void requestOverviewIncidentJoin(incident, action));
+      action.addEventListener('click', () => openOverviewJoinRequestForm(incident));
       row.append(details, action); list.append(row);
     });
     return incidents;
@@ -689,35 +714,42 @@ async function refreshOverviewJoinableIncidents() {
   }
 }
 
-async function requestOverviewIncidentJoin(incident, button) {
-  const account = window.EMERGENZPlatform?.user?.();
-  const requesterName = account?.displayName || window.prompt('Your name for the incident access request:') || '';
-  if (!requesterName.trim()) return;
-  button.disabled = true;
+document.getElementById('overview-join-request-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const incident = overviewJoinIncidentSelection;
+  const status = document.getElementById('overview-joinable-status');
+  const requester = document.getElementById('overview-join-requester');
+  const number = document.getElementById('overview-join-number');
+  if (!incident || !requester?.value.trim()) return;
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  if (submit) submit.disabled = true;
   try {
     const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() },
-      body: JSON.stringify({ requesterName: requesterName.trim(), incidentName: incident.incidentName || '', address: overviewIncidentLocation(incident), incidentNumber: incident.incidentNumber || '' }),
+      body: JSON.stringify({ requesterName: requester.value.trim(), incidentName: incident.incidentName || '', address: overviewIncidentLocation(incident), incidentNumber: number?.value.trim() || '' }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Join request could not be submitted.');
-    button.textContent = 'Request Pending';
-    setText('overview-joinable-status', 'Join request submitted. The incident owner must approve access before it appears in your command workspace.');
+    if (status) status.textContent = 'Join request submitted. The incident owner must approve access before it appears in your command workspace.';
+    resetOverviewJoinRequestForm();
     void refreshOverviewJoinableIncidents();
   } catch (error) {
-    button.disabled = false;
-    setText('overview-joinable-status', error?.message || 'Join request could not be submitted. No incident data was changed.');
+    if (submit) submit.disabled = false;
+    if (status) status.textContent = error?.message || 'Join request could not be submitted. No incident data was changed.';
   }
-}
+});
 
 document.getElementById('overview-start-incident-btn')?.addEventListener('click', openNewIncidentEntry);
 document.getElementById('overview-resume-incident-btn')?.addEventListener('click', () => { resumeActiveIncident(); showView('incident', { sourcePage: 'overview-resume' }); });
 document.getElementById('overview-open-prepare-btn')?.addEventListener('click', () => showView('planning-tools', { sourcePage: 'overview-prepare' }));
 document.getElementById('overview-join-incident-btn')?.addEventListener('click', () => {
   const dialog = document.getElementById('overview-join-incident-dialog');
+  resetOverviewJoinRequestForm();
   if (dialog?.showModal && !dialog.open) dialog.showModal();
   void refreshOverviewJoinableIncidents();
 });
+document.getElementById('overview-join-back-btn')?.addEventListener('click', resetOverviewJoinRequestForm);
+document.getElementById('overview-join-dialog-close')?.addEventListener('click', () => document.getElementById('overview-join-incident-dialog')?.close?.());
 window.addEventListener('emergenz:signed-in', () => { renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); });
 window.addEventListener('hazmatiq:incident-record-saved', () => renderOverviewIncidentSummary());
 
@@ -1472,29 +1504,47 @@ window.addEventListener('emergenz:signed-in', () => void loadOperationalReadines
 
 async function refreshIncidentJoinWorkflow() {
   const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null;
-  const form = document.getElementById('incident-join-form');
-  if (!incident || !form) return;
-  const requester = document.getElementById('incident-join-requester');
-  const number = document.getElementById('incident-join-number');
-  const account = window.EMERGENZPlatform?.user?.();
-  if (requester && !requester.value) requester.value = account?.displayName || '';
-  if (number && !number.value) number.value = incident.incidentNumber || '';
-  const status = document.getElementById('incident-join-status');
-  if (status) status.textContent = `Request access to “${incident.incidentName || 'this incident'}” at ${incident.address || 'the saved incident location'}. Incident owner approval is required.`;
+  const button = document.getElementById('incident-manage-personnel-btn');
+  const badge = document.getElementById('incident-join-request-badge');
+  const status = document.getElementById('incident-personnel-status');
+  if (!button || !badge || !status) return;
+  button.hidden = true;
+  badge.hidden = true;
+  badge.textContent = '0';
+  if (!incident || !incidentLifecycleIsActive(incident)) return;
   try {
     await window.EMERGENZPlatform?.ready;
     const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { cache: 'no-store' });
     if (!response.ok) return;
     const data = await response.json();
-    const wrapper = document.getElementById('incident-join-requests'); const list = document.getElementById('incident-join-request-list');
-    if (!wrapper || !list) return;
     const requests = Array.isArray(data.requests) ? data.requests : [];
-    wrapper.hidden = !requests.length;
+    button.hidden = false;
+    const pending = requests.filter((request) => request.status === 'pending').length;
+    badge.textContent = String(pending);
+    badge.hidden = pending === 0;
+    status.textContent = pending ? `${pending} pending join request${pending === 1 ? '' : 's'} for ${incident.incidentName || 'this incident'}.` : 'No pending join requests for this active incident.';
+    const list = document.getElementById('incident-join-request-list');
+    if (!list) return;
     list.replaceChildren();
-    requests.forEach((request) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`; row.append(label); if (request.status === 'pending') { ['approve', 'deny'].forEach((decision) => { const button = document.createElement('button'); button.type = 'button'; button.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; button.textContent = decision === 'approve' ? 'Approve' : 'Deny'; button.addEventListener('click', async () => { const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST', headers: { ...platformCsrfHeader() } }); if (result.ok) refreshIncidentJoinWorkflow(); else if (status) status.textContent = 'The join request could not be updated.'; }); row.append(button); }); } list.append(row); });
-  } catch { /* offline: the form remains visible and the current incident stays local */ }
+    if (!requests.length) { list.textContent = 'No join requests have been submitted.'; return; }
+    requests.forEach((request) => {
+      const row = document.createElement('div'); row.className = 'incident-join-request-row';
+      const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`;
+      row.append(label);
+      if (request.status === 'pending') ['approve', 'deny'].forEach((decision) => {
+        const action = document.createElement('button'); action.type = 'button'; action.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; action.textContent = decision === 'approve' ? 'Approve' : 'Reject';
+        action.addEventListener('click', async () => {
+          action.disabled = true;
+          const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST', headers: { ...platformCsrfHeader() } });
+          if (result.ok) void refreshIncidentJoinWorkflow();
+          else { action.disabled = false; status.textContent = 'The join request could not be updated.'; }
+        });
+        row.append(action);
+      });
+      list.append(row);
+    });
+  } catch { /* offline: personnel controls stay hidden until authorization can be checked */ }
 }
-document.getElementById('incident-join-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null; const status = document.getElementById('incident-join-status'); if (!incident) { if (status) status.textContent = 'Start or select an incident first.'; return; } try { const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify({ requesterName: document.getElementById('incident-join-requester')?.value.trim(), incidentName: incident.incidentName || '', address: incident.address || '', incidentNumber: document.getElementById('incident-join-number')?.value.trim() }) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Join request failed'); if (status) status.textContent = 'Join request submitted. The incident owner must approve access.'; refreshIncidentJoinWorkflow(); } catch (error) { if (status) status.textContent = error?.message || 'Join request could not be sent. No incident data was changed.'; } });
 window.addEventListener('hazmatiq:incident-command-updated', () => void refreshIncidentJoinWorkflow());
 window.addEventListener('emergenz:signed-in', () => void refreshIncidentJoinWorkflow());
 setTimeout(() => void refreshIncidentJoinWorkflow(), 0);
@@ -2354,9 +2404,17 @@ window.addEventListener('online', () => { void restoreIncidentsFromBackend(); })
 window.addEventListener('emergenz:signed-in', () => { void restoreIncidentsFromBackend(); });
 window.setInterval(() => { if (!document.hidden) void restoreIncidentsFromBackend(); }, 15000);
 
+function incidentLifecycleIsActive(incident) {
+  return Boolean(incident
+    && incident.status === 'Active'
+    && !incident.closedAt
+    && !incident.completedAt
+    && !incident.archivedAt);
+}
+
 function getActiveIncident() {
   const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
-  return readIncidents().find((incident) => incident.incidentId === activeId && incident.status !== 'Completed') || null;
+  return readIncidents().find((incident) => incident.incidentId === activeId && incidentLifecycleIsActive(incident)) || null;
 }
 
 function hasActiveIncident() {
@@ -2366,6 +2424,7 @@ function hasActiveIncident() {
 function openNewIncidentEntry() {
   const activeIncident = getActiveIncident();
   if (!activeIncident) {
+    beginNewIncident({ createRecord: true });
     showView('incident', { sourcePage: 'overview', intent: 'new-incident' });
     return;
   }
@@ -2381,7 +2440,7 @@ function openNewIncidentEntry() {
 }
 
 function switchActiveIncident(incidentId) {
-  const target = readIncidents().find((incident) => incident.incidentId === incidentId && incident.status !== 'Completed');
+  const target = readIncidents().find((incident) => incident.incidentId === incidentId && incidentLifecycleIsActive(incident));
   if (!target) return null;
   const current = getActiveIncident();
   if (current?.incidentId === target.incidentId) {
@@ -3611,6 +3670,7 @@ function createIncidentRecord() {
   const now = new Date();
   const incidents = readIncidents();
   const changedBy = incidentResponderIdentity();
+  const author = currentReportAuthor();
   const initialMode = 'Research & Assessment';
   const incident = {
     incidentId: window.crypto?.randomUUID?.() || `incident-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -3622,7 +3682,8 @@ function createIncidentRecord() {
     startedAt: now.toISOString(),
     updatedAt: now.toISOString(),
     status: 'Active',
-    ...(currentReportAuthor() ? { preparedBy: currentReportAuthor().name, preparedByUserId: currentReportAuthor().userId, preparedBySource: 'account-profile' } : {}),
+    initialized: true,
+    ...(author ? { createdBy: author.userId, preparedBy: author.name, preparedByUserId: author.userId, preparedBySource: 'account-profile' } : {}),
     operationalMode: initialMode,
     operationalModeHistory: [{ mode: initialMode, changedAt: now.toISOString(), changedBy, source: 'commander', reason: 'Incident created' }],
     operationalChecklist: { tasks: operationalStatusTaskDefinitions.map((task) => ({ id: task.id, status: 'Not Started' })), history: [] },
@@ -3865,7 +3926,7 @@ function renderIncidentCard(container, incident, activeId, { deletable = false }
   summary.textContent = [incident.startDate, incident.startTime, place].filter(Boolean).join(' · ');
   const status = document.createElement('span');
   status.className = 'status-pill';
-  status.textContent = incident.incidentId === activeId ? 'Active' : incident.status === 'Completed' ? 'Completed' : 'Saved / Not Closed';
+  status.textContent = incidentLifecycleIsActive(incident) && incident.incidentId === activeId ? 'Active' : incident.status === 'Completed' || incident.completedAt || incident.closedAt || incident.archivedAt ? 'Closed' : 'Saved / Not Closed';
   details.append(name, summary);
   item.append(details, status);
   item.addEventListener('click', () => openIncidentSummary(incident.incidentId));
@@ -5012,6 +5073,12 @@ incidentCommandDashboard?.addEventListener('click', (event) => {
   const control = event.target.closest('[data-incident-command-action]');
   if (!control) return;
   const action = control.dataset.incidentCommandAction;
+  if (action === 'manage-personnel') {
+    const dialog = document.getElementById('incident-personnel-dialog');
+    if (dialog?.showModal && !dialog.open) dialog.showModal();
+    void refreshIncidentJoinWorkflow();
+    return;
+  }
   if (action === 'manage-assignments') {
     renderIncidentAssignmentEditor(getActiveIncident());
     document.getElementById('ic-assignment-editor-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });

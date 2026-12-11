@@ -10,10 +10,11 @@ describe("EMERGENZ input contrast standard", () => {
     expect(html.indexOf('href="input-contrast.css?v=1"')).toBeGreaterThan(html.indexOf('href="styles.css?v=production-sync-1"'));
   });
 
-  it("covers the Join This Incident fields and required contrast properties", () => {
-    expect(html).toContain('id="incident-join-requester"');
-    expect(html).toContain('id="incident-join-number"');
-    expect(css).toContain("#incident-join-form");
+  it("covers the intentional Join Incident modal fields and required contrast properties", () => {
+    expect(html).toContain('id="overview-join-request-form"');
+    expect(html).toContain('id="overview-join-requester"');
+    expect(html).toContain('id="overview-join-number"');
+    expect(css).toContain("#overview-join-request-form");
     expect(css).toContain("background: #fff !important");
     expect(css).toContain("color: #0b2033 !important");
     expect(css).toContain("caret-color: #0b2033 !important");

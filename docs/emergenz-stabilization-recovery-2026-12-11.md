@@ -30,6 +30,21 @@
 
 ## Remaining release gates
 
+## Incident Command continuation — 2026-12-11
+
+- The interrupted Start Incident / Join Incident work was resumed on `incident-sync-reconciliation-20261211` without resetting, stashing, deleting, or rewriting the existing stabilization changes. The pre-existing plume browser artifact remains untracked and preserved.
+- Starting a new incident now creates and saves an active incident before opening Command, so the incident name, location, chemical, facility, and Command Overview render immediately. The active indicator is lifecycle-based and clears when the incident is completed or closed.
+- The oversized embedded Join This Incident panel was removed. Join requests are available only through an intentional compact modal for a valid saved active incident. Owners and approved members/commanders are excluded from join requests; authorized commanders receive a compact Manage Personnel control and pending-request badge. Closed, archived, placeholder, unsaved, training, and exercise records fail closed.
+- Regression coverage now includes creation, owner access, additional responder request and approval, rejection, membership exclusion, closure, join-request authorization, responsive layout, and intentional join-form visibility. Release-duration workflow verification passed separately: `release-rate-workflows` 4 tests and `plume-chemical-workflow` 8 tests.
+- Sequential verification completed: focused UI 24 tests passed; focused server join workflow 14 tests passed; root regression 85 files / 806 tests passed; server regression 16 files / 155 tests passed; root and server typechecks passed; lint passed with 0 errors and 9 pre-existing warnings; `git diff --check` passed. A fresh local Playwright Command workflow passed at 1440, 768, and 390 pixels, including active-to-closed lifecycle and no horizontal overflow.
+- No merge or deployment was performed. Production verification is intentionally deferred until an approved deployment; no production functionality is being reported as verified by this continuation.
+
+## Codespaces shutdown evidence and durable recommendation
+
+- The current workspace volume is the only concrete resource concern: 32 GiB total, 26 GiB used, 4.2 GiB available (87%). `/tmp` has 38 GiB available. Memory is not currently constrained: 7.8 GiB total, approximately 5.3 GiB available, and no swap. These snapshots do not establish an OOM shutdown.
+- `journalctl -b -1` reports that no previous boot journal exists, so there is no local evidence identifying a kernel, container, or Codespaces host shutdown cause. The earlier local-listener `EPERM` was a sandbox permission boundary, not evidence of an application crash.
+- Recommended durable controls, based on this evidence: keep at least 15–20% workspace disk free by removing only verified disposable test output/caches; continue bounded, sequential test/browser/build operations; checkpoint and push after each verified milestone; and have the Codespaces administrator review auto-stop/idle settings plus host lifecycle logs, because those records are unavailable inside this workspace. Do not attribute the shutdown to memory or the plume engine without new diagnostics.
+
 - Recovery milestone committed as `06ceb2c` (`Recover EMERGENZ stabilization safeguards`) and pushed to `origin/development` with the repository-required credential-safe workflow. `HEAD` and `origin/development` matched after push.
 - GitHub comparison shows `development` is one commit ahead of `current-hazscope-migration` with no divergence, but protected PR creation was rejected by the connected integration with HTTP 403 (`Resource not accessible by integration`). No protection bypass was attempted. The commit currently has no reported GitHub Actions runs or status checks.
 - Render inspection confirmed the production `emergenz` service is healthy and configured to auto-deploy `current-hazscope-migration`. The current live deploy remains `28c708a`; `/health` returned 200 and `/app-version.json` returned commit `28c708a`, so the recovered milestone is not production-live. Render log retrieval returned HTTP 503 because Loki was unavailable.

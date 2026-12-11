@@ -1,7 +1,7 @@
 /* EMERGENZ light-field input standard. It follows the application styles and
    uses scoped specificity so legacy form rules cannot wash out white fields. */
 :is(
-  #incident-join-form,
+  #overview-join-request-form,
   #incident .incident-info-card,
   #command-tactical-worksheet,
   #lookup .hazard-unified-search-form,
@@ -31,7 +31,7 @@
 }
 
 :is(
-  #incident-join-form,
+  #overview-join-request-form,
   #incident .incident-info-card,
   #command-tactical-worksheet,
   #lookup .hazard-unified-search-form,
@@ -55,7 +55,7 @@
 }
 
 :is(
-  #incident-join-form,
+  #overview-join-request-form,
   #incident .incident-info-card,
   #command-tactical-worksheet,
   #lookup .hazard-unified-search-form,
@@ -83,7 +83,7 @@
 }
 
 :is(
-  #incident-join-form,
+  #overview-join-request-form,
   #incident .incident-info-card,
   #command-tactical-worksheet,
   #lookup .hazard-unified-search-form,
@@ -106,14 +106,14 @@
   caret-color: #0b2033 !important;
 }
 
-#incident-join-form input {
+#overview-join-request-form input {
   min-height: 48px;
   border: 1px solid #8ca2b2;
   border-radius: 6px;
   padding: 10px 12px;
 }
 
-#incident-join-form input:user-invalid:not(:focus) {
+#overview-join-request-form input:user-invalid:not(:focus) {
   border-color: #c8102e !important;
 }
 
