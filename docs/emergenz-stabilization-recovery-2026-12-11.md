@@ -32,7 +32,7 @@
 
 ## Incident Command continuation — 2026-12-11
 
-- The interrupted Start Incident / Join Incident work was resumed on `incident-sync-reconciliation-20261211` without resetting, stashing, deleting, or rewriting the existing stabilization changes. The pre-existing plume browser artifact remains untracked and preserved.
+- The interrupted Start Incident / Join Incident work was resumed on `incident-sync-reconciliation-20261211` without resetting, stashing, deleting, or rewriting the existing stabilization changes. Verified implementation commit `3916fa7` is pushed to `origin/development`; the pre-existing plume browser artifact remains untracked and preserved.
 - Starting a new incident now creates and saves an active incident before opening Command, so the incident name, location, chemical, facility, and Command Overview render immediately. The active indicator is lifecycle-based and clears when the incident is completed or closed.
 - The oversized embedded Join This Incident panel was removed. Join requests are available only through an intentional compact modal for a valid saved active incident. Owners and approved members/commanders are excluded from join requests; authorized commanders receive a compact Manage Personnel control and pending-request badge. Closed, archived, placeholder, unsaved, training, and exercise records fail closed.
 - Regression coverage now includes creation, owner access, additional responder request and approval, rejection, membership exclusion, closure, join-request authorization, responsive layout, and intentional join-form visibility. Release-duration workflow verification passed separately: `release-rate-workflows` 4 tests and `plume-chemical-workflow` 8 tests.
