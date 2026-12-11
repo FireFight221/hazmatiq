@@ -1805,8 +1805,24 @@ padding: 4px 6px; border-radius: 3px; width: 100%; box-sizing: border-box; }
 .plume-dense-gas-chip { margin-right: 12px; padding: 2px 8px; border: 1px solid #f59e0b; border-radius: 4px; background: rgba(245, 158, 11, 0.16); color: #fde68a; font-weight: 700; }
 .plume-dense-gas-chip[hidden] { display: none; }
 
-/* ERG initial isolation ring labels (DOM markers; work on every basemap). */
+/* ERG initial isolation ring labels (screen-space DOM overlay; work on every basemap). */
+.initial-isolation-label-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+.initial-isolation-leader-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
 .initial-isolation-label {
+  padding: 2px 7px;
   padding: 2px 7px;
   border-radius: 4px;
   background: rgba(122, 13, 13, 0.92);
@@ -1816,6 +1832,11 @@ padding: 4px 6px; border-radius: 3px; width: 100%; box-sizing: border-box; }
   letter-spacing: 0.03em;
   white-space: nowrap;
   pointer-events: none;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  max-width: min(42vw, 300px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 .initial-isolation-label-large { background: rgba(110, 58, 0, 0.92); border-color: #ff9d00; }

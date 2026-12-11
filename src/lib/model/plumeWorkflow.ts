@@ -1,4 +1,4 @@
-export type PlumeWorkflowReleaseType = "plume" | "puff" | "liquid-spill" | "erg-isolation";
+export type PlumeWorkflowReleaseType = "plume" | "puff" | "liquid-spill";
 
 export type PlumeWorkflowPhase = "gas" | "liquid" | "solid" | "mixed" | "unknown";
 
@@ -104,14 +104,14 @@ export function resolvePlumeWorkflowCapabilities(profile: unknown): PlumeWorkflo
   const airbornePropertiesVerified = !mixtureOrSolutionDetected && (hasGasState || (
     hasLiquidState && molecularWeightGmol !== null && (vaporPressure !== null || vaporDensityAir !== null)
   ));
-  const releaseTypes: PlumeWorkflowReleaseType[] = ["erg-isolation"];
-  if (hasLiquidState) releaseTypes.unshift("liquid-spill");
+  const releaseTypes: PlumeWorkflowReleaseType[] = [];
+  if (hasLiquidState) releaseTypes.push("liquid-spill");
   if (airbornePropertiesVerified) releaseTypes.push("plume", "puff");
   const defaultReleaseType: PlumeWorkflowReleaseType = hasLiquidState
     ? "liquid-spill"
     : airbornePropertiesVerified
       ? "plume"
-      : "erg-isolation";
+      : "plume";
   const limitations = [
     ...(hasLiquidState ? ["Liquid inventory is not assumed to be airborne; confirm the release phase and source term before selecting a dispersion model."] : []),
     ...(hasSolidState && !airbornePropertiesVerified ? ["Solid or powder dispersion is not calculated without a verified airborne source-term method."] : []),

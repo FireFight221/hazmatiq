@@ -3251,9 +3251,15 @@ app.get("/api/incidents", async (c) => {
   const members = rows.length ? await db.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.organizationId, account?.organizationId || "default-org")) : [];
   const memberIncidentIds = new Set(members.filter((member) => member.username === account?.username).map((member) => member.incidentId));
   const restrictedIncidentIds = new Set(members.map((member) => member.incidentId));
-  const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id))).flatMap((row) => {
+  const creatorIncidentIds = new Set(rows.flatMap((row) => {
+    try { return account && JSON.parse(row.report).createdBy === account.username ? [row.id] : []; } catch { return []; }
+  }));
+  const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id) || creatorIncidentIds.has(row.id))).flatMap((row) => {
     try {
-      return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }];
+      const report = JSON.parse(row.report) as Record<string, unknown>;
+      const isCreator = account && report.createdBy === account.username;
+      if (account && account.role !== "owner" && restrictedIncidentIds.has(row.id) && !memberIncidentIds.has(row.id) && !isCreator) return [];
+      return [{ ...Object.fromEntries(Object.entries(report).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }];
     } catch {
       return [];
     }
@@ -3292,7 +3298,7 @@ app.post("/api/incidents", async (c) => {
       const canonicalIncoming = JSON.stringify(canonicalIncidentContent(incomingContent));
       const fingerprint = createHash('sha256').update(canonicalIncoming).digest('hex');
       if (existing && existing.organizationId !== organizationId) {
-        conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision } });
+        conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision, authorization: 'tenant', recoverable: true } });
         ignored += 1;
         continue;
       }
@@ -3303,8 +3309,12 @@ app.post("/api/incidents", async (c) => {
           const memberships = tx.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.incidentId, id)).all();
           const isMember = memberships.some((member) => member.username === account.username);
           const isCreator = previous.createdBy === account.username;
-          if (memberships.length && !isMember && !isCreator) {
-            conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: existing.status, _syncRevision: existing.revision } });
+          const isOwner = account.role === 'owner';
+          // Legacy records without an explicit creator or membership cannot
+          // be claimed by the next authenticated user. An owner or an
+          // already recorded creator may reconcile the missing membership.
+          if (!isMember && !isCreator && !isOwner) {
+            conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision, authorization: memberships.length ? 'membership' : 'legacy-ownership', recoverable: true } });
             ignored += 1;
             continue;
           }
@@ -3353,6 +3363,7 @@ app.post("/api/incidents", async (c) => {
         .onConflictDoUpdate({ target: schema.incidents.id,
           set: { organizationId, status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
       if (!existing && account) tx.insert(schema.incidentMembers).values({ incidentId: id, organizationId, username: account.username, role: account.role === 'owner' ? 'owner' : 'creator' }).onConflictDoNothing().run();
+      if (existing && account && account.role !== 'owner') tx.insert(schema.incidentMembers).values({ incidentId: id, organizationId, username: account.username, role: 'creator' }).onConflictDoNothing().run();
       accepted.push({ incidentId: id, revision });
     }
   });

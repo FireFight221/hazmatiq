@@ -35,9 +35,10 @@
     status.dataset.connection = connection.state;
     connectionLabel.textContent = connection.label;
     const pending = window.EMERGENZPendingIncidentCount?.() || 0;
+    const blocked = window.EMERGENZBlockedIncidentCount?.() || 0;
     const localFailure = /local save failed/i.test(syncText);
-    warning.hidden = !pending && !localFailure && !conflicts.length;
-    warning.textContent = localFailure ? 'Local save failed — keep this tab open' : pending ? `${pending} unsynced change${pending === 1 ? '' : 's'}` : 'Sync conflict needs review';
+    warning.hidden = !pending && !blocked && !localFailure && !conflicts.length;
+    warning.textContent = localFailure ? 'Local save failed — keep this tab open' : blocked ? `${blocked} local record${blocked === 1 ? '' : 's'} blocked by access — preserved for recovery` : pending ? `${pending} unsynced change${pending === 1 ? '' : 's'}` : 'Sync conflict needs review';
     warning.dataset.state = localFailure ? 'error' : 'pending';
     conflictButton.hidden = !conflicts.length;
     conflictButton.textContent = `Review ${conflicts.length} sync conflict${conflicts.length === 1 ? '' : 's'}`;
@@ -264,12 +265,14 @@
     }
   }
   function conflictRecord(conflict) { return conflict?.server || conflict?.local || {}; }
+  function safeConflictRecord(conflict) { return conflict?.reason === 'not-authorized' ? (conflict.local || {}) : conflictRecord(conflict); }
   function conflictName(conflict) {
-    const record = conflictRecord(conflict);
+    const record = safeConflictRecord(conflict);
     return String(record.incidentName || record.facilityName || 'Unnamed incident').trim() || 'Unnamed incident';
   }
   function conflictDate(conflict) {
-    const value = conflictRecord(conflict)._syncUpdatedAt || conflictRecord(conflict).updatedAt || conflictRecord(conflict).completedAt || conflictRecord(conflict).startedAt;
+    const record = safeConflictRecord(conflict);
+    const value = record._syncUpdatedAt || record.updatedAt || record.completedAt || record.startedAt;
     if (!value) return 'Modification date unavailable';
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? 'Modification date unavailable' : `Modified ${date.toLocaleString()}`;
@@ -392,7 +395,7 @@
       const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog';
       const heading = document.createElement('h2'); heading.textContent = 'Review Unsynced Changes'; dialog.append(heading);
       const intro = document.createElement('p'); intro.textContent = 'These incident records have different local and server revisions. Your local copy remains protected until you choose an action.'; dialog.append(intro);
-      const demonstrationConflicts = conflicts.filter(isDemonstrationConflict);
+      const demonstrationConflicts = conflicts.filter((conflict) => conflict.reason !== 'not-authorized' && isDemonstrationConflict(conflict));
       if (demonstrationConflicts.length > 1) {
         const bulk = document.createElement('button'); bulk.type = 'button'; bulk.textContent = `Use Server Copy for ${demonstrationConflicts.length} verified demonstration records`;
         bulk.addEventListener('click', () => {
@@ -406,13 +409,26 @@
       for (const conflict of conflicts) {
         const article = document.createElement('article'); const text = document.createElement('p');
         const title = document.createElement('h3'); title.textContent = conflictName(conflict);
-        const number = document.createElement('p'); number.textContent = `Incident number: ${conflictRecord(conflict).incidentNumber || 'Not assigned'}`;
+        const number = document.createElement('p'); number.textContent = `Incident number: ${safeConflictRecord(conflict).incidentNumber || 'Not assigned'}`;
         const modified = document.createElement('p'); modified.textContent = conflictDate(conflict);
         text.textContent = conflictExplanation(conflict);
         article.append(title, number, modified, text);
         const technical = document.createElement('details'); const technicalSummary = document.createElement('summary'); technicalSummary.textContent = 'Technical sync details';
         const technicalText = document.createElement('p'); technicalText.textContent = `Conflict type: ${conflict.reason || 'revision mismatch'} · Server revision ${conflictRecord(conflict)._syncRevision ?? 'unknown'}`;
         technical.append(technicalSummary, technicalText); article.append(technical);
+        if (conflict.reason === 'not-authorized') {
+          const recovery = document.createElement('p'); recovery.textContent = conflict.recoverySaved === false
+            ? 'The complete local record is still present, but the recovery index could not be saved. Export it before clearing site data.'
+            : 'The complete local record is preserved on this device. The server copy is intentionally not shown because this account is not authorized to access it.';
+          article.append(recovery);
+          const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Download Local Copy';
+          exportButton.addEventListener('click', () => resolver?.(conflict, false, 'export')); article.append(exportButton);
+          const retryButton = document.createElement('button'); retryButton.type = 'button'; retryButton.textContent = 'Retry After Access Is Restored';
+          retryButton.addEventListener('click', () => { resolver?.(conflict, false, 'retry'); article.remove(); }); article.append(retryButton);
+          const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Keep Blocked'; later.addEventListener('click', () => article.remove()); article.append(later);
+          dialog.append(article);
+          continue;
+        }
         for (const [label, keep] of [['Use Server Copy', false], ['Keep My Changes', true]]) {
           if (keep && ['Deleted', 'Completed'].includes(conflict.server.status)) continue;
           const button = document.createElement('button'); button.textContent = label;

@@ -62,12 +62,14 @@ describe("source and value de-duplication", () => {
 });
 
 describe("phone layout", () => {
-  it("loads the mobile layer last and the map options script", () => {
+  it("loads the mobile layer last and keeps the map toolbar immediately visible", () => {
     const sheets = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map((m) => m[1]);
     expect(sheets.at(-1)).toMatch(/^mobile-usability\.css/);
     expect(html).toContain('<script src="mobile-usability.js?v=1"></script>');
-    expect(html).toMatch(/id="plume-map-options-toggle"[^>]*aria-controls="plume-map-controls"/);
+    expect(html).not.toContain('id="plume-map-options-toggle"');
     expect(html).toContain('id="plume-map-controls"');
+    expect(css).toContain("#plume.view.active .plume-map-options-toggle { display: none !important; }");
+    expect(css).toContain("#plume.view.active .plume-v2-map-controls");
   });
 
   it("collapses map controls, enlarges inputs and stacks the calculator on phones", () => {

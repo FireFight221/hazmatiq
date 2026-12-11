@@ -1092,6 +1092,7 @@
                 </label>
                 <div class="plume-location-actions">
                   <button class="plume-map-button secondary" id="use-plume-incident-location-btn" type="button">Use Incident Address</button>
+                  <button class="plume-map-button secondary" id="change-plume-release-location-btn" type="button">Change Release Location</button>
                   <button class="plume-map-button secondary" type="submit">Manual Entry</button>
                 </div>
               </form>
@@ -1138,14 +1139,14 @@
                       <select id="plume-release-type" aria-required="true">
                         <option value="plume">Continuous release</option>
                         <option value="puff">Instantaneous airborne release</option>
-                        <option value="liquid-spill">Liquid spill / pool (ERG isolation)</option>
+                        <option value="liquid-spill">Liquid spill / pool (physical source)</option>
                       </select>
                     </div>
                     <div class="plume-model-field plume-release-quantity-field plume-required-field" id="plume-release-quantity-field">
                       <div class="plume-field-label-row">
                         <label for="plume-release-quantity"><span id="plume-release-quantity-label">Release rate</span> <b>Required</b></label>
                       </div>
-                      <small id="plume-liquid-spill-note" hidden>Liquid inventory is not airborne mass. ERG isolation only; pool evaporation is not calculated.</small>
+                      <small id="plume-liquid-spill-note" hidden>Liquid inventory is a physical source record. Use the ERG Isolation / Protective Action layer separately; pool evaporation and vapor dispersion are not calculated.</small>
                       <small id="plume-liquid-mass-estimate" hidden></small>
                       <div class="plume-quantity-input">
                         <input id="plume-release-quantity" type="number" min="0" step="any" inputmode="decimal" placeholder="Enter value" aria-required="true" required />
@@ -1429,10 +1430,6 @@
 
               <main class="plume-v2-map-column">
                 <article class="plume-v2-map-card">
-                  <button class="plume-map-options-toggle" id="plume-map-options-toggle" type="button" aria-expanded="false" aria-controls="plume-map-controls">
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
-                    <span>Map Options</span>
-                  </button>
                   <div class="plume-v2-map-controls" id="plume-map-controls" role="group" aria-label="Plume map controls">
                       <div class="plume-map-mode-controls" role="group" aria-label="Map mode">
                         <span class="plume-map-control-label">MAP MODE</span>
