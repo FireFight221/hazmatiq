@@ -35,9 +35,16 @@ The original plan (PWA + React + IndexedDB caching, see PLAN.md §4) was replace
 simpler single-container architecture: one Node/Hono server serves a plain HTML/CSS/JS UI
 and a SQLite-backed API. Current state:
 
-- Chemical lookup (207 chemicals), NIOSH Pocket Guide data, ERG distances, AEGL/ERPG/TEEL
-  thresholds, Tier II facilities, and the real Gaussian plume model are all wired up and
-  serving live data.
+- Chemical Companion master catalogue: 1,459 source chemical records and 13,570
+  synonym rows. The 207 CAMEO-derived legacy application rows are a separate subset,
+  not the size of the chemical library.
+- Local source-reference catalogue: all 677 official CDC/NIOSH Pocket Guide
+  documents and 5,094 NOAA CAMEO 3.1.0 datasheet titles/IDs, with selected
+  government-attributed CAMEO facts. Restricted and unattributed CAMEO fields are
+  excluded. These source counts overlap and must not be summed or treated as
+  plume-ready chemicals. See [chemical reference library](docs/chemical-reference-library.md).
+- ERG distances, AEGL/ERPG/TEEL thresholds, Tier II facilities, and the supported
+  plume engine are wired up through separate operational workflows.
 - Map view, live weather/RAE sensor integration, and broader external data ingestion are
   not built yet — see "Future phases" in `CONTRIBUTING.md`/recent project notes.
 

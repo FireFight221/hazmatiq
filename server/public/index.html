@@ -812,6 +812,19 @@
                 </form>
                 <div id="hazard-search-examples" class="chemical-search-examples hazard-search-examples" aria-label="Search examples"></div>
                 <p id="chemical-search-status" class="chemical-search-status" role="status" aria-live="polite"></p>
+                <details id="chemical-reference-library" class="chemical-reference-library">
+                  <summary>Browse chemical reference library</summary>
+                  <p id="chemical-library-coverage" class="muted" role="status">Loading source coverage…</p>
+                  <form id="chemical-library-form" class="chemical-library-form">
+                    <label>Reference source<select id="chemical-library-source"><option value="master">Chemical Companion master identities</option><option value="niosh">NIOSH Pocket Guide (official reference)</option><option value="cameo">CAMEO Chemicals (source catalogue)</option></select></label>
+                    <label>Search reference<input id="chemical-library-query" type="search" placeholder="Name, synonym or CAS number" /></label>
+                    <button class="primary-btn" type="submit">Browse</button>
+                  </form>
+                  <p id="chemical-library-status" class="muted" role="status" aria-live="polite"></p>
+                  <div id="chemical-library-results" class="chemical-library-results"></div>
+                  <div class="chemical-library-pagination"><button type="button" class="ghost-btn" id="chemical-library-prev" disabled>Previous</button><button type="button" class="ghost-btn" id="chemical-library-next" disabled>Next</button></div>
+                  <article id="chemical-library-reference" class="chemical-library-reference" hidden></article>
+                </details>
               </div>
             </article>
 
@@ -2257,8 +2270,8 @@
                 <button class="ghost-btn">Review Sources</button>
               </div>
               <ul class="detail-list">
-                <li><span>CAMEO Chemicals</span><strong>Bundled chemical and reactivity records</strong></li>
-                <li><span>NIOSH Pocket Guide</span><strong>Bundled exposure and physical-property records</strong></li>
+                <li><span>CAMEO Chemicals</span><strong>Official datasheet catalogue with selected government-attributed fields; restricted fields excluded</strong></li>
+                <li><span>NIOSH Pocket Guide</span><strong>Official reference library plus separate operational projection</strong></li>
                 <li><span>ERG 2024</span><strong>Guide and Table 1 response data</strong></li>
                  <li><span>HAZSCOPE plume model</span><strong>Backend threshold isopleths rendered as GIS polygons</strong></li>
                 <li><span>Planning Plume</span><strong>Source-backed AEGL endpoints with ERG fallback</strong></li>
@@ -2287,6 +2300,7 @@
     <script src="incident-command.js?v=final-audit-1"></script>
     <script src="command-worksheet.js?v=1&gold=1"></script>
     <script src="hazard-profile.js?v=hazard-radiological-routing-1"></script>
+    <script src="chemical-reference-library.js?v=1"></script>
     <script src="reports.js"></script>
     <script src="chem-compare.js?v=chemcompare-4"></script>
     <script src="monitor-inventory.js"></script>

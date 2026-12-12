@@ -1292,6 +1292,44 @@ export function rebuildCompanionSearchIndex() {
 
 export function getCompanionDiagnostics() { return diagnostics ?? rebuildCompanionSearchIndex(); }
 
+/** Catalogue of every existing master ID, distinct from source-layer and transport rows.
+ * The master remains read-only; no facility, plume or operational record is modified.
+ */
+export function listCompanionCatalog(query: string, offset: number, limit: number) {
+  const index = searchIndex ?? (rebuildCompanionSearchIndex(), searchIndex!);
+  const term = normalizeSearchText(query);
+  const cas = normalizeCasIdentifier(query);
+  const transport = normalizeTransportationIdentifier(query);
+  const records = index.filter((row) => row.recordType === 'master-chemical');
+  const matched = records.filter((row) => {
+    if (!term) return true;
+    if (cas && normalizeCasIdentifier(row.CasNumber) === cas) return true;
+    if (transport && normalizeTransportationIdentifier(row.UnnaNumber) === transport) return true;
+    const fields = normalizedSearchFields(row);
+    return fields.terms.some((value) => value.includes(term));
+  }).sort((a, b) => a.ChemicalName.localeCompare(b.ChemicalName) || Number(a.ChemicalID) - Number(b.ChemicalID));
+  return {
+    source: 'Chemical Companion',
+    sourceRecordCount: records.length,
+    total: matched.length,
+    offset,
+    limit,
+    hasMore: offset + limit < matched.length,
+    records: matched.slice(offset, offset + limit).map((row) => ({
+      id: row.ChemicalID,
+      masterChemicalId: row.ChemicalID,
+      name: row.ChemicalName,
+      cas: row.CasNumber,
+      un: row.UnnaNumber,
+      ergGuide: row.ErgNumber,
+      synonyms: row.synonyms,
+      recordType: row.recordType,
+      source: 'Chemical Companion',
+    })),
+  };
+}
+
+
 function isChemicalWarfareCas(cas: unknown) {
   const values = (Array.isArray(cas) ? cas : [cas]).map((value) => String(value ?? '').trim()).filter((value) => /^\d{2,7}-\d{2}-\d$/.test(value));
   if (!values.length) return false;

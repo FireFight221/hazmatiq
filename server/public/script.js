@@ -12589,9 +12589,12 @@ async function searchChemicalId(value, { submit = false } = {}) {
   chemicalSearchSuggestions.hidden = matchCount === 0;
   chemicalSearchInput?.setAttribute('aria-expanded', matchCount ? 'true' : 'false');
   setChemicalSearchStatus(
-    matchCount ? `${chemicals.length} chemical and ${facilities.length} facility match${matchCount === 1 ? '' : 'es'}.` : 'No matching chemicals or submitted facilities found.',
+    matchCount ? `${chemicals.length} chemical and ${facilities.length} facility match${matchCount === 1 ? '' : 'es'}.` : 'No matching master chemical or submitted facility found. Browse source references for additional coverage.',
     matchCount ? '' : 'error',
   );
+  if (submit && !matchCount && chemicalData && facilityData) {
+    window.HazMatIQ?.browseChemicalReferences?.(rawQuery);
+  }
 }
 
 chemicalSearchInput?.addEventListener('input', () => {

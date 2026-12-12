@@ -34,7 +34,8 @@ import { recordedIcsValue } from "./ics-prefill.js";
 import { PDFTextField } from "pdf-lib";
 import { getDb } from "./db.js";
 import * as schema from "./schema.js";
-import { NIOSH_IDENTITY_STATUS, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
+import { NIOSH_IDENTITY_STATUS, listCompanionCatalog, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
+import { listOfficialCameo, officialCameoProfile, listOfficialNiosh, officialNioshProfile, referenceLibrarySummary } from "./chemical-reference-library.js";
 import { reviewedSourceLinksForMaster } from "./chemical-companion/reviewed-source-links.js";
 import { plumeConfidenceHalfAngleDeg, runPlume } from "../../src/lib/model/plume.js";
 import { ALOHA_ROUGHNESS_PRESETS_M, ALOHA_TECH_DOC_REFERENCE, ALOHA_MIN_RELEASE_DURATION_SEC, alohaStabilityClass, clampReleaseDuration, type StabilityDetermination } from "../../src/lib/model/alohaMethod.js";
@@ -1349,6 +1350,7 @@ app.get("/api/manifest", async (c) => {
   return c.json({
     version,
     generatedAt: new Date().toISOString(),
+    chemicalLibrary: referenceLibrarySummary(),
     sources: Object.fromEntries(
       rows.map((r) => [
         r.key,
@@ -1382,11 +1384,50 @@ app.get("/api/hazards/:lane/:id/profile", (c) => {
   return profile ? c.json(profile) : c.json({ error: "not found" }, 404);
 });
 
+// Source-specific read-only browse endpoints preserve the legacy application API
+// and never turn a raw source record into an operational master chemical.
+function referencePage(c: Context) {
+  const offset = Number(c.req.query("offset") ?? 0);
+  const limit = Number(c.req.query("limit") ?? 50);
+  return Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 500
+    ? { offset, limit } : null;
+}
+
+app.get("/api/chemicals/library", (c) => c.json(referenceLibrarySummary()));
+
+app.get("/api/chemicals/catalog", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid catalogue pagination" }, 400);
+  return c.json(listCompanionCatalog(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/cameo/reference", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid reference pagination" }, 400);
+  return c.json(listOfficialCameo(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/cameo/reference/:id", (c) => {
+  const profile = officialCameoProfile(c.req.param("id"));
+  return profile ? c.json(profile) : c.json({ error: "CAMEO reference record not found" }, 404);
+});
+
+app.get("/api/niosh/reference", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid reference pagination" }, 400);
+  return c.json(listOfficialNiosh(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/niosh/reference/:id", (c) => {
+  const profile = officialNioshProfile(c.req.param("id"));
+  return profile ? c.json(profile) : c.json({ error: "NIOSH reference record not found" }, 404);
+});
+
 app.get("/api/chemicals", async (c) => {
   const db = getDb();
   const q = c.req.query("q");
   const hazClass = c.req.query("class");
-  const rows = await db.select().from(schema.chemicals).limit(500);
+  const rows = await db.select().from(schema.chemicals);
   const filtered = rows.filter((r) => {
     const hazardClass = JSON.parse(r.hazardClass as unknown as string) as string[];
     if (hazClass && !hazardClass.includes(hazClass)) return false;
@@ -1403,7 +1444,7 @@ app.get("/api/chemicals", async (c) => {
       casList.some((u) => u.includes(q))
     );
   });
-  return c.json({ chemicals: filtered });
+  return c.json({ chemicals: filtered, source: "CAMEO-derived application subset", masterCatalogue: "/api/chemicals/catalog", libraryCoverage: "/api/chemicals/library" });
 });
 
 app.get("/api/chemicals/search", async (c) => {

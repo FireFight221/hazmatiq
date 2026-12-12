@@ -1,11 +1,15 @@
 # Sources & attribution
 
-This product bundles public-domain data from:
+This product bundles source-attributed data; individual sources may impose redistribution restrictions:
 
 - **PHMSA Emergency Response Guidebook (ERG) 2024** — U.S. Department of Transportation.
   Response guides, isolation distances, placard references.
 - **NOAA CAMEO Chemicals suite** — Office of Response and Restoration.
-  Chemical properties, physical data, reactivity, AEGL/ERPG/TEEL values where published.
+  The legacy application dataset is a subset; the additional local 3.1.0
+  reference catalogue contains datasheet IDs/titles and selected government-attributed
+  physical facts and narratives. Third-party fields must not be duplicated without
+  permission; see [CAMEO terms](https://cameochemicals.noaa.gov/help/reference/terms_and_conditions.htm)
+  and [chemical reference library](chemical-reference-library.md).
 - **NIOSH Pocket Guide to Chemical Hazards (NPG)** — Centers for Disease Control and Prevention.
   Exposure limits (REL, PEL, IDLH), physical properties, symptoms, PPE. The bulk of NPG
   records (`src/data/compact-npg.ts`, ~640+ chemicals) are ingested from supplementary data
