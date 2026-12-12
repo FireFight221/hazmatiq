@@ -51,6 +51,16 @@ try {
     await profile.waitFor({ state: 'visible' });
     assert.match(await profile.textContent(), /restricted and unattributed fields excluded/);
     assert.equal(await profile.getByRole('link', { name: 'Original NOAA CAMEO source' }).count(), 1);
+    // The app uses dark text on white inputs, including the native select.
+    for (const locator of [source, query]) {
+      const style = await locator.evaluate(el => {
+        const css = getComputedStyle(el);
+        return { text: css.color, fill: css.webkitTextFillColor, background: css.backgroundColor };
+      });
+      assert.equal(style.text, 'rgb(11, 32, 51)');
+      assert.equal(style.fill, 'rgb(11, 32, 51)');
+      assert.equal(style.background, 'rgb(255, 255, 255)');
+    }
     const box = await panel.boundingBox();
     assert.ok(box && box.x >= -1 && box.x + box.width <= width + 1, 'reference panel fits viewport');
     await panel.scrollIntoViewIfNeeded();

@@ -6,8 +6,8 @@ const css = readFileSync(new URL("../server/public/input-contrast.css", import.m
 
 describe("EMERGENZ input contrast standard", () => {
   it("loads the shared light-field standard after the application styles", () => {
-    expect(html).toContain('href="input-contrast.css?v=1"');
-    expect(html.indexOf('href="input-contrast.css?v=1"')).toBeGreaterThan(html.indexOf('href="styles.css?v=production-sync-1"'));
+    expect(html).toContain('href="input-contrast.css?v=2"');
+    expect(html.indexOf('href="input-contrast.css?v=2"')).toBeGreaterThan(html.indexOf('href="styles.css?v=production-sync-1"'));
   });
 
   it("covers the intentional Join Incident modal fields and required contrast properties", () => {
