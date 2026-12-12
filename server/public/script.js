@@ -649,6 +649,31 @@ function platformCsrfHeader() {
   return user?.csrf ? { 'X-EMERGENZ-CSRF': user.csrf } : {};
 }
 
+let overviewJoinIncidentSelection = null;
+
+function resetOverviewJoinRequestForm() {
+  overviewJoinIncidentSelection = null;
+  document.getElementById('overview-join-request-form')?.toggleAttribute('hidden', true);
+  document.getElementById('overview-joinable-incidents')?.toggleAttribute('hidden', false);
+}
+
+function openOverviewJoinRequestForm(incident) {
+  overviewJoinIncidentSelection = incident;
+  const list = document.getElementById('overview-joinable-incidents');
+  const form = document.getElementById('overview-join-request-form');
+  const summary = document.getElementById('overview-join-request-summary');
+  const requester = document.getElementById('overview-join-requester');
+  const number = document.getElementById('overview-join-number');
+  const account = window.EMERGENZPlatform?.user?.();
+  if (!form || !summary || !requester || !number) return;
+  summary.textContent = `${incident.incidentName || 'Active agency incident'} · ${overviewIncidentLocation(incident)}`;
+  requester.value = account?.displayName || '';
+  number.value = incident.incidentNumber || '';
+  list?.toggleAttribute('hidden', true);
+  form.toggleAttribute('hidden', false);
+  requester.focus();
+}
+
 async function refreshOverviewJoinableIncidents() {
   const trigger = document.getElementById('overview-join-incident-btn');
   const list = document.getElementById('overview-joinable-incidents');
@@ -677,7 +702,7 @@ async function refreshOverviewJoinableIncidents() {
       const action = document.createElement('button'); action.type = 'button'; action.className = incident.requestStatus === 'approved' ? 'overview-mini-btn' : 'primary-btn';
       action.textContent = incident.requestStatus === 'pending' ? 'Request Pending' : incident.requestStatus === 'approved' ? 'Approved' : 'Request to Join';
       action.disabled = incident.requestStatus === 'pending' || incident.requestStatus === 'approved';
-      action.addEventListener('click', () => void requestOverviewIncidentJoin(incident, action));
+      action.addEventListener('click', () => openOverviewJoinRequestForm(incident));
       row.append(details, action); list.append(row);
     });
     return incidents;
@@ -689,35 +714,42 @@ async function refreshOverviewJoinableIncidents() {
   }
 }
 
-async function requestOverviewIncidentJoin(incident, button) {
-  const account = window.EMERGENZPlatform?.user?.();
-  const requesterName = account?.displayName || window.prompt('Your name for the incident access request:') || '';
-  if (!requesterName.trim()) return;
-  button.disabled = true;
+document.getElementById('overview-join-request-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const incident = overviewJoinIncidentSelection;
+  const status = document.getElementById('overview-joinable-status');
+  const requester = document.getElementById('overview-join-requester');
+  const number = document.getElementById('overview-join-number');
+  if (!incident || !requester?.value.trim()) return;
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  if (submit) submit.disabled = true;
   try {
     const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() },
-      body: JSON.stringify({ requesterName: requesterName.trim(), incidentName: incident.incidentName || '', address: overviewIncidentLocation(incident), incidentNumber: incident.incidentNumber || '' }),
+      body: JSON.stringify({ requesterName: requester.value.trim(), incidentName: incident.incidentName || '', address: overviewIncidentLocation(incident), incidentNumber: number?.value.trim() || '' }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Join request could not be submitted.');
-    button.textContent = 'Request Pending';
-    setText('overview-joinable-status', 'Join request submitted. The incident owner must approve access before it appears in your command workspace.');
+    if (status) status.textContent = 'Join request submitted. The incident owner must approve access before it appears in your command workspace.';
+    resetOverviewJoinRequestForm();
     void refreshOverviewJoinableIncidents();
   } catch (error) {
-    button.disabled = false;
-    setText('overview-joinable-status', error?.message || 'Join request could not be submitted. No incident data was changed.');
+    if (submit) submit.disabled = false;
+    if (status) status.textContent = error?.message || 'Join request could not be submitted. No incident data was changed.';
   }
-}
+});
 
 document.getElementById('overview-start-incident-btn')?.addEventListener('click', openNewIncidentEntry);
 document.getElementById('overview-resume-incident-btn')?.addEventListener('click', () => { resumeActiveIncident(); showView('incident', { sourcePage: 'overview-resume' }); });
 document.getElementById('overview-open-prepare-btn')?.addEventListener('click', () => showView('planning-tools', { sourcePage: 'overview-prepare' }));
 document.getElementById('overview-join-incident-btn')?.addEventListener('click', () => {
   const dialog = document.getElementById('overview-join-incident-dialog');
+  resetOverviewJoinRequestForm();
   if (dialog?.showModal && !dialog.open) dialog.showModal();
   void refreshOverviewJoinableIncidents();
 });
+document.getElementById('overview-join-back-btn')?.addEventListener('click', resetOverviewJoinRequestForm);
+document.getElementById('overview-join-dialog-close')?.addEventListener('click', () => document.getElementById('overview-join-incident-dialog')?.close?.());
 window.addEventListener('emergenz:signed-in', () => { renderOverviewIncidentSummary(); void refreshOverviewJoinableIncidents(); });
 window.addEventListener('hazmatiq:incident-record-saved', () => renderOverviewIncidentSummary());
 
@@ -1472,29 +1504,47 @@ window.addEventListener('emergenz:signed-in', () => void loadOperationalReadines
 
 async function refreshIncidentJoinWorkflow() {
   const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null;
-  const form = document.getElementById('incident-join-form');
-  if (!incident || !form) return;
-  const requester = document.getElementById('incident-join-requester');
-  const number = document.getElementById('incident-join-number');
-  const account = window.EMERGENZPlatform?.user?.();
-  if (requester && !requester.value) requester.value = account?.displayName || '';
-  if (number && !number.value) number.value = incident.incidentNumber || '';
-  const status = document.getElementById('incident-join-status');
-  if (status) status.textContent = `Request access to “${incident.incidentName || 'this incident'}” at ${incident.address || 'the saved incident location'}. Incident owner approval is required.`;
+  const button = document.getElementById('incident-manage-personnel-btn');
+  const badge = document.getElementById('incident-join-request-badge');
+  const status = document.getElementById('incident-personnel-status');
+  if (!button || !badge || !status) return;
+  button.hidden = true;
+  badge.hidden = true;
+  badge.textContent = '0';
+  if (!incident || !incidentLifecycleIsActive(incident)) return;
   try {
     await window.EMERGENZPlatform?.ready;
     const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { cache: 'no-store' });
     if (!response.ok) return;
     const data = await response.json();
-    const wrapper = document.getElementById('incident-join-requests'); const list = document.getElementById('incident-join-request-list');
-    if (!wrapper || !list) return;
     const requests = Array.isArray(data.requests) ? data.requests : [];
-    wrapper.hidden = !requests.length;
+    button.hidden = false;
+    const pending = requests.filter((request) => request.status === 'pending').length;
+    badge.textContent = String(pending);
+    badge.hidden = pending === 0;
+    status.textContent = pending ? `${pending} pending join request${pending === 1 ? '' : 's'} for ${incident.incidentName || 'this incident'}.` : 'No pending join requests for this active incident.';
+    const list = document.getElementById('incident-join-request-list');
+    if (!list) return;
     list.replaceChildren();
-    requests.forEach((request) => { const row = document.createElement('div'); row.className = 'preplan-saved-row'; const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`; row.append(label); if (request.status === 'pending') { ['approve', 'deny'].forEach((decision) => { const button = document.createElement('button'); button.type = 'button'; button.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; button.textContent = decision === 'approve' ? 'Approve' : 'Deny'; button.addEventListener('click', async () => { const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST', headers: { ...platformCsrfHeader() } }); if (result.ok) refreshIncidentJoinWorkflow(); else if (status) status.textContent = 'The join request could not be updated.'; }); row.append(button); }); } list.append(row); });
-  } catch { /* offline: the form remains visible and the current incident stays local */ }
+    if (!requests.length) { list.textContent = 'No join requests have been submitted.'; return; }
+    requests.forEach((request) => {
+      const row = document.createElement('div'); row.className = 'incident-join-request-row';
+      const label = document.createElement('span'); label.textContent = `${request.requesterName} · ${request.incidentName} · ${request.address} · ${request.status}`;
+      row.append(label);
+      if (request.status === 'pending') ['approve', 'deny'].forEach((decision) => {
+        const action = document.createElement('button'); action.type = 'button'; action.className = decision === 'approve' ? 'primary-btn' : 'ghost-btn'; action.textContent = decision === 'approve' ? 'Approve' : 'Reject';
+        action.addEventListener('click', async () => {
+          action.disabled = true;
+          const result = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests/${encodeURIComponent(request.id)}/${decision}`, { method: 'POST', headers: { ...platformCsrfHeader() } });
+          if (result.ok) void refreshIncidentJoinWorkflow();
+          else { action.disabled = false; status.textContent = 'The join request could not be updated.'; }
+        });
+        row.append(action);
+      });
+      list.append(row);
+    });
+  } catch { /* offline: personnel controls stay hidden until authorization can be checked */ }
 }
-document.getElementById('incident-join-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const incident = typeof getActiveIncident === 'function' ? getActiveIncident() : null; const status = document.getElementById('incident-join-status'); if (!incident) { if (status) status.textContent = 'Start or select an incident first.'; return; } try { const response = await fetch(`/api/incidents/${encodeURIComponent(incident.incidentId)}/join-requests`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...platformCsrfHeader() }, body: JSON.stringify({ requesterName: document.getElementById('incident-join-requester')?.value.trim(), incidentName: incident.incidentName || '', address: incident.address || '', incidentNumber: document.getElementById('incident-join-number')?.value.trim() }) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(data.error || 'Join request failed'); if (status) status.textContent = 'Join request submitted. The incident owner must approve access.'; refreshIncidentJoinWorkflow(); } catch (error) { if (status) status.textContent = error?.message || 'Join request could not be sent. No incident data was changed.'; } });
 window.addEventListener('hazmatiq:incident-command-updated', () => void refreshIncidentJoinWorkflow());
 window.addEventListener('emergenz:signed-in', () => void refreshIncidentJoinWorkflow());
 setTimeout(() => void refreshIncidentJoinWorkflow(), 0);
@@ -1664,6 +1714,7 @@ const legacyActiveIncidentIdPrefix = 'hazmatiq_active_incident_id.v2:';
 const legacyIncidentScopeOwnerPrefix = 'emergenz.legacy-incident-scope-owner.v1:';
 const incidentOutboxPrefix = 'emergenz.incident-outbox.v3:';
 const legacyIncidentOutboxPrefix = 'emergenz.incident-outbox.v2:';
+const incidentRecoveryPrefix = 'emergenz.incident-recovery.v1:';
 const incidentSnapshotDbName = 'hazmatiq_incident_snapshots';
 const incidentSnapshotStoreName = 'map_snapshots';
 const systemModeStorageKey = 'hazmatiq_system_mode';
@@ -1759,8 +1810,10 @@ let incidentSyncPromise = null;
 let incidentRestoreBusy = false;
 let volatileIncidentRecords = null;
 let incidentLocalSaveFailed = false;
+let incidentRecoverySaveFailed = false;
 let incidentStorageScope = 'default-org:anonymous';
 let incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `${incidentOutboxPrefix}${incidentStorageScope}`, ['emergenz.incident-outbox.v1']);
+let incidentRecoveryStore = window.EMERGENZSync.createRecoveryStore(window.localStorage, `${incidentRecoveryPrefix}${incidentStorageScope}`);
 let incidentConflicts = [];
 
 // The dashboard summary reads the scoped incident pointer. Initialize it
@@ -1787,6 +1840,7 @@ function incidentStorageKey() { return `${incidentStoragePrefix}${incidentStorag
 function incidentDeletionMarkersStorageKey() { return `${incidentDeletionMarkersPrefix}${incidentStorageScope}`; }
 function activeIncidentIdStorageKey() { return `${activeIncidentIdPrefix}${incidentStorageScope}`; }
 function incidentSnapshotKey(incidentId) { return `${incidentStorageScope}:${incidentId}`; }
+function incidentRecoveryKey() { return `${incidentRecoveryPrefix}${incidentStorageScope}`; }
 function legacyIncidentScopeOwnerKey() { return `${legacyIncidentScopeOwnerPrefix}${currentIncidentOrganizationScope()}`; }
 function legacyIncidentScopeOwner() {
   try {
@@ -1833,10 +1887,22 @@ function switchIncidentStorageScope(scope) {
   if (nextScope === incidentStorageScope) return false;
   incidentStorageScope = nextScope;
   incidentOutbox = window.EMERGENZSync.createTracker(window.localStorage, `${incidentOutboxPrefix}${incidentStorageScope}`, legacyIncidentOutboxKeys());
+  incidentRecoveryStore = window.EMERGENZSync.createRecoveryStore(window.localStorage, incidentRecoveryKey());
   volatileIncidentRecords = null;
   incidentConflicts = [];
   migrateLegacyIncidentStorage();
+  restoreBlockedIncidentConflicts();
   return true;
+}
+function restoreBlockedIncidentConflicts() {
+  const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
+  incidentConflicts = incidentOutbox.blocked().map((blocked) => ({
+    incidentId: blocked.id,
+    reason: blocked.reason || 'not-authorized',
+    server: blocked.server || { incidentId: blocked.id, status: 'Unavailable' },
+    local: incidentRecoveryStore.get(blocked.id)?.incident || localById.get(blocked.id),
+    recoverySaved: blocked.recoverySaved !== false,
+  }));
 }
 function syncIncidentStorageScope() {
   const changed = switchIncidentStorageScope(currentIncidentScope());
@@ -1847,7 +1913,17 @@ window.addEventListener('emergenz:signed-in', () => {
   if (syncIncidentStorageScope()) void restoreIncidentsFromBackend();
 });
 syncIncidentStorageScope();
+restoreBlockedIncidentConflicts();
 window.EMERGENZPendingIncidentCount = () => incidentOutbox.count();
+window.EMERGENZBlockedIncidentCount = () => incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
+window.EMERGENZExportIncidentRecord = (record) => {
+  if (!record || typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') return false;
+  const incidentId = String(record.incidentId || 'incident').replace(/[^a-z0-9._-]+/gi, '-');
+  const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${incidentId}-local-recovery.json`; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  return true;
+};
 // Queue entries for incidents that were deleted on this device, or that no
 // longer exist locally, have nothing to send and would otherwise sit in the
 // unsynced count forever (and block app updates). Real records are kept.
@@ -1863,21 +1939,55 @@ window.EMERGENZSyncIncidentsNow = async () => {
   const result = incidentOutbox.count() ? await syncIncidentsToBackend() : { sent: 0, accepted: 0, conflicts: 0, failed: 0 };
   const pending = incidentOutbox.count();
   if (!result?.error) {
+    const blocked = incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
     window.EMERGENZPlatform?.status(incidentConflicts.length
-      ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${incidentConflicts.length} conflict${incidentConflicts.length === 1 ? '' : 's'} need review`
+      ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${blocked ? `${blocked} access-blocked local record${blocked === 1 ? '' : 's'} preserved; review recovery actions` : `${incidentConflicts.length} conflict${incidentConflicts.length === 1 ? '' : 's'} need review`}`
       : pending ? `Synchronized ${result?.accepted || 0} change${result?.accepted === 1 ? '' : 's'} · ${pending} still pending`
         : `Synchronization complete · ${result?.accepted || before || 0} change${(result?.accepted || before || 0) === 1 ? '' : 's'} confirmed on server`, navigator.onLine ? undefined : false);
   }
-  return { ...result, pending, conflicts: incidentConflicts.length };
+  return { ...result, pending, blocked: incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length, conflicts: incidentConflicts.length };
 };
 function showIncidentSyncStatus(message, connection) {
   window.EMERGENZPlatform?.status(message, connection);
 }
+function quarantineUnauthorizedConflicts(conflicts) {
+  const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
+  for (const conflict of conflicts.filter((item) => item.reason === 'not-authorized')) {
+    const local = localById.get(conflict.incidentId);
+    const recoverySaved = local ? incidentRecoveryStore.save(conflict.incidentId, local, {
+      reason: conflict.reason,
+      server: conflict.server,
+      authorization: 'server-denied',
+    }) : false;
+    const trackerSaved = incidentOutbox.block(conflict.incidentId, {
+      reason: conflict.reason,
+      server: conflict.server,
+      recoverySaved,
+    });
+    conflict.recoverySaved = recoverySaved && trackerSaved;
+    if (!recoverySaved || !trackerSaved) incidentRecoverySaveFailed = true;
+  }
+  restoreBlockedIncidentConflicts();
+  if (incidentRecoverySaveFailed) showIncidentSyncStatus('Access-blocked local records remain on this device, but recovery metadata could not be durably indexed. Keep this tab open and export each local record before clearing site data.', false);
+}
 function showIncidentSyncConflicts(conflicts) {
   const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
   incidentConflicts = conflicts.map((conflict) => ({ ...conflict, local: conflict.local || localById.get(conflict.incidentId) }));
-  window.EMERGENZPlatform?.conflicts(incidentConflicts, (conflict, keepLocal) => {
+  window.EMERGENZPlatform?.conflicts(incidentConflicts, (conflict, keepLocal, action) => {
     const incidentId = conflict.incidentId;
+    if (conflict.reason === 'not-authorized') {
+      if (action === 'export') {
+        window.EMERGENZExportIncidentRecord?.(conflict.local || incidentRecoveryStore.get(incidentId)?.incident);
+        return;
+      }
+      if (action === 'retry') {
+        incidentOutbox.retryBlocked(incidentId, Number.isFinite(Number(conflict.server?._syncRevision)) ? Number(conflict.server._syncRevision) : undefined);
+        restoreBlockedIncidentConflicts();
+        showIncidentSyncConflicts(incidentConflicts.filter((item) => item.incidentId !== incidentId));
+        void syncIncidentsToBackend();
+      }
+      return;
+    }
     const serverRevision = Number(conflict.server?._syncRevision);
     const local = readIncidents().find((item) => item.incidentId === incidentId);
     if (!keepLocal) {
@@ -2160,15 +2270,17 @@ async function syncIncidentsToBackend() {
           : incident);
         writeIncidents(acknowledged, { sync: false });
       }
+      if (typeof quarantineUnauthorizedConflicts === 'function') quarantineUnauthorizedConflicts(result.conflicts || []);
       showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
       const conflicts = incidentConflicts.length;
+      const blocked = incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
       const pending = incidentOutbox.count();
       showIncidentSyncStatus(conflicts
-        ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${conflicts} conflict${conflicts === 1 ? '' : 's'} need review`
+        ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${blocked ? `${blocked} access-blocked local record${blocked === 1 ? '' : 's'} preserved` : `${conflicts} conflict${conflicts === 1 ? '' : 's'} need review`}`
         : pending
           ? `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · ${pending} still pending`
           : `Synchronized ${acceptedRevisions.size} change${acceptedRevisions.size === 1 ? '' : 's'} · server confirmed`, true);
-      return { sent: incidents.length, accepted: acceptedRevisions.size, conflicts, failed: 0 };
+      return { sent: incidents.length, accepted: acceptedRevisions.size, conflicts, blocked, failed: 0 };
     } catch (error) {
       const detail = error?.name === 'AbortError' ? 'The server did not respond in time.' : (error?.message || 'The server rejected the request.');
       const pending = incidentOutbox.count();
@@ -2239,7 +2351,12 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
         else merged.set(local.incidentId, local);
         continue;
       }
-      if (incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)) {
+      if (incidentOutbox.isBlocked(local.incidentId)) {
+        // An authorization denial is durable state, not a stale queue entry.
+        // Keep the complete local record visible and wait for an explicit
+        // retry after membership/ownership is corrected.
+        merged.set(local.incidentId, local);
+      } else if (incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)) {
         // A legacy queue entry can survive a successful save or a browser
         // restart. If the local payload is already exactly the server payload,
         // acknowledge that queue entry at the server's current revision. This
@@ -2272,7 +2389,11 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
     if (remoteActive?.latestCommandWeatherBrief) receiveWeatherBrief(remoteActive.latestCommandWeatherBrief);
     renderIncidentCommandDashboard?.();
     pruneIncidentOutbox();
-    showIncidentSyncStatus(incidentOutbox.count() ? `Saved on this device · ${incidentOutbox.count()} pending sync` : 'Connected · server records available', true);
+    showIncidentSyncStatus(incidentOutbox.count()
+      ? `Saved on this device · ${incidentOutbox.count()} pending sync${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length ? ` · ${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length} access-blocked local record${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length === 1 ? '' : 's'} preserved` : ''}`
+      : incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length
+        ? `Connected · ${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length} access-blocked local record${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length === 1 ? '' : 's'} preserved; review recovery actions`
+        : 'Connected · server records available', true);
     if (incidentOutbox.count() && syncPending) await syncIncidentsToBackend();
   } catch (error) {
     showIncidentSyncStatus(`Saved on this device${incidentOutbox.count() ? ` · ${incidentOutbox.count()} pending sync` : ''} · server unavailable`, false);
@@ -2283,9 +2404,17 @@ window.addEventListener('online', () => { void restoreIncidentsFromBackend(); })
 window.addEventListener('emergenz:signed-in', () => { void restoreIncidentsFromBackend(); });
 window.setInterval(() => { if (!document.hidden) void restoreIncidentsFromBackend(); }, 15000);
 
+function incidentLifecycleIsActive(incident) {
+  return Boolean(incident
+    && incident.status === 'Active'
+    && !incident.closedAt
+    && !incident.completedAt
+    && !incident.archivedAt);
+}
+
 function getActiveIncident() {
   const activeId = window.localStorage.getItem(activeIncidentIdStorageKey());
-  return readIncidents().find((incident) => incident.incidentId === activeId && incident.status !== 'Completed') || null;
+  return readIncidents().find((incident) => incident.incidentId === activeId && incidentLifecycleIsActive(incident)) || null;
 }
 
 function hasActiveIncident() {
@@ -2295,6 +2424,7 @@ function hasActiveIncident() {
 function openNewIncidentEntry() {
   const activeIncident = getActiveIncident();
   if (!activeIncident) {
+    beginNewIncident({ createRecord: true });
     showView('incident', { sourcePage: 'overview', intent: 'new-incident' });
     return;
   }
@@ -2310,7 +2440,7 @@ function openNewIncidentEntry() {
 }
 
 function switchActiveIncident(incidentId) {
-  const target = readIncidents().find((incident) => incident.incidentId === incidentId && incident.status !== 'Completed');
+  const target = readIncidents().find((incident) => incident.incidentId === incidentId && incidentLifecycleIsActive(incident));
   if (!target) return null;
   const current = getActiveIncident();
   if (current?.incidentId === target.incidentId) {
@@ -3501,6 +3631,7 @@ function clearActiveIncidentState() {
   plumeIncidentLocation = null;
   plumeManualLocation = null;
   plumeLocationSelectionLocked = false;
+  plumeLocationChangeArmed = false;
   currentThreatZoneGeoJson = null;
   currentThreatZoneGuideGeoJson = null;
   currentErgIsolationGeoJson = null;
@@ -3539,6 +3670,7 @@ function createIncidentRecord() {
   const now = new Date();
   const incidents = readIncidents();
   const changedBy = incidentResponderIdentity();
+  const author = currentReportAuthor();
   const initialMode = 'Research & Assessment';
   const incident = {
     incidentId: window.crypto?.randomUUID?.() || `incident-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -3550,7 +3682,8 @@ function createIncidentRecord() {
     startedAt: now.toISOString(),
     updatedAt: now.toISOString(),
     status: 'Active',
-    ...(currentReportAuthor() ? { preparedBy: currentReportAuthor().name, preparedByUserId: currentReportAuthor().userId, preparedBySource: 'account-profile' } : {}),
+    initialized: true,
+    ...(author ? { createdBy: author.userId, preparedBy: author.name, preparedByUserId: author.userId, preparedBySource: 'account-profile' } : {}),
     operationalMode: initialMode,
     operationalModeHistory: [{ mode: initialMode, changedAt: now.toISOString(), changedBy, source: 'commander', reason: 'Incident created' }],
     operationalChecklist: { tasks: operationalStatusTaskDefinitions.map((task) => ({ id: task.id, status: 'Not Started' })), history: [] },
@@ -3793,7 +3926,7 @@ function renderIncidentCard(container, incident, activeId, { deletable = false }
   summary.textContent = [incident.startDate, incident.startTime, place].filter(Boolean).join(' · ');
   const status = document.createElement('span');
   status.className = 'status-pill';
-  status.textContent = incident.incidentId === activeId ? 'Active' : incident.status === 'Completed' ? 'Completed' : 'Saved / Not Closed';
+  status.textContent = incidentLifecycleIsActive(incident) && incident.incidentId === activeId ? 'Active' : incident.status === 'Completed' || incident.completedAt || incident.closedAt || incident.archivedAt ? 'Closed' : 'Saved / Not Closed';
   details.append(name, summary);
   item.append(details, status);
   item.addEventListener('click', () => openIncidentSummary(incident.incidentId));
@@ -4940,6 +5073,12 @@ incidentCommandDashboard?.addEventListener('click', (event) => {
   const control = event.target.closest('[data-incident-command-action]');
   if (!control) return;
   const action = control.dataset.incidentCommandAction;
+  if (action === 'manage-personnel') {
+    const dialog = document.getElementById('incident-personnel-dialog');
+    if (dialog?.showModal && !dialog.open) dialog.showModal();
+    void refreshIncidentJoinWorkflow();
+    return;
+  }
   if (action === 'manage-assignments') {
     renderIncidentAssignmentEditor(getActiveIncident());
     document.getElementById('ic-assignment-editor-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -12450,9 +12589,12 @@ async function searchChemicalId(value, { submit = false } = {}) {
   chemicalSearchSuggestions.hidden = matchCount === 0;
   chemicalSearchInput?.setAttribute('aria-expanded', matchCount ? 'true' : 'false');
   setChemicalSearchStatus(
-    matchCount ? `${chemicals.length} chemical and ${facilities.length} facility match${matchCount === 1 ? '' : 'es'}.` : 'No matching chemicals or submitted facilities found.',
+    matchCount ? `${chemicals.length} chemical and ${facilities.length} facility match${matchCount === 1 ? '' : 'es'}.` : 'No matching master chemical or submitted facility found. Browse source references for additional coverage.',
     matchCount ? '' : 'error',
   );
+  if (submit && !matchCount && chemicalData && facilityData) {
+    window.HazMatIQ?.browseChemicalReferences?.(rawQuery);
+  }
 }
 
 chemicalSearchInput?.addEventListener('input', () => {
@@ -12748,6 +12890,7 @@ let plumeMapReady = null;
 let plumeSourceMarker = null;
 let plumeIncidentLocation = null;
 let plumeLocationSelectionLocked = false;
+let plumeLocationChangeArmed = false;
 let plumeLocationAddressRequest = 0;
 let currentThreatZoneGeoJson = null;
 let currentThreatZoneGuideGeoJson = null;
@@ -13775,6 +13918,10 @@ async function syncPlumeLocationAddressFromMap(location) {
 }
 
 function updateIncidentLocationFromMap(lng, lat, action) {
+  if (!plumeLocationChangeArmed) {
+    setText('plume-map-address-status', 'Release location is locked. Choose Change Release Location or Manual Entry before selecting a new point.');
+    return;
+  }
   const location = normalizePlumeLocation({ lat, lon: lng, source: 'Map release pin' });
   if (!location) return;
   const input = document.getElementById('incident-coordinates-input');
@@ -13791,16 +13938,23 @@ function updateIncidentLocationFromMap(lng, lat, action) {
   }
   plumeSourceMarker?.setLngLat([location.lon, location.lat]);
   plumeLocationSelectionLocked = true;
+  plumeLocationChangeArmed = false;
+  plumeSourceMarker?.setDraggable?.(false);
   plumeIncidentLocation = location;
   void syncPlumeLocationAddressFromMap(location);
-  if (activePlumeCommand) {
-    window.clearTimeout(plumeAutoReplotTimer);
-    plumeAutoReplotTimer = window.setTimeout(() => {
-      void plotPlumeFromControls(location);
-    }, 150);
-    return;
-  }
+  if (activePlumeCommand || hasRenderedPlumeEvidence()) invalidatePlumeInputs();
   void refreshPlumeWorkspace({ requestGps: false });
+}
+
+function armPlumeLocationChange() {
+  const confirmed = typeof window.confirm !== 'function' || window.confirm('Change the release location? The current modeled result will be retained and marked for reassessment until you deliberately choose Plot Plume.');
+  if (!confirmed) return false;
+  plumeLocationChangeArmed = true;
+  plumeLocationSelectionLocked = false;
+  plumeSourceMarker?.setDraggable?.(true);
+  setText('plume-map-address-status', 'Location change enabled. Select a map point or use Manual Entry, then choose Plot Plume to replace the retained result.');
+  document.getElementById('plume-map-address-input')?.focus();
+  return true;
 }
 
 function ensurePlumeMap(location = null) {
@@ -13879,6 +14033,15 @@ function ensurePlumeMap(location = null) {
     }
     plumeMap.getCanvas().style.cursor = 'crosshair';
     plumeMap.on('click', (event) => {
+      // An explicitly armed release-location change takes precedence over
+      // inspecting existing modeled overlays. Otherwise a click inside a
+      // retained zone can be consumed by zone selection and leave the pin
+      // armed without moving it.
+      if (plumeLocationChangeArmed) {
+        const { lng, lat } = event.lngLat;
+        updateIncidentLocationFromMap(lng, lat, 'Incident pin placed from map click');
+        return;
+      }
       if (plumeLayerState.distance) {
         showPlumePointMeasurement(event.lngLat);
         return;
@@ -13937,27 +14100,35 @@ function ensurePlumeMap(location = null) {
   // A late GPS response must not move the map after the responder has chosen
   // a release point or explicitly loaded the incident location.
   if (plumeLocationSelectionLocked && validLocation.source === 'Current device GPS') return plumeMapReady;
-  plumeIncidentLocation = validLocation;
-  plumeMap.easeTo({ center: [validLocation.lon, validLocation.lat], zoom: Math.max(13, plumeMap.getZoom()), duration: 400 });
+  const locationToUse = plumeLocationSelectionLocked && plumeIncidentLocation ? plumeIncidentLocation : validLocation;
+  plumeIncidentLocation = locationToUse;
+  plumeMap.easeTo({ center: [locationToUse.lon, locationToUse.lat], zoom: Math.max(13, plumeMap.getZoom()), duration: 400 });
   if (!plumeSourceMarker) {
     plumeSourceMarker = new window.maplibregl.Marker({
       color: '#d71920',
-      draggable: true,
+      draggable: false,
       className: 'plume-source-marker',
     })
-      .setLngLat([validLocation.lon, validLocation.lat])
-      .setPopup(new window.maplibregl.Popup().setText('Release source — drag pin to adjust'))
+      .setLngLat([locationToUse.lon, locationToUse.lat])
+      .setPopup(new window.maplibregl.Popup().setText('Release source — choose Change Release Location to adjust'))
       .addTo(plumeMap);
     plumeSourceMarker.on('dragstart', () => {
+      if (!plumeLocationChangeArmed) {
+        plumeSourceMarker?.setLngLat([plumeIncidentLocation.lon, plumeIncidentLocation.lat]);
+        return;
+      }
       setIncidentStatus('Moving incident release source…');
     });
     plumeSourceMarker.on('dragend', () => {
+      if (!plumeLocationChangeArmed) return;
       const { lng, lat } = plumeSourceMarker.getLngLat();
       updateIncidentLocationFromMap(lng, lat, 'Incident pin moved');
     });
   } else {
-    plumeSourceMarker.setLngLat([validLocation.lon, validLocation.lat]);
+    plumeSourceMarker.setLngLat([locationToUse.lon, locationToUse.lat]);
+    plumeSourceMarker.setDraggable?.(plumeLocationChangeArmed);
   }
+  plumeLocationSelectionLocked = true;
   return plumeMapReady;
 }
 
@@ -14182,19 +14353,92 @@ const initialIsolationLabelMarkers = new WeakMap();
 
 function syncInitialIsolationLabelMarkers(map, geojson, visible) {
   if (!map) return;
-  (initialIsolationLabelMarkers.get(map) || []).forEach((marker) => marker.remove());
-  initialIsolationLabelMarkers.set(map, []);
-  if (!visible || !window.maplibregl?.Marker) return;
-  const markers = (geojson?.features || [])
-    .filter((feature) => feature.properties?.featureType === 'label')
+  const previous = initialIsolationLabelMarkers.get(map);
+  previous?.cleanup?.();
+  if (!visible || !geojson?.features?.length) {
+    initialIsolationLabelMarkers.delete(map);
+    return;
+  }
+  const container = map.getContainer?.();
+  if (!container) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'initial-isolation-label-overlay';
+  overlay.setAttribute('aria-hidden', 'true');
+  const leaderLines = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  leaderLines.classList.add('initial-isolation-leader-lines');
+  leaderLines.setAttribute('focusable', 'false');
+  overlay.append(leaderLines);
+  container.append(overlay);
+  const entries = (geojson.features || [])
+    .filter((feature) => feature.properties?.featureType === 'label' && Array.isArray(feature.geometry?.coordinates))
     .map((feature) => {
       const element = document.createElement('span');
       element.className = `initial-isolation-label initial-isolation-label-${feature.properties.ringId}`;
       element.textContent = feature.properties.label;
       element.title = feature.properties.basis || '';
-      return new window.maplibregl.Marker({ element, anchor: 'top', offset: [0, 3] }).setLngLat(feature.geometry.coordinates).addTo(map);
+      element.style.borderColor = feature.properties.color || '';
+      overlay.append(element);
+      return { feature, element };
     });
-  initialIsolationLabelMarkers.set(map, markers);
+  const occupied = (left, top, width, height, boxes) => {
+    const right = left + width;
+    const bottom = top + height;
+    return boxes.some((box) => left < box.right + 6 && right > box.left - 6 && top < box.bottom + 6 && bottom > box.top - 6);
+  };
+  const layout = () => {
+    const width = Math.max(1, container.clientWidth || map.getCanvas?.()?.clientWidth || 1);
+    const height = Math.max(1, container.clientHeight || map.getCanvas?.()?.clientHeight || 1);
+    leaderLines.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    leaderLines.setAttribute('width', String(width));
+    leaderLines.setAttribute('height', String(height));
+    while (leaderLines.firstChild) leaderLines.removeChild(leaderLines.firstChild);
+    const boxes = [];
+    const baseGap = Math.max(16, Math.min(84, Math.round(Math.min(width, height) * 0.08)));
+    entries.forEach(({ feature, element }, index) => {
+      const point = map.project(feature.geometry.coordinates);
+      const labelWidth = Math.max(92, element.offsetWidth || Math.min(300, String(feature.properties.label || '').length * 7 + 18));
+      const labelHeight = Math.max(24, element.offsetHeight || 24);
+      const candidates = [
+        [baseGap, -labelHeight - baseGap], [-baseGap, -labelHeight - baseGap],
+        [baseGap, baseGap], [-baseGap, baseGap], [0, -labelHeight - baseGap * 1.7], [0, baseGap * 1.7],
+      ];
+      let chosen = null;
+      let bestScore = Number.POSITIVE_INFINITY;
+      candidates.forEach(([dx, dy]) => {
+        const rawLeft = point.x + dx - labelWidth / 2;
+        const rawTop = point.y + dy - labelHeight / 2;
+        const left = Math.max(4, Math.min(width - labelWidth - 4, rawLeft));
+        const top = Math.max(4, Math.min(height - labelHeight - 4, rawTop));
+        const box = { left, top, right: left + labelWidth, bottom: top + labelHeight };
+        const overlap = occupied(left, top, labelWidth, labelHeight, boxes) ? 100000 : 0;
+        const displacement = Math.abs(left + labelWidth / 2 - point.x) + Math.abs(top + labelHeight / 2 - point.y);
+        const score = overlap + displacement + index * 0.01;
+        if (score < bestScore) { bestScore = score; chosen = box; }
+      });
+      const box = chosen || { left: 4, top: 4, right: 4 + labelWidth, bottom: 4 + labelHeight };
+      boxes.push(box);
+      element.style.left = `${box.left + labelWidth / 2}px`;
+      element.style.top = `${box.top + labelHeight / 2}px`;
+      const labelCenterX = box.left + labelWidth / 2;
+      const labelCenterY = box.top + labelHeight / 2;
+      if (Math.hypot(labelCenterX - point.x, labelCenterY - point.y) > 14) {
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', String(point.x)); line.setAttribute('y1', String(point.y));
+        line.setAttribute('x2', String(labelCenterX)); line.setAttribute('y2', String(labelCenterY));
+        line.setAttribute('stroke', feature.properties.color || '#ff3b30'); line.setAttribute('stroke-width', '2');
+        line.setAttribute('stroke-linecap', 'round'); line.setAttribute('opacity', '0.9');
+        leaderLines.append(line);
+      }
+    });
+  };
+  container.style.setProperty('--initial-isolation-label-layer', '1');
+  const events = ['move', 'zoom', 'rotate', 'pitch', 'resize'];
+  events.forEach((event) => map.on?.(event, layout));
+  initialIsolationLabelMarkers.set(map, { cleanup: () => {
+    events.forEach((event) => map.off?.(event, layout));
+    overlay.remove();
+  } });
+  layout();
 }
 const INITIAL_ISOLATION_RING_STYLE = Object.freeze({
   small: { color: '#ff3b30', dash: null },
@@ -14402,8 +14646,10 @@ function ergInitialIsolationDistanceText(erg) {
 }
 
 async function renderErgOverlay(geojson, label) {
+  const fit = arguments[2]?.fit !== false;
   if (!plumeMap || !geojson?.features?.length) return false;
-  await clearThreatZones();
+  // ERG guidance is an independent published overlay. Never clear or replace
+  // an atmospheric result when an operator turns this layer on.
   clearErgIsolationOverlay();
   const isolationFeatures = geojson.features.filter((feature) => feature.properties?.zoneId === 'erg-initial-isolation');
   const protectiveFeatures = geojson.features.filter((feature) => feature.properties?.zoneId !== 'erg-initial-isolation');
@@ -14432,11 +14678,64 @@ async function renderErgOverlay(geojson, label) {
   }
   await plumeMapReady;
   if (ergIsolationVisible) addErgIsolationLayer();
-  const bounds = new window.maplibregl.LngLatBounds();
-  forEachCoordinate(geojson, (coordinate) => bounds.extend(coordinate));
-  if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
+  if (fit) {
+    const bounds = new window.maplibregl.LngLatBounds();
+    forEachCoordinate(geojson, (coordinate) => bounds.extend(coordinate));
+    if (!bounds.isEmpty()) plumeMap.fitBounds(bounds, { padding: plumeMapFitPadding(), maxZoom: 15, duration: 500 });
+  }
   setText('plume-overlay-status', label);
   return Boolean(isolationFeatures.length || protectiveFeatures.length);
+}
+
+async function loadErgProtectiveActionLayer() {
+  const button = document.querySelector('[data-plume-layer="ergProtective"]');
+  if (currentErgProtectiveActionGeoJson?.features?.length) {
+    plumeLayerState.ergProtective = true;
+    setPlumeLayerVisibility('ergProtective', true);
+    button?.classList.add('active');
+    button?.setAttribute('aria-pressed', 'true');
+    setText('plume-layers-status', 'ERG protective-action guidance shown independently of the calculated plume.');
+    return true;
+  }
+  button?.setAttribute('disabled', '');
+  setText('plume-layers-status', 'Loading published ERG protective-action distance…');
+  try {
+    const context = getIncidentChemicalContext(getActiveIncident());
+    const chemical = context.chemical || activeChemical;
+    const chemicalId = chemical?.selectedChemicalId ?? chemical?.id;
+    if (!chemicalId || !/^\d+$/.test(String(chemicalId))) throw new Error('Select a verified chemical before displaying ERG protective action.');
+    const location = await getIncidentCoordinates({ requestGps: false, allowPlumeManual: true });
+    if (!location) throw new Error('Enter an incident location before displaying ERG protective action.');
+    await ensurePlumeMap(location);
+    const query = new URLSearchParams({
+      chemicalId: String(chemicalId),
+      endpointDurationMinutes: document.getElementById('plume-endpoint-duration')?.value || '60',
+      ergSpillSize: document.getElementById('plume-erg-spill-size')?.value || 'large',
+      ergPeriod: resolveErgPeriod(),
+      ergOnly: 'true',
+    });
+    const response = await fetch(`/api/plume/availability?${query}`);
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result?.mode !== 'erg-protective-action' || !result.ergOverlay) {
+      throw new Error(result?.error || 'No published ERG protective-action distance is available.');
+    }
+    const windDirection = Number(document.getElementById('plume-wind-direction')?.value);
+    const geojson = ergOverlayToGeoJson({ ...result, inputs: { windDirDeg: Number.isFinite(windDirection) ? windDirection : 0 } }, location);
+    const protective = { ...geojson, features: geojson.features.filter((feature) => feature.properties?.zoneId !== 'erg-initial-isolation') };
+    if (!protective.features.length) throw new Error('The selected ERG scenario has no protective-action distance.');
+    const rendered = await renderErgOverlay(protective, 'ERG protective-action guidance shown independently of the calculated plume.', { fit: false });
+    if (!rendered) throw new Error('The ERG protective-action geometry could not be displayed.');
+    setText('plume-layers-status', `ERG protective action shown: ${result.ergOverlay.protectiveActionMi} mi downwind. Published ERG geometry; not a modeled concentration zone.`);
+    return true;
+  } catch (error) {
+    plumeLayerState.ergProtective = false;
+    button?.classList.remove('active');
+    button?.setAttribute('aria-pressed', 'false');
+    setText('plume-layers-status', error instanceof Error ? error.message : 'ERG protective-action guidance could not be displayed.');
+    return false;
+  } finally {
+    button?.removeAttribute('disabled');
+  }
 }
 
 function forEachCoordinate(geojson, callback) {
@@ -16225,6 +16524,7 @@ function clearPlumeLocationState() {
   plumeIncidentLocation = null;
   plumeManualLocation = null;
   plumeLocationSelectionLocked = false;
+  plumeLocationChangeArmed = false;
   plumeSourceMarker?.remove?.();
   plumeSourceMarker = null;
 }
@@ -16360,7 +16660,7 @@ async function useManualPlumeAddress() {
     return;
   }
   if (button) button.disabled = true;
-  plumeLocationSelectionLocked = true;
+  const priorLocation = plumeIncidentLocation || plumeManualLocation;
   setText('plume-map-address-status', 'Locating address…');
   try {
     const coordinates = parseGpsCoordinate(address);
@@ -16371,15 +16671,18 @@ async function useManualPlumeAddress() {
       location = null;
     }
     if (!location) {
-      plumeLocationSelectionLocked = false;
       setText('plume-map-address-status', 'Location not found. Enter a more specific address or latitude, longitude.');
       return;
     }
+    const locationChanged = Boolean(priorLocation && (Math.abs(Number(priorLocation.lat) - Number(location.lat)) > 0.000001 || Math.abs(Number(priorLocation.lon) - Number(location.lon)) > 0.000001));
+    if (locationChanged && typeof window.confirm === 'function' && !window.confirm('Use this as the new release location? The current modeled result will be retained and marked for reassessment until you deliberately choose Plot Plume.')) return;
+    plumeLocationSelectionLocked = true;
+    plumeLocationChangeArmed = false;
     plumeManualLocation = normalizePlumeLocation({ ...location, source: coordinates ? 'Manual plume coordinates' : 'Manual plume address' });
     if (input) input.value = location.address || `${location.lat.toFixed(6)}, ${location.lon.toFixed(6)}`;
     setText('plume-map-address-status', `Plume map centered on ${location.address || `${location.lat.toFixed(6)}, ${location.lon.toFixed(6)}`}.`);
-    if (activePlumeCommand) await plotPlumeFromControls(plumeManualLocation);
-    else await refreshPlumeWorkspace({ requestGps: false });
+    if (locationChanged) invalidatePlumeInputs();
+    await refreshPlumeWorkspace({ requestGps: false });
   } finally {
     if (button) button.disabled = false;
   }
@@ -16399,6 +16702,11 @@ async function useIncidentPlumeLocation() {
       setText('plume-map-address-status', 'No incident location is available. Enter an address or coordinates.');
       return;
     }
+    const priorLocation = plumeIncidentLocation || plumeManualLocation;
+    const locationChanged = Boolean(priorLocation && (Math.abs(Number(priorLocation.lat) - Number(location.lat)) > 0.000001 || Math.abs(Number(priorLocation.lon) - Number(location.lon)) > 0.000001));
+    if (locationChanged && typeof window.confirm === 'function' && !window.confirm('Use the incident address as the new release location? The current modeled result will be retained and marked for reassessment until you deliberately choose Plot Plume.')) return;
+    plumeLocationChangeArmed = false;
+    plumeLocationSelectionLocked = true;
     let addressLabel = location.address || '';
     if (!addressLabel) {
       try {
@@ -16413,8 +16721,8 @@ async function useIncidentPlumeLocation() {
     if (input) input.value = displayLocation;
     setText('plume-map-address-status', `Using incident location: ${displayLocation}.`);
     await ensurePlumeMap(location);
-    if (activePlumeCommand) await plotPlumeFromControls(location);
-    else await refreshPlumeWorkspace({ requestGps: false });
+    if (locationChanged) invalidatePlumeInputs();
+    await refreshPlumeWorkspace({ requestGps: false });
   } finally {
     button?.removeAttribute('disabled');
   }
@@ -17253,10 +17561,10 @@ function resolvePlumeWorkflowCapabilities(profile = {}) {
   const airbornePropertiesVerified = hasGasState || (
     hasLiquidState && molecularWeightGmol !== null && (vaporPressure !== null || vaporDensityAir !== null)
   );
-  const releaseTypes = ['erg-isolation'];
-  if (hasLiquidState) releaseTypes.unshift('liquid-spill');
+  const releaseTypes = [];
+  if (hasLiquidState) releaseTypes.push('liquid-spill');
   if (airbornePropertiesVerified) releaseTypes.push('plume', 'puff');
-  const defaultReleaseType = hasLiquidState ? 'liquid-spill' : airbornePropertiesVerified ? 'plume' : 'erg-isolation';
+  const defaultReleaseType = hasLiquidState ? 'liquid-spill' : airbornePropertiesVerified ? 'plume' : (releaseTypes[0] || 'plume');
   return {
     physicalState: physicalState || noCurrentDataText,
     phases,
@@ -17309,7 +17617,6 @@ function isPlumeFlammableLiquid(profile) {
 
 function plumeQuantityUnits(kind, capabilities = null) {
   if (kind === 'liquid-spill') return [['gal', 'US gal'], ['L', 'L'], ['lb', 'lb'], ['kg', 'kg']];
-  if (kind === 'erg-isolation') return [['lb', 'lb'], ['kg', 'kg']];
   return kind === 'puff'
     ? [['lb', 'lb'], ['kg', 'kg']]
     : [['lb-min', 'lb/min'], ['lb-sec', 'lb/sec'], ['kg-min', 'kg/min'], ['kg-sec', 'kg/sec']];
@@ -17354,7 +17661,6 @@ function updatePlumeReleaseCapabilities() {
     plume: capabilities.hasLiquidState && !capabilities.hasGasState ? 'Continuous airborne release (confirm phase)' : 'Continuous release',
     puff: capabilities.hasLiquidState && !capabilities.hasGasState ? 'Instantaneous airborne release (confirm phase)' : 'Instantaneous airborne release',
     'liquid-spill': 'Liquid spill / pool (ERG isolation)',
-    'erg-isolation': capabilities.hasSolidState ? 'ERG isolation only (no dispersion model)' : 'ERG isolation / protective action',
   };
   const previous = select.value;
   const operatorSelected = select.dataset.userSet === 'true';
@@ -17371,7 +17677,7 @@ function updatePlumeReleaseCapabilities() {
   select.replaceChildren(...options);
   const current = operatorSelected ? options.find((option) => option.value === previous && !option.disabled) : null;
   const fallback = options.find((option) => option.value === capabilities.defaultReleaseType && !option.disabled) || options.find((option) => !option.disabled);
-  select.value = current?.value || fallback?.value || 'erg-isolation';
+  select.value = current?.value || fallback?.value || 'plume';
   const capability = document.getElementById('plume-chemical-capability');
   if (capability) {
     const modelText = capabilities.modelCapabilities.gaussian ? 'Gaussian / puff available after release-phase confirmation.' : 'No airborne dispersion model is enabled from the verified profile.';
@@ -17384,20 +17690,19 @@ function updatePlumeReleaseCapabilities() {
 function updatePlumeReleaseQuantityLabel() {
   const releaseKind = document.getElementById('plume-release-type')?.value;
   const liquidSpill = releaseKind === 'liquid-spill';
-  const ergIsolation = releaseKind === 'erg-isolation';
   const puffDurationField = document.getElementById('plume-puff-duration-field');
   if (puffDurationField) puffDurationField.hidden = releaseKind !== 'puff';
   const releaseDurationField = document.getElementById('plume-release-duration-field');
   if (releaseDurationField) releaseDurationField.hidden = releaseKind !== 'plume';
   const quantityField = document.getElementById('plume-release-quantity-field');
-  if (quantityField) quantityField.hidden = ergIsolation;
+  if (quantityField) quantityField.hidden = false;
   const unitSelect = document.getElementById('plume-release-unit');
   setText('plume-release-quantity-label', liquidSpill ? 'Liquid spill quantity' : releaseKind === 'puff' ? 'Total released mass' : 'Release rate');
   const note = document.getElementById('plume-liquid-spill-note');
   if (note) note.hidden = !liquidSpill;
   for (const selector of ['.plume-release-height-field', '.plume-release-rate-mode-field', '#plume-release-calculator']) {
     const field = document.querySelector(selector);
-    if (field) field.hidden = liquidSpill || ergIsolation;
+    if (field) field.hidden = liquidSpill;
   }
   if (!unitSelect) return;
   const previous = unitSelect.value;
@@ -17753,8 +18058,8 @@ function updateRequiredPlumeFieldStyles() {
   const finite = (id) => value(id) !== '' && Number.isFinite(Number(value(id)));
   const complete = {
     'plume-chemical-input': Boolean(activeChemical && /^\d+$/.test(String(activeChemical.selectedChemicalId ?? activeChemical.id ?? ''))),
-    'plume-release-type': ['plume', 'puff', 'liquid-spill', 'erg-isolation'].includes(releaseType),
-    'plume-release-quantity': releaseType === 'erg-isolation' || Number(value('plume-release-quantity')) > 0,
+    'plume-release-type': ['plume', 'puff', 'liquid-spill'].includes(releaseType),
+    'plume-release-quantity': Number(value('plume-release-quantity')) > 0,
     'plume-puff-duration': releaseType !== 'puff' || Number(value('plume-puff-duration')) > 0,
     'plume-release-duration': releaseType !== 'plume' || Number(value('plume-release-duration')) > 0,
     'plume-wind-speed': Number(value('plume-wind-speed')) > 0,
@@ -17857,14 +18162,14 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
     ? missingWeather.join(', ')
     : weatherMode === 'manual' ? 'Manual Entry — verify field conditions.' : 'Live weather available.');
 
-  const selectedMode = ['liquid-spill', 'erg-isolation'].includes(document.getElementById('plume-release-type')?.value)
-    ? 'ERG isolation only' : endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
+  const selectedMode = document.getElementById('plume-release-type')?.value === 'liquid-spill'
+    ? 'Physical liquid source' : endpointFound && !missing.length ? 'Planning Plume' : 'Blocked';
   setPlumeStatusBadge(
     'plume-command-model-mode',
-    selectedMode === 'ERG isolation only' ? 'ERG isolation only' : selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
+    selectedMode === 'Physical liquid source' ? 'Physical liquid source' : selectedMode === 'Planning Plume' ? 'Ready for planning' : 'Needs Input',
     selectedMode === 'Planning Plume' ? 'verified' : 'missing',
   );
-  const readinessReason = selectedMode === 'ERG isolation only' ? 'ERG guidance is available independently of dispersion-model support. No pool evaporation or solid-dust dispersion is inferred.' : reason || (endpointFound
+  const readinessReason = selectedMode === 'Physical liquid source' ? 'Physical liquid source recorded. ERG isolation / protective action remains an independent published guidance layer; no pool evaporation or vapor dispersion is inferred.' : reason || (endpointFound
     ? missing.length ? `AEGL / LOC found. Missing: ${missing.join(', ')}.` : 'AEGL / LOC and required plume inputs are available.'
     : 'No verified AEGL / LOC endpoint is available for this plume estimate.');
   setText('plume-readiness-reason', readinessReason);
@@ -18356,7 +18661,6 @@ function getMissingPlumeRequiredInputs() {
     if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
     return missing;
   }
-  if (releaseType === 'erg-isolation') return missing;
   if (!['plume', 'puff'].includes(releaseType)) missing.push('Release Type');
   if (!(Number(document.getElementById('plume-release-quantity')?.value) > 0)) missing.push('Release Quantity');
   if (releaseType === 'puff' && !(Number(document.getElementById('plume-puff-duration')?.value) > 0)) missing.push('Puff Evaluation Time');
@@ -18868,15 +19172,18 @@ async function plotPlumeFromControls(locationOverride = null) {
   setText('plume-overlay-status', 'Calculating plume zones…');
   try {
     const selectedReleaseType = document.getElementById('plume-release-type')?.value;
-    if (selectedReleaseType === 'liquid-spill' || selectedReleaseType === 'erg-isolation') {
+    if (selectedReleaseType === 'liquid-spill') {
       if (!plotChemical?.id && !plotChemical?.selectedChemicalId) throw new Error('Select a verified chemical.');
       if (selectedReleaseType === 'liquid-spill' && !(Number(document.getElementById('plume-release-quantity')?.value) > 0)) throw new Error('Enter the liquid spill quantity.');
+      const preserveAtmosphericResult = hasRenderedPlumeEvidence();
       const location = locationOverride || await getIncidentCoordinates({ requestGps: true, allowPlumeManual: true });
       ensureCurrentPlotRequest();
       await ensurePlumeMap(location);
       ensureCurrentPlotRequest();
-      await clearThreatZones();
-      updatePlumeEvidenceStatus(null);
+      if (!preserveAtmosphericResult) {
+        await clearThreatZones();
+        updatePlumeEvidenceStatus(null);
+      }
       plumeInitialIsolationMode = 'on';
       await refreshPlumeInitialIsolation(location);
       ensureCurrentPlotRequest();
@@ -18888,6 +19195,7 @@ async function plotPlumeFromControls(locationOverride = null) {
       setText('plume-input-status', selectedReleaseType === 'liquid-spill'
         ? 'Liquid inventory recorded in the form. Pool evaporation and vapor dispersion are not modeled. Verify with field monitoring and the current ERG.'
         : 'ERG isolation guidance displayed independently of dispersion-model support. Verify the current ERG, field monitoring, and Incident Command.');
+      if (preserveAtmosphericResult) setText('plume-input-status', 'ERG isolation guidance displayed independently. The calculated plume was retained; no plume result was replaced.');
       document.getElementById('plume-input-status')?.removeAttribute('data-state');
       return;
     }
@@ -18969,8 +19277,12 @@ async function plotPlumeFromControls(locationOverride = null) {
     // invalidated on reopen.
     if (getActiveIncident()) updateActiveIncidentRecord();
 
+    const previousAtmosphericResult = latestPlumeModelResult;
+    const preserveAtmosphericResult = hasRenderedPlumeEvidence();
     modeled.result.submittedInputs = { ...inputs };
-    updatePlumeEvidenceStatus(modeled.result);
+    if (!preserveAtmosphericResult || modeled.result.mode !== 'erg-protective-action') {
+      updatePlumeEvidenceStatus(modeled.result);
+    }
 
     await mapReady;
     ensureCurrentPlotRequest();
@@ -18983,6 +19295,16 @@ async function plotPlumeFromControls(locationOverride = null) {
       );
       ensureCurrentPlotRequest();
       if (!rendered) throw new Error('The ERG record did not return a displayable isolation or protective-action distance.');
+      if (preserveAtmosphericResult) {
+        // An ERG fallback is supplementary guidance. Keep the current
+        // atmospheric result, command summary, persistence, and geometry
+        // authoritative while the operator reviews the published ERG shape.
+        latestPlumeModelResult = previousAtmosphericResult;
+        setText('plume-input-status', 'ERG guidance displayed independently. The calculated plume was retained; no plume result was replaced.');
+        document.getElementById('plume-input-status')?.setAttribute('data-state', 'planning');
+        setText('plume-layers-status', 'ERG protective-action guidance shown independently of the calculated plume.');
+        return;
+      }
       const releaseType = document.getElementById('plume-release-type')?.selectedOptions?.[0]?.textContent;
       const windSpeed = document.getElementById('plume-wind-speed')?.value;
       const windDirection = document.getElementById('plume-wind-direction')?.value;
@@ -19340,7 +19662,11 @@ let plumeAutomaticCalculationTimer = null;
 function scheduleAutomaticPlanningPlume() {
   window.clearTimeout(plumeAutomaticCalculationTimer);
   if (!document.getElementById('plume')?.classList.contains('active')) return;
-  if (['liquid-spill', 'erg-isolation'].includes(document.getElementById('plume-release-type')?.value) || getMissingPlumeRequiredInputs().length) return;
+  if (hasRenderedPlumeEvidence()) {
+    markPlumeReassessment('Inputs or release location changed — previous modeled footprint retained; choose Plot Plume to replace it.');
+    return;
+  }
+  if (document.getElementById('plume-release-type')?.value === 'liquid-spill' || getMissingPlumeRequiredInputs().length) return;
   plumeAutomaticCalculationTimer = window.setTimeout(() => {
     setText('plume-input-status', 'Release and weather inputs complete. Calculating Planning Plume…');
     void plotPlumeFromControls();
@@ -19505,17 +19831,19 @@ function applyPlumeNavigationContext(context) {
     };
     // A location carried from the Live Map is an explicit responder choice.
     // Incident/navigation context remains a fallback if initial GPS succeeds.
-    plumeLocationSelectionLocked = context.sourcePage === 'map';
+    plumeLocationSelectionLocked = true;
+    plumeLocationChangeArmed = false;
   } else if (context.sourcePage !== 'plume') {
     plumeManualLocation = null;
     plumeLocationSelectionLocked = false;
+    plumeLocationChangeArmed = false;
   }
   const setControl = (id, value) => {
     const control = document.getElementById(id);
     if (control && value !== undefined && value !== null && value !== '') control.value = String(value);
   };
   const release = context.releaseData || {};
-  const kind = ['plume', 'puff', 'liquid-spill', 'erg-isolation'].includes(release.releaseKind) ? release.releaseKind : '';
+    const kind = ['plume', 'puff', 'liquid-spill'].includes(release.releaseKind) ? release.releaseKind : '';
   if (kind) {
     setControl('plume-release-type', kind);
     if (release.persistedReleaseType) document.getElementById('plume-release-type')?.setAttribute('data-user-set', 'true');
@@ -20256,11 +20584,15 @@ document.getElementById('plume-map-address-form')?.addEventListener('submit', (e
 document.getElementById('use-plume-incident-location-btn')?.addEventListener('click', () => {
   void useIncidentPlumeLocation();
 });
+document.getElementById('change-plume-release-location-btn')?.addEventListener('click', armPlumeLocationChange);
 document.getElementById('plume-map-address-input')?.addEventListener('input', () => {
   plumeManualLocation = null;
-  plumeLocationSelectionLocked = false;
   setText('plume-map-address-status', '');
 });
+document.getElementById('plume-map-controls')?.addEventListener('click', (event) => event.stopPropagation());
+document.getElementById('plume-map-controls')?.addEventListener('dblclick', (event) => event.stopPropagation());
+document.getElementById('plume-map-controls')?.addEventListener('pointerdown', (event) => event.stopPropagation());
+document.getElementById('plume-map-controls')?.addEventListener('wheel', (event) => event.stopPropagation(), { passive: true });
 document.querySelectorAll('[data-plume-layer]').forEach((button) => {
   button.addEventListener('click', async () => {
     const layerName = button.dataset.plumeLayer;
@@ -20276,7 +20608,9 @@ document.querySelectorAll('[data-plume-layer]').forEach((button) => {
     }
 
     if (layerName === 'ergProtective' && !currentErgProtectiveActionGeoJson?.features?.length) {
-      setText('plume-layers-status', 'ERG protective-action zone unavailable until an ERG overlay is selected. It is not a modeled AEGL result.');
+      plumeLayerState.ergProtective = await loadErgProtectiveActionLayer();
+      button.classList.toggle('active', plumeLayerState.ergProtective);
+      button.setAttribute('aria-pressed', String(plumeLayerState.ergProtective));
       return;
     }
     const guidesAvailable = currentThreatZoneGuideGeoJson?.features?.some((feature) => feature.properties?.guideType === 'centerline');

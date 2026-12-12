@@ -34,7 +34,8 @@ import { recordedIcsValue } from "./ics-prefill.js";
 import { PDFTextField } from "pdf-lib";
 import { getDb } from "./db.js";
 import * as schema from "./schema.js";
-import { NIOSH_IDENTITY_STATUS, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
+import { NIOSH_IDENTITY_STATUS, listCompanionCatalog, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
+import { listOfficialCameo, officialCameoProfile, listOfficialNiosh, officialNioshProfile, referenceLibrarySummary } from "./chemical-reference-library.js";
 import { reviewedSourceLinksForMaster } from "./chemical-companion/reviewed-source-links.js";
 import { plumeConfidenceHalfAngleDeg, runPlume } from "../../src/lib/model/plume.js";
 import { ALOHA_ROUGHNESS_PRESETS_M, ALOHA_TECH_DOC_REFERENCE, ALOHA_MIN_RELEASE_DURATION_SEC, alohaStabilityClass, clampReleaseDuration, type StabilityDetermination } from "../../src/lib/model/alohaMethod.js";
@@ -673,6 +674,7 @@ app.get("/api/monitoring/integrations/readiness", (c) => c.json(honeywellSafetyS
 
 function eligibleJoinableIncident(row: { status: string }, report: Record<string, unknown>) {
   if (row.status !== "Active") return false;
+  if (report.closedAt || report.completedAt || report.archivedAt) return false;
   if (report.initialized === false || report.initialized === "false") return false;
   if ([report.training, report.isTraining, report.exercise, report.isExercise].some((value) => value === true || value === "true")) return false;
   const mode = [report.operationalMode, report.mode, report.incidentMode, report.type, report.planType]
@@ -680,7 +682,23 @@ function eligibleJoinableIncident(row: { status: string }, report: Record<string
   if (/training|tabletop|exercise|demo/.test(mode)) return false;
   const incidentName = typeof report.incidentName === "string" ? report.incidentName.trim() : "";
   const address = typeof report.address === "string" ? report.address.trim() : "";
+  if (/^(?:new|current|untitled) incident$/i.test(incidentName)) return false;
   return Boolean(incidentName && address);
+}
+
+function incidentCommanderAuthorized(account: ReturnType<typeof accountForRequest>, row: { id: string; organizationId: string }, report: Record<string, unknown>, memberships?: Array<{ incidentId: string; username: string; role: string }>) {
+  // The access guard is disabled in local development/test mode. In that mode
+  // the route remains usable for the local operator; production requires the
+  // authenticated account supplied by accessGuard.
+  if (!account) return true;
+  if (account.role === "owner" || report.createdBy === account.username) return true;
+  const member = memberships?.find((item) => item.incidentId === row.id && item.username === account.username)
+    || getDb().select().from(schema.incidentMembers).where(and(
+      eq(schema.incidentMembers.incidentId, row.id),
+      eq(schema.incidentMembers.organizationId, row.organizationId),
+      eq(schema.incidentMembers.username, account.username),
+    )).get();
+  return member?.role === "owner" || member?.role === "creator" || member?.role === "commander";
 }
 
 function eligibleWeatherIncident(row: { status: string }, report: Record<string, unknown>) {
@@ -767,6 +785,7 @@ app.get("/api/incidents/joinable", (c) => {
     let report: Record<string, unknown>;
     try { report = JSON.parse(row.report) as Record<string, unknown>; } catch { return []; }
     if (!eligibleJoinableIncident(row, report)) return [];
+    if (incidentCommanderAuthorized(account, row, report, memberships)) return [];
     const request = requestByIncident.get(row.id);
     return [{
       incidentId: row.id,
@@ -794,6 +813,13 @@ app.post("/api/incidents/:incidentId/join-requests", async (c) => {
   let report: Record<string, unknown> = {};
   try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { /* the record remains requestable by id only if its metadata is valid */ }
   if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Incident is not available to this organization" }, 404);
+  if (incidentCommanderAuthorized(account, incident, report)) return c.json({ error: "Incident owners and approved commanders do not submit join requests" }, 409);
+  const membership = account && getDb().select().from(schema.incidentMembers).where(and(
+    eq(schema.incidentMembers.incidentId, incident.id),
+    eq(schema.incidentMembers.organizationId, organizationId),
+    eq(schema.incidentMembers.username, account.username),
+  )).get();
+  if (membership) return c.json({ error: "Incident membership is already approved" }, 409);
   const requesterName = planningText(account?.displayName || body?.requesterName || "", 120);
   const incidentName = planningText(report.incidentName || body?.incidentName, 180);
   const address = planningText(report.address || body?.address, 240);
@@ -813,16 +839,26 @@ app.post("/api/incidents/:incidentId/join-requests", async (c) => {
 
 app.get("/api/incidents/:incidentId/join-requests", (c) => {
   const account = accountForRequest(c);
-  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
   const organizationId = account?.organizationId || "default-org";
+  const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  let report: Record<string, unknown> = {};
+  try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { return c.json({ error: "Incident record is unreadable" }, 409); }
+  if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Join requests are available only for a valid active incident" }, 409);
+  if (!incidentCommanderAuthorized(account, incident, report)) return c.json({ error: "Incident commander authorization required" }, 403);
   const requests = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).all();
   return c.json({ requests });
 });
 
 app.post("/api/incidents/:incidentId/join-requests/:requestId/:decision", (c) => {
   const account = accountForRequest(c);
-  if (account && account.role !== "owner") return c.json({ error: "Owner authorization required" }, 403);
   const organizationId = account?.organizationId || "default-org";
+  const incident = getDb().select().from(schema.incidents).where(and(eq(schema.incidents.id, c.req.param("incidentId")), eq(schema.incidents.organizationId, organizationId))).get();
+  if (!incident) return c.json({ error: "Incident is not available to this organization" }, 404);
+  let report: Record<string, unknown> = {};
+  try { report = JSON.parse(incident.report) as Record<string, unknown>; } catch { return c.json({ error: "Incident record is unreadable" }, 409); }
+  if (!eligibleJoinableIncident(incident, report)) return c.json({ error: "Join requests can be reviewed only for a valid active incident" }, 409);
+  if (!incidentCommanderAuthorized(account, incident, report)) return c.json({ error: "Incident commander authorization required" }, 403);
   const decision = c.req.param("decision");
   if (decision !== "approve" && decision !== "deny") return c.json({ error: "Decision must be approve or deny" }, 400);
   const request = getDb().select().from(schema.incidentJoinRequests).where(and(eq(schema.incidentJoinRequests.id, c.req.param("requestId")), eq(schema.incidentJoinRequests.incidentId, c.req.param("incidentId")), eq(schema.incidentJoinRequests.organizationId, organizationId))).get();
@@ -1314,6 +1350,7 @@ app.get("/api/manifest", async (c) => {
   return c.json({
     version,
     generatedAt: new Date().toISOString(),
+    chemicalLibrary: referenceLibrarySummary(),
     sources: Object.fromEntries(
       rows.map((r) => [
         r.key,
@@ -1347,11 +1384,50 @@ app.get("/api/hazards/:lane/:id/profile", (c) => {
   return profile ? c.json(profile) : c.json({ error: "not found" }, 404);
 });
 
+// Source-specific read-only browse endpoints preserve the legacy application API
+// and never turn a raw source record into an operational master chemical.
+function referencePage(c: Context) {
+  const offset = Number(c.req.query("offset") ?? 0);
+  const limit = Number(c.req.query("limit") ?? 50);
+  return Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 500
+    ? { offset, limit } : null;
+}
+
+app.get("/api/chemicals/library", (c) => c.json(referenceLibrarySummary()));
+
+app.get("/api/chemicals/catalog", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid catalogue pagination" }, 400);
+  return c.json(listCompanionCatalog(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/cameo/reference", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid reference pagination" }, 400);
+  return c.json(listOfficialCameo(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/cameo/reference/:id", (c) => {
+  const profile = officialCameoProfile(c.req.param("id"));
+  return profile ? c.json(profile) : c.json({ error: "CAMEO reference record not found" }, 404);
+});
+
+app.get("/api/niosh/reference", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid reference pagination" }, 400);
+  return c.json(listOfficialNiosh(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/niosh/reference/:id", (c) => {
+  const profile = officialNioshProfile(c.req.param("id"));
+  return profile ? c.json(profile) : c.json({ error: "NIOSH reference record not found" }, 404);
+});
+
 app.get("/api/chemicals", async (c) => {
   const db = getDb();
   const q = c.req.query("q");
   const hazClass = c.req.query("class");
-  const rows = await db.select().from(schema.chemicals).limit(500);
+  const rows = await db.select().from(schema.chemicals);
   const filtered = rows.filter((r) => {
     const hazardClass = JSON.parse(r.hazardClass as unknown as string) as string[];
     if (hazClass && !hazardClass.includes(hazClass)) return false;
@@ -1368,7 +1444,7 @@ app.get("/api/chemicals", async (c) => {
       casList.some((u) => u.includes(q))
     );
   });
-  return c.json({ chemicals: filtered });
+  return c.json({ chemicals: filtered, source: "CAMEO-derived application subset", masterCatalogue: "/api/chemicals/catalog", libraryCoverage: "/api/chemicals/library" });
 });
 
 app.get("/api/chemicals/search", async (c) => {
@@ -3251,9 +3327,15 @@ app.get("/api/incidents", async (c) => {
   const members = rows.length ? await db.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.organizationId, account?.organizationId || "default-org")) : [];
   const memberIncidentIds = new Set(members.filter((member) => member.username === account?.username).map((member) => member.incidentId));
   const restrictedIncidentIds = new Set(members.map((member) => member.incidentId));
-  const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id))).flatMap((row) => {
+  const creatorIncidentIds = new Set(rows.flatMap((row) => {
+    try { return account && JSON.parse(row.report).createdBy === account.username ? [row.id] : []; } catch { return []; }
+  }));
+  const incidents = rows.filter((row) => row.status !== "Deleted" && (!account || account.role === "owner" || !restrictedIncidentIds.has(row.id) || memberIncidentIds.has(row.id) || creatorIncidentIds.has(row.id))).flatMap((row) => {
     try {
-      return [{ ...Object.fromEntries(Object.entries(JSON.parse(row.report)).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }];
+      const report = JSON.parse(row.report) as Record<string, unknown>;
+      const isCreator = account && report.createdBy === account.username;
+      if (account && account.role !== "owner" && restrictedIncidentIds.has(row.id) && !memberIncidentIds.has(row.id) && !isCreator) return [];
+      return [{ ...Object.fromEntries(Object.entries(report).filter(([key]) => !["_syncFingerprint", "_syncMutation"].includes(key))), incidentId: row.id, status: row.status, _syncRevision: row.revision, _syncUpdatedAt: row.updatedAt }];
     } catch {
       return [];
     }
@@ -3292,7 +3374,7 @@ app.post("/api/incidents", async (c) => {
       const canonicalIncoming = JSON.stringify(canonicalIncidentContent(incomingContent));
       const fingerprint = createHash('sha256').update(canonicalIncoming).digest('hex');
       if (existing && existing.organizationId !== organizationId) {
-        conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision } });
+        conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision, authorization: 'tenant', recoverable: true } });
         ignored += 1;
         continue;
       }
@@ -3303,8 +3385,12 @@ app.post("/api/incidents", async (c) => {
           const memberships = tx.select().from(schema.incidentMembers).where(eq(schema.incidentMembers.incidentId, id)).all();
           const isMember = memberships.some((member) => member.username === account.username);
           const isCreator = previous.createdBy === account.username;
-          if (memberships.length && !isMember && !isCreator) {
-            conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: existing.status, _syncRevision: existing.revision } });
+          const isOwner = account.role === 'owner';
+          // Legacy records without an explicit creator or membership cannot
+          // be claimed by the next authenticated user. An owner or an
+          // already recorded creator may reconcile the missing membership.
+          if (!isMember && !isCreator && !isOwner) {
+            conflicts.push({ incidentId: id, reason: 'not-authorized', server: { incidentId: id, status: 'Unavailable', _syncRevision: existing.revision, authorization: memberships.length ? 'membership' : 'legacy-ownership', recoverable: true } });
             ignored += 1;
             continue;
           }
@@ -3353,6 +3439,7 @@ app.post("/api/incidents", async (c) => {
         .onConflictDoUpdate({ target: schema.incidents.id,
           set: { organizationId, status, report: JSON.stringify(record), revision, updatedAt: sql`(datetime('now'))` } }).run();
       if (!existing && account) tx.insert(schema.incidentMembers).values({ incidentId: id, organizationId, username: account.username, role: account.role === 'owner' ? 'owner' : 'creator' }).onConflictDoNothing().run();
+      if (existing && account && account.role !== 'owner') tx.insert(schema.incidentMembers).values({ incidentId: id, organizationId, username: account.username, role: 'creator' }).onConflictDoNothing().run();
       accepted.push({ incidentId: id, revision });
     }
   });

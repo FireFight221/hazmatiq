@@ -174,9 +174,32 @@
 .new-incident-confirm-shell button { min-height: 44px; }
 .new-incident-confirm-shell .primary-btn { background: #0b9f4b; border-color: #47ef8b; }
 .new-incident-confirm-shell .ghost-btn { border-color: #739bb9; color: #e9f4fb; background: #123f63; }
+.incident-personnel-action-row { display: flex; justify-content: flex-end; padding: 0 11px 8px; }
+.incident-personnel-btn { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 6px 10px !important; border: 1px solid #b8d0de !important; border-radius: 6px; background: #e7eef3 !important; color: #0b2033 !important; font-size: .72rem !important; font-weight: 850 !important; }
+.incident-personnel-btn[hidden] { display: none !important; }
+.incident-join-request-badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: #c8102e; color: #fff; font-size: .72rem; }
+.incident-join-request-badge[hidden] { display: none; }
+.incident-personnel-dialog { width: min(680px, calc(100vw - 28px)); max-width: calc(100vw - 28px); padding: 0; border: 1px solid #5d8db3; border-radius: 12px; color: #eef7ff; background: #082540; box-shadow: 0 24px 70px rgba(0, 0, 0, .55); }
+.incident-personnel-dialog::backdrop { background: rgba(1, 11, 20, .72); }
+.incident-personnel-dialog-shell { display: grid; gap: 12px; padding: 0 18px 18px; }
+.incident-personnel-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin: 0 -18px; padding: 14px 18px 12px; border-bottom: 1px solid #315d82; background: #0b2944; }
+.incident-personnel-dialog-header h2 { margin: 0; color: #fff; font-size: clamp(1.15rem, 3vw, 1.5rem); }
+.incident-personnel-dialog-header .ghost-btn { border-color: #c7d0d9 !important; background: #eef1f4 !important; color: #0b2034 !important; font-weight: 800 !important; }
+.incident-personnel-status { margin: 0; color: #d7e7f2; line-height: 1.4; }
+.incident-join-request-list { display: grid; gap: 8px; max-height: min(54vh, 430px); overflow: auto; }
+.incident-join-request-list:empty { min-height: 36px; }
+.incident-join-request-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 10px; border: 1px solid #315d82; border-radius: 7px; background: #0a2944; }
+.incident-join-request-row > span { min-width: 0; color: #fff; overflow-wrap: anywhere; line-height: 1.35; }
+.incident-join-request-row button { min-height: 36px; padding: 6px 10px; }
 @media (max-width: 600px) {
   .new-incident-confirm-shell .button-row { flex-direction: column; }
   .new-incident-confirm-shell button { width: 100%; }
+  .incident-personnel-dialog { width: calc(100vw - 16px); }
+  .incident-personnel-dialog-shell { padding-inline: 12px; }
+  .incident-personnel-dialog-header { margin-inline: -12px; padding-inline: 12px; }
+  .incident-join-request-row { grid-template-columns: 1fr 1fr; }
+  .incident-join-request-row > span { grid-column: 1 / -1; }
+  .incident-join-request-row button { width: 100%; }
 }
 .incident-command-summary-strip > label,
 .incident-command-summary-strip > div {

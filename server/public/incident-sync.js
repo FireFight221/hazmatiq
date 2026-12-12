@@ -13,6 +13,7 @@
     state.pending = Object.assign(Object.create(null), state.pending || {});
     state.versions = Object.assign(Object.create(null), state.versions || {});
     state.resolved = Object.assign(Object.create(null), state.resolved || {});
+    state.blocked = Object.assign(Object.create(null), state.blocked || {});
     const persist = () => { try { storage.setItem(key, JSON.stringify(state)); return true; } catch { return false; } };
     return {
       enqueue(id, unknownBase = false, preserveResolution = false) {
@@ -23,6 +24,7 @@
       batch() { return Object.entries(state.pending).map(([id, item]) => ({ id, ...item })); },
       acknowledge(id, mutation, revision) {
         state.versions[id] = revision;
+        delete state.blocked[id];
         if (state.pending[id]?.mutation === mutation) delete state.pending[id];
         else if (state.pending[id]) state.pending[id].base = revision;
         if (state.resolved[id]?.revision <= revision) delete state.resolved[id];
@@ -30,6 +32,21 @@
       },
       observe(id, revision) { state.versions[id] = revision; persist(); },
       has(id) { return Boolean(state.pending[id]); },
+      isBlocked(id) { return Boolean(state.blocked[id]); },
+      blocked() { return Object.entries(state.blocked).map(([id, details]) => ({ id, ...details })); },
+      block(id, details = {}) {
+        delete state.pending[id];
+        state.blocked[id] = { ...details, blockedAt: details.blockedAt || new Date().toISOString() };
+        return persist();
+      },
+      retryBlocked(id, base) {
+        const details = state.blocked[id];
+        if (!details) return false;
+        delete state.blocked[id];
+        if (base !== undefined) state.versions[id] = base;
+        state.pending[id] = { mutation: global.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, base: state.versions[id] };
+        return persist();
+      },
       wasResolved(id, revision, fingerprint) {
         const resolution = state.resolved[id];
         return Boolean(resolution && resolution.revision === revision && (!fingerprint || resolution.fingerprint === fingerprint));
@@ -52,5 +69,22 @@
       },
     };
   }
-  global.EMERGENZSync = { createTracker };
+  function createRecoveryStore(storage, key) {
+    let records = Object.create(null);
+    try {
+      const parsed = JSON.parse(storage.getItem(key) || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) records = Object.assign(records, parsed);
+    } catch { /* corrupt recovery metadata must not hide the incident store */ }
+    const persist = () => { try { storage.setItem(key, JSON.stringify(records)); return true; } catch { return false; } };
+    return {
+      save(id, record, details = {}) {
+        if (!id || !record || typeof record !== 'object') return false;
+        records[id] = { incident: record, ...details, savedAt: new Date().toISOString() };
+        return persist();
+      },
+      get(id) { return records[id] || null; },
+      all() { return Object.entries(records).map(([id, value]) => ({ id, ...value })); },
+    };
+  }
+  global.EMERGENZSync = { createTracker, createRecoveryStore };
 })(typeof window === 'undefined' ? globalThis : window);

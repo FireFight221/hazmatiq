@@ -21,7 +21,7 @@ function currentManualWeather() {
   };
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   const dbPath = path.join(mkdtempSync(path.join(tmpdir(), "hazmat-test-")), "test.db");
   process.env.SQLITE_PATH = dbPath;
 
@@ -33,11 +33,11 @@ beforeAll(() => {
     cwd: path.resolve(__dirname, ".."),
     env: process.env,
   });
+  ({ default: app } = await import("../src/app.js"));
 }, 30_000);
 
 describe("API routes", () => {
   it("GET /health", async () => {
-    ({ default: app } = await import("../src/app.js"));
     const res = await app.request("/health");
     expect(res.status).toBe(200);
   });
@@ -371,6 +371,81 @@ describe("API routes", () => {
     expect(profile.hazardFacts[0]).toMatchObject({ verificationStatus: "Requires SME Review" });
     expect(profile.hazardFacts[0]?.value).toEqual(expect.any(String));
     expect(profile.actionCards).toContainEqual(expect.objectContaining({ title: "Identify / Verify Biological Threat" }));
+  });
+
+  it("catalogues all Chemical Companion master records separately from legacy CAMEO and shipping identifiers", async () => {
+    const summaryResponse = await app.request("/api/chemicals/library");
+    expect(summaryResponse.status).toBe(200);
+    const summary = await summaryResponse.json() as {
+      chemicalCompanion: { recordCount: number; synonymCount: number };
+      cameo: { recordCount: number; applicationProjectionCount: number; governmentFieldRecordCount: number };
+      niosh: { recordCount: number; applicationProjectionCount: number };
+    };
+    expect(summary.chemicalCompanion).toMatchObject({ recordCount: 1459, synonymCount: 13570 });
+    expect(summary.cameo).toMatchObject({ recordCount: 5094, governmentFieldRecordCount: 3555 });
+    expect(summary.cameo.applicationProjectionCount).toBeGreaterThan(200);
+    expect(summary.niosh).toMatchObject({ recordCount: 677, applicationProjectionCount: ALL_NPG.length });
+    const ids = new Set<number>();
+    for (let offset = 0; offset < 1459; offset += 500) {
+      const response = await app.request(`/api/chemicals/catalog?limit=500&offset=${offset}`);
+      expect(response.status).toBe(200);
+      const page = await response.json() as { total: number; records: Array<{ id: number; recordType: string }> };
+      expect(page.total).toBe(1459);
+      for (const record of page.records) {
+        expect(record.recordType).toBe("master-chemical");
+        expect(ids.has(record.id)).toBe(false);
+        ids.add(record.id);
+      }
+    }
+    expect(ids.size).toBe(1459);
+    const filtered = await app.request("/api/chemicals/catalog?q=7664-41-7");
+    const page = await filtered.json() as { records: Array<{ name: string }> };
+    expect(page.records.some((r) => /ammonia/i.test(r.name))).toBe(true);
+    expect((await app.request("/api/chemicals/catalog?limit=0")).status).toBe(400);
+  });
+
+  it("provides all 677 original CDC NIOSH references separately from operational projection IDs", async () => {
+    const ids = new Set<string>();
+    for (let offset = 0; offset < 677; offset += 500) {
+      const response = await app.request(`/api/niosh/reference?limit=500&offset=${offset}`);
+      expect(response.status).toBe(200);
+      const page = await response.json() as { total: number; records: Array<{ id: string; guidanceEligible: boolean }> };
+      expect(page.total).toBe(677);
+      for (const record of page.records) {
+        expect(record.guidanceEligible).toBe(false);
+        ids.add(record.id);
+      }
+    }
+    expect(ids.size).toBe(677);
+    const response = await app.request("/api/niosh/reference/npgd0028");
+    const profile = await response.json() as { name: string; guidanceEligible: boolean; sections: Array<{ label: string; value: string }> };
+    expect(profile.name).toBe("Ammonia");
+    expect(profile.guidanceEligible).toBe(false);
+    expect(profile.sections.find((x) => x.label === "Exposure Limits")?.value).toContain("NIOSH REL\nTWA");
+    expect((await app.request("/api/niosh/reference/nonexistent")).status).toBe(404);
+  });
+
+  it("catalogues all 5094 CAMEO datasheets with restricted fields excluded and no operational eligibility", async () => {
+    const ids = new Set<string>();
+    for (let offset = 0; offset < 5094; offset += 500) {
+      const response = await app.request(`/api/cameo/reference?limit=500&offset=${offset}`);
+      expect(response.status).toBe(200);
+      const page = await response.json() as { total: number; records: Array<{ id: string; guidanceEligible: boolean }> };
+      expect(page.total).toBe(5094);
+      for (const record of page.records) {
+        expect(record.guidanceEligible).toBe(false);
+        ids.add(record.id);
+      }
+    }
+    expect(ids.size).toBe(5094);
+    const response = await app.request("/api/cameo/reference/2862");
+    const profile = await response.json() as { name: string; guidanceEligible: boolean; sections: Array<{ label: string; sourceAttribution: string }> };
+    expect(profile.name).toBe("CHLORINE");
+    expect(profile.guidanceEligible).toBe(false);
+    expect(profile.sections.length).toBeGreaterThan(0);
+    expect(profile.sections.every((section) => /^\((EPA|USCG|NTP|NIOSH), \d{4}\)$/.test(section.sourceAttribution))).toBe(true);
+    for (const key of ["cas", "synonyms", "formulas", "nfpa", "dupont"]) expect(profile).not.toHaveProperty(key);
+    expect((await app.request("/api/cameo/reference/nonexistent")).status).toBe(404);
   });
 
   it("GET /api/chemicals?q=ammonia finds ammonia", async () => {

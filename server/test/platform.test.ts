@@ -148,6 +148,13 @@ describe('single-agency account and shared incident safeguards', () => {
       body: JSON.stringify({ incidents: [{ incidentId, incidentName: 'North Plant Release', incidentNumber: 'INC-2042', status: 'Active', address: '1 North Plant Road', city: 'Pelham', state: 'NY' }] }),
     });
     expect(create.status).toBe(200);
+    const ownerJoinable = await app.request('/api/incidents/joinable', { headers: { Cookie: owner.cookie } });
+    expect((await ownerJoinable.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(false);
+    const ownerSelfRequest = await app.request(`/api/incidents/${incidentId}/join-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf },
+      body: JSON.stringify({ requesterName: 'Agency Owner', incidentName: 'North Plant Release', address: '1 North Plant Road' }),
+    });
+    expect(ownerSelfRequest.status).toBe(409);
     const excluded = await app.request('/api/incidents', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf },
       body: JSON.stringify({ incidents: [
@@ -179,6 +186,41 @@ describe('single-agency account and shared incident safeguards', () => {
     expect(approval.status).toBe(200);
     const accessible = await app.request('/api/incidents', { headers: { Cookie: requester.cookie } });
     expect((await accessible.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(true);
+    const memberJoinable = await app.request('/api/incidents/joinable', { headers: { Cookie: requester.cookie } });
+    expect((await memberJoinable.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(false);
+
+    await provisionUser('agency-rejecter', 'Agency Rejecter', 'rejecter-join-test-password', { organizationId: 'default-org', role: 'commander', plan: 'pilot' });
+    const rejectionIncidentId = 'join-rejection-fixture';
+    const secondCreate = await app.request('/api/incidents', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf },
+      body: JSON.stringify({ incidents: [{ incidentId: rejectionIncidentId, incidentName: 'South Plant Release', status: 'Active', address: '2 South Plant Road' }] }),
+    });
+    expect(secondCreate.status).toBe(200);
+    const rejecter = await loginAs('agency-rejecter', 'rejecter-join-test-password');
+    const rejectionRequest = await app.request(`/api/incidents/${rejectionIncidentId}/join-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: rejecter.cookie, 'X-EMERGENZ-CSRF': rejecter.csrf },
+      body: JSON.stringify({ requesterName: 'Agency Rejecter', incidentName: 'South Plant Release', address: '2 South Plant Road' }),
+    });
+    expect(rejectionRequest.status).toBe(201);
+    const rejectionRequestId = (await rejectionRequest.json() as { requestId: string }).requestId;
+    const rejection = await app.request(`/api/incidents/${rejectionIncidentId}/join-requests/${rejectionRequestId}/deny`, { method: 'POST', headers: { Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf } });
+    expect(rejection.status).toBe(200);
+    expect(await rejection.json()).toMatchObject({ status: 'denied' });
+    const rejectedAccess = await app.request('/api/incidents', { headers: { Cookie: rejecter.cookie } });
+    expect((await rejectedAccess.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === rejectionIncidentId)).toBe(false);
+
+    const close = await app.request('/api/incidents', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, 'X-EMERGENZ-CSRF': owner.csrf },
+      body: JSON.stringify({ incidents: [{ incidentId, incidentName: 'North Plant Release', status: 'Completed', address: '1 North Plant Road', completedAt: new Date().toISOString(), _syncRevision: 1 }] }),
+    });
+    expect(close.status).toBe(200);
+    const closedJoinable = await app.request('/api/incidents/joinable', { headers: { Cookie: rejecter.cookie } });
+    expect((await closedJoinable.json() as { incidents: Array<{ incidentId: string }> }).incidents.some((item) => item.incidentId === incidentId)).toBe(false);
+    const closedRequest = await app.request(`/api/incidents/${incidentId}/join-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: rejecter.cookie, 'X-EMERGENZ-CSRF': rejecter.csrf },
+      body: JSON.stringify({ requesterName: 'Agency Rejecter', incidentName: 'North Plant Release', address: '1 North Plant Road' }),
+    });
+    expect(closedRequest.status).toBe(404);
 
     const outsider = await loginAs('other-agency-user', outsiderPassword);
     const outsiderJoinable = await app.request('/api/incidents/joinable', { headers: { Cookie: outsider.cookie } });

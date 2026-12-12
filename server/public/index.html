@@ -23,7 +23,7 @@
     <link rel="stylesheet" href="incident-overrides.css?v=6&gold=1" />
     <link rel="stylesheet" href="command-worksheet.css?v=1&gold=1" />
     <link rel="stylesheet" href="preplan-overrides.css?v=1" />
-    <link rel="stylesheet" href="chemical-intel.css?v=hazard-profile-panel-31&gold=1" />
+    <link rel="stylesheet" href="chemical-intel.css?v=chemical-library-1&gold=1" />
     <link rel="stylesheet" href="guided-response-overrides.css?v=3&gold=1" />
     <link rel="stylesheet" href="hazard-profile-page.css?v=radiological-profile-1&gold=1" />
     <link rel="stylesheet" href="page-shell.css?v=2&gold=1" />
@@ -34,7 +34,7 @@
     <link rel="stylesheet" href="dashboard-header.css?v=18&gold=1" />
     <link rel="stylesheet" href="dashboard-respond-prepare.css?v=6" />
     <link rel="stylesheet" href="settings-preferences.css?v=1" />
-    <link rel="stylesheet" href="input-contrast.css?v=1" />
+    <link rel="stylesheet" href="input-contrast.css?v=2" />
     <link rel="stylesheet" href="mobile-usability.css?v=2" />
   </head>
   <body>
@@ -135,13 +135,30 @@
       </dialog>
 
       <dialog id="overview-join-incident-dialog" class="overview-join-incident-dialog" aria-labelledby="overview-join-incident-title">
-        <form method="dialog" class="overview-join-incident-shell">
+        <div class="overview-join-incident-shell">
           <header>
             <div><p class="eyebrow">AGENCY RESPONSE ACCESS</p><h2 id="overview-join-incident-title">Join incident</h2></div>
-            <button class="ghost-btn" value="cancel" type="submit" aria-label="Close incident selection">Close</button>
+            <button class="ghost-btn" id="overview-join-dialog-close" type="button" aria-label="Close incident selection">Close</button>
           </header>
           <p id="overview-joinable-status" class="overview-joinable-status">Select an active agency incident to request access.</p>
           <div id="overview-joinable-incidents" class="overview-joinable-dialog-list" role="listbox" aria-label="Eligible agency incidents"></div>
+          <form id="overview-join-request-form" class="overview-join-request-form" hidden>
+            <div id="overview-join-request-summary" class="overview-join-request-summary"></div>
+            <label>Your name<input id="overview-join-requester" required autocomplete="name" /></label>
+            <label>Incident number<input id="overview-join-number" readonly /></label>
+            <div class="button-row"><button class="ghost-btn" id="overview-join-back-btn" type="button">Choose another incident</button><button class="primary-btn" type="submit">Request to Join</button></div>
+          </form>
+        </div>
+      </dialog>
+
+      <dialog id="incident-personnel-dialog" class="incident-personnel-dialog" aria-labelledby="incident-personnel-title">
+        <form method="dialog" class="incident-personnel-dialog-shell">
+          <header class="incident-personnel-dialog-header">
+            <div><p class="eyebrow">AUTHORIZED COMMAND ACCESS</p><h2 id="incident-personnel-title">Manage Personnel / Join Requests</h2></div>
+            <button class="ghost-btn" value="cancel" type="submit" aria-label="Close personnel management">Close</button>
+          </header>
+          <p id="incident-personnel-status" class="incident-personnel-status" role="status" aria-live="polite">Review pending requests for this active incident.</p>
+          <div id="incident-join-request-list" class="incident-join-request-list"></div>
         </form>
       </dialog>
 
@@ -422,13 +439,6 @@
 
                 </section>
 
-                <section class="incident-join-panel panel-card" aria-labelledby="incident-join-title">
-                  <div class="incident-join-heading"><div><p class="eyebrow">MULTI-USER AGENCY WORKFLOW</p><h2 id="incident-join-title">Join This Incident</h2><p>Request access using the incident name, address, and incident number. Approval adds the user to this incident only; it does not change chemical research or other agency incidents.</p></div></div>
-                  <form id="incident-join-form" class="incident-join-form"><label>Your name<input id="incident-join-requester" required autocomplete="name" /></label><label>Incident number<input id="incident-join-number" placeholder="Optional" /></label><button class="ghost-btn" type="submit">Request to Join</button></form>
-                  <p id="incident-join-status" class="planning-tools-status" role="status" aria-live="polite">Incident owner approval is required.</p>
-                  <div id="incident-join-requests" hidden><h3>Pending Join Requests</h3><div id="incident-join-request-list"></div></div>
-                </section>
-
                 <section class="incident-command-weather-bar" id="incident-command-weather-bar" aria-label="Current weather intelligence">
                   <div class="incident-weather-lead"><span class="incident-weather-icon" aria-hidden="true">☀️</span><div><strong>Current Weather</strong><span id="ic-weather-condition">From best available source</span></div></div>
                   <div class="incident-weather-metric"><span class="incident-weather-icon" aria-hidden="true">🌡</span><div><span>Temp</span><strong id="ic-weather-temperature">No Current Data Exists</strong></div></div>
@@ -461,6 +471,7 @@
                   <article class="incident-command-panel incident-command-brief-panel">
                     <h2><span class="incident-command-card-icon incident-command-card-icon-brief" aria-hidden="true"><svg viewBox="0 0 48 48" focusable="false"><rect x="12" y="7" width="24" height="34" rx="3" /><path d="M18 7.5h12v5H18zM18 20h12M18 26h12M18 32h8" /></svg></span><span class="incident-command-panel-title">Incident Brief</span><small class="incident-command-panel-subtitle">Identity, scene context, and commander record</small><span class="incident-command-panel-actions"><button class="incident-command-panel-action" type="button" data-incident-command-action="export-package" aria-label="Print or export incident brief" title="Print or export incident brief"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H5a2 2 0 0 0-2 2v1h18v-1a2 2 0 0 0-2-2M3 10h18v7H3zM7 14h10" /></svg></button></span></h2>
                     <dl id="ic-brief-list" class="incident-command-brief-list"></dl>
+                    <div class="incident-personnel-action-row"><button class="incident-personnel-btn incident-command-panel-action" id="incident-manage-personnel-btn" type="button" data-incident-command-action="manage-personnel" hidden><span>Manage Personnel</span><span class="incident-join-request-badge" id="incident-join-request-badge" hidden aria-label="Pending join requests">0</span></button></div>
                     <div id="ic-chemical-summary" class="incident-command-chemical-summary" aria-live="polite"></div>
                     <details class="incident-command-panel incident-command-operational-details">
                       <summary><strong>Operational Details</strong><span>Detailed information, full guidance, and supporting resources.</span></summary>
@@ -801,6 +812,19 @@
                 </form>
                 <div id="hazard-search-examples" class="chemical-search-examples hazard-search-examples" aria-label="Search examples"></div>
                 <p id="chemical-search-status" class="chemical-search-status" role="status" aria-live="polite"></p>
+                <details id="chemical-reference-library" class="chemical-reference-library">
+                  <summary>Integrated Chemical Intelligence — Browse Library</summary>
+                  <p id="chemical-library-coverage" class="muted" role="status">Loading source coverage…</p>
+                  <form id="chemical-library-form" class="chemical-library-form">
+                    <label>Reference source<select id="chemical-library-source"><option value="master">Chemical Companion</option><option value="niosh">NIOSH Pocket Guide</option><option value="cameo">CAMEO Chemicals</option></select></label>
+                    <label>Search reference<input id="chemical-library-query" type="search" placeholder="Name, synonym or CAS number" /></label>
+                    <button class="primary-btn" type="submit">Browse</button>
+                  </form>
+                  <p id="chemical-library-status" class="muted" role="status" aria-live="polite"></p>
+                  <div id="chemical-library-results" class="chemical-library-results"></div>
+                  <div class="chemical-library-pagination"><button type="button" class="ghost-btn" id="chemical-library-prev" disabled>Previous</button><button type="button" class="ghost-btn" id="chemical-library-next" disabled>Next</button></div>
+                  <article id="chemical-library-reference" class="chemical-library-reference" hidden></article>
+                </details>
               </div>
             </article>
 
@@ -1092,6 +1116,7 @@
                 </label>
                 <div class="plume-location-actions">
                   <button class="plume-map-button secondary" id="use-plume-incident-location-btn" type="button">Use Incident Address</button>
+                  <button class="plume-map-button secondary" id="change-plume-release-location-btn" type="button">Change Release Location</button>
                   <button class="plume-map-button secondary" type="submit">Manual Entry</button>
                 </div>
               </form>
@@ -1138,14 +1163,14 @@
                       <select id="plume-release-type" aria-required="true">
                         <option value="plume">Continuous release</option>
                         <option value="puff">Instantaneous airborne release</option>
-                        <option value="liquid-spill">Liquid spill / pool (ERG isolation)</option>
+                        <option value="liquid-spill">Liquid spill / pool (physical source)</option>
                       </select>
                     </div>
                     <div class="plume-model-field plume-release-quantity-field plume-required-field" id="plume-release-quantity-field">
                       <div class="plume-field-label-row">
                         <label for="plume-release-quantity"><span id="plume-release-quantity-label">Release rate</span> <b>Required</b></label>
                       </div>
-                      <small id="plume-liquid-spill-note" hidden>Liquid inventory is not airborne mass. ERG isolation only; pool evaporation is not calculated.</small>
+                      <small id="plume-liquid-spill-note" hidden>Liquid inventory is a physical source record. Use the ERG Isolation / Protective Action layer separately; pool evaporation and vapor dispersion are not calculated.</small>
                       <small id="plume-liquid-mass-estimate" hidden></small>
                       <div class="plume-quantity-input">
                         <input id="plume-release-quantity" type="number" min="0" step="any" inputmode="decimal" placeholder="Enter value" aria-required="true" required />
@@ -1429,10 +1454,6 @@
 
               <main class="plume-v2-map-column">
                 <article class="plume-v2-map-card">
-                  <button class="plume-map-options-toggle" id="plume-map-options-toggle" type="button" aria-expanded="false" aria-controls="plume-map-controls">
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
-                    <span>Map Options</span>
-                  </button>
                   <div class="plume-v2-map-controls" id="plume-map-controls" role="group" aria-label="Plume map controls">
                       <div class="plume-map-mode-controls" role="group" aria-label="Map mode">
                         <span class="plume-map-control-label">MAP MODE</span>
@@ -2249,8 +2270,8 @@
                 <button class="ghost-btn">Review Sources</button>
               </div>
               <ul class="detail-list">
-                <li><span>CAMEO Chemicals</span><strong>Bundled chemical and reactivity records</strong></li>
-                <li><span>NIOSH Pocket Guide</span><strong>Bundled exposure and physical-property records</strong></li>
+                <li><span>CAMEO Chemicals</span><strong>Official datasheet catalogue with selected government-attributed fields; restricted fields excluded</strong></li>
+                <li><span>NIOSH Pocket Guide</span><strong>Official reference library plus separate operational projection</strong></li>
                 <li><span>ERG 2024</span><strong>Guide and Table 1 response data</strong></li>
                  <li><span>HAZSCOPE plume model</span><strong>Backend threshold isopleths rendered as GIS polygons</strong></li>
                 <li><span>Planning Plume</span><strong>Source-backed AEGL endpoints with ERG fallback</strong></li>
@@ -2273,12 +2294,13 @@
     <script src="guided-response-decision-builder.js"></script>
     <script src="plume-3d-model.js?v=plume3d-v2"></script>
     <script src="incident-report-model.js"></script>
-     <script src="script.js?v=weather-handoff-1"></script>
+     <script src="script.js?v=chemical-library-1"></script>
     <script src="weather-workspace.js?v=7&gold=1"></script>
     <script src="settings-workspace.js?v=2"></script>
     <script src="incident-command.js?v=final-audit-1"></script>
     <script src="command-worksheet.js?v=1&gold=1"></script>
     <script src="hazard-profile.js?v=hazard-radiological-routing-1"></script>
+    <script src="chemical-reference-library.js?v=1"></script>
     <script src="reports.js"></script>
     <script src="chem-compare.js?v=chemcompare-4"></script>
     <script src="monitor-inventory.js"></script>

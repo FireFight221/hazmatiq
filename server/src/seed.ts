@@ -176,7 +176,7 @@ async function seed() {
   // ─── Data sources manifest ────────────────────────────────────────────
   const sources = [
     { key: "erg", edition: "2024", license: "Public Domain (PHMSA)", recordCount: ERG_TABLE_1.length },
-    { key: "cameo", edition: "subset-2025-01", license: "Public Domain (NOAA)", recordCount: ALL_CHEMICALS.length },
+    { key: "cameo", edition: "subset-2025-01", license: "Mixed source provenance; review CAMEO terms before redistribution", recordCount: ALL_CHEMICALS.length },
     npgProjectionSource(),
     // Legacy demo facilities are stored in `facilities`; normalized Tier II
     // records arrive only through the explicit private import flow.
@@ -186,7 +186,7 @@ async function seed() {
   for (const s of sources) {
     await db.insert(schema.dataSources).values(s).onConflictDoUpdate({
       target: schema.dataSources.key,
-      set: { edition: s.edition, recordCount: s.recordCount, updatedAt: sql`(datetime('now'))` },
+      set: { edition: s.edition, license: s.license, recordCount: s.recordCount, updatedAt: sql`(datetime('now'))` },
     });
   }
   console.log(`[seed] data_sources: ${sources.length} upserted`);

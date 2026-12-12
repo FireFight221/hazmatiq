@@ -349,6 +349,90 @@
   }
 }
 
+/* Tactical map controls stay in one compact, always-visible strip. The strip
+   scrolls horizontally on narrow screens so every action remains a button,
+   while the map keeps the remaining vertical space. */
+#plume.view.active .plume-map-options-toggle { display: none !important; }
+#plume.view.active .plume-v2-map-card:not(.map-options-open) .plume-v2-map-controls,
+#plume.view.active .plume-v2-map-card.map-options-open .plume-v2-map-controls {
+  display: flex !important;
+  top: 8px !important;
+  left: 8px !important;
+  right: 8px !important;
+  max-height: 48px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+}
+#plume.view.active .plume-v2-map-controls {
+  position: absolute !important;
+  z-index: 26;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  width: auto !important;
+  height: 48px;
+  min-height: 48px;
+  max-height: 48px;
+  display: flex !important;
+  flex: 0 0 48px;
+  flex-flow: row nowrap !important;
+  align-items: center;
+  gap: 8px !important;
+  margin: 0 !important;
+  padding: 3px 6px !important;
+  box-sizing: border-box;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+#plume.view.active .plume-v2-map-controls > .plume-map-mode-controls,
+#plume.view.active .plume-v2-map-controls > .plume-map-layer-controls,
+#plume.view.active .plume-v2-map-controls > .plume-map-action-controls {
+  display: inline-flex !important;
+  flex: 0 0 auto !important;
+  flex-flow: row nowrap !important;
+  align-items: center !important;
+  gap: 5px !important;
+  min-width: max-content !important;
+  max-width: none !important;
+  min-height: 40px;
+  padding: 0 8px 0 0 !important;
+  border: 0 !important;
+  border-right: 1px solid rgba(185, 209, 223, .32) !important;
+  white-space: nowrap !important;
+}
+#plume.view.active .plume-v2-map-controls > .plume-map-action-controls { border-right: 0 !important; }
+#plume.view.active .plume-v2-map-controls .plume-map-control-label {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: max-content;
+  margin: 0 2px 0 0 !important;
+  font-size: 8px;
+  white-space: nowrap;
+}
+#plume.view.active .plume-v2-map-controls .plume-layer-button {
+  flex: 0 0 auto !important;
+  min-width: max-content !important;
+  min-height: 40px !important;
+  padding: 5px 9px !important;
+  font-size: 11px !important;
+  white-space: nowrap !important;
+}
+#plume.view.active .plume-map-shell { padding-top: 0; }
+#plume.view.active .plume-map-availability,
+#plume.view.active .plume-terrain-status { top: 64px !important; }
+
+@media (min-width: 951px) {
+  #plume.view.active .plume-v2-map-controls {
+    height: 48px;
+    min-height: 48px;
+    max-height: 48px;
+  }
+  #plume.view.active .plume-v2-map-controls .plume-layer-button { min-height: 38px !important; }
+}
+
 /* The restored dashboard cards keep their original four-pixel accent border
    at every supported viewport, including the compact field layout. */
 @media (max-width: 760px) {

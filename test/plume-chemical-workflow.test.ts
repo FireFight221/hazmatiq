@@ -13,7 +13,7 @@ describe("profile-driven plume workflow capabilities", () => {
       vaporPressure: "0.76",
     }));
     expect(result.defaultReleaseType).toBe("liquid-spill");
-    expect(result.releaseTypes).toEqual(["liquid-spill", "erg-isolation", "plume", "puff"]);
+    expect(result.releaseTypes).toEqual(["liquid-spill", "plume", "puff"]);
     expect(result.liquidDensityGcm3).toBe(0.932);
     expect(result.modelCapabilities.gaussian).toBe(true);
   });
@@ -44,7 +44,7 @@ describe("profile-driven plume workflow capabilities", () => {
       molecularWeight: "17.03",
       vaporDensity: "0.59",
     }));
-    expect(result.releaseTypes).toEqual(["erg-isolation", "plume", "puff"]);
+    expect(result.releaseTypes).toEqual(["plume", "puff"]);
     expect(result.defaultReleaseType).toBe("plume");
     expect(result.modelCapabilities.ergIsolation).toBe(true);
     expect(result.modelCapabilities.denseGasScreen).toBe(false);
@@ -68,8 +68,8 @@ describe("profile-driven plume workflow capabilities", () => {
       molecularWeight: "337.4",
       vaporDensity: "11.6",
     }));
-    expect(result.releaseTypes).toEqual(["erg-isolation"]);
-    expect(result.defaultReleaseType).toBe("erg-isolation");
+    expect(result.releaseTypes).toEqual([]);
+    expect(result.defaultReleaseType).toBe("plume");
     expect(result.modelCapabilities.gaussian).toBe(false);
   });
 
@@ -78,7 +78,7 @@ describe("profile-driven plume workflow capabilities", () => {
       header: { name: "Aqueous solution" },
       properties: { physicalState: "Liquid", molecularWeight: "40", liquidDensity: "1.1", vaporPressure: "12", formula: "40% water" },
     });
-    expect(result.releaseTypes).toEqual(["liquid-spill", "erg-isolation"]);
+    expect(result.releaseTypes).toEqual(["liquid-spill"]);
     expect(result.modelCapabilities.gaussian).toBe(false);
     expect(result.mixtureOrSolutionDetected).toBe(true);
     expect(result.limitations.join(" ")).toMatch(/composition/i);

@@ -81,6 +81,11 @@
 .overview-joinable-dialog-list .overview-joinable-row strong { color: #fff; font-size: .95rem; }
 .overview-joinable-dialog-list .overview-joinable-row small { margin-top: 3px; color: #b8cada; font-size: .78rem; }
 .overview-joinable-dialog-list .overview-joinable-row button { min-height: 40px; padding: 8px 11px; white-space: nowrap; }
+.overview-join-request-form { display: grid; gap: 12px; }
+.overview-join-request-form[hidden] { display: none; }
+.overview-join-request-form label { display: grid; gap: 5px; color: #d9e7f2; font-size: .8rem; font-weight: 800; }
+.overview-join-request-form input { min-height: 42px; padding: 9px 11px; border: 1px solid #8ca2b2; border-radius: 7px; background: #f8fafc; color: #0b2033; font-size: 16px; }
+.overview-join-request-summary { padding: 10px 12px; border: 1px solid rgba(216, 178, 74, .55); border-radius: 8px; background: rgba(216, 178, 74, .1); color: #fff; font-weight: 750; line-height: 1.35; }
 
 @media (max-width: 850px) {
   #overview .incident-overview-actions { grid-template-columns: 1fr !important; grid-template-rows: none !important; }
