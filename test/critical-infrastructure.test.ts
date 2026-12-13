@@ -48,6 +48,16 @@ describe("critical infrastructure threat-zone classification", () => {
     expect(result.zones[0].facilities.map(({ id }) => id)).toEqual(["inside"]);
   });
 
+  it("assigns imported Tier II points only to their highest intersecting severity band", () => {
+    const result = classifyFacilitiesByThreatZone([orangeZone, redZone], [
+      facility({ id: "tier2:inside", name: "Imported facility", category: "tier2", longitude: 5, latitude: 5 }),
+      facility({ id: "tier2:outside", name: "Outside", category: "tier2", longitude: 20, latitude: 20 }),
+    ]);
+    expect(result.affectedFacilities.map(item => item.id)).toEqual(["tier2:inside"]);
+    expect(result.zones.find(zone => zone.id === "red")?.facilityCounts.tier2).toBe(1);
+    expect(result.zones.find(zone => zone.id === "orange")?.facilityCounts.tier2).toBe(0);
+  });
+
   it("recognizes hospital and school categories", () => {
     const result = classifyFacilitiesByThreatZone([redZone], [
       facility({ id: "hospital", name: "Hospital", category: "hospital", latitude: 5, longitude: 5 }),
@@ -80,7 +90,7 @@ describe("critical infrastructure threat-zone classification", () => {
     expect(result.status).toBe("available");
     expect(result.affectedFacilities).toEqual([]);
     expect(result.zones[0].facilityCounts).toEqual({
-      residential: 0, business: 0, government: 0, doctor_office: 0, rail_crossing: 0,
+      tier2: 0, residential: 0, business: 0, government: 0, doctor_office: 0, rail_crossing: 0,
       hospital: 0,
       healthcare: 0,
       school: 0,
