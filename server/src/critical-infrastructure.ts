@@ -1,4 +1,5 @@
 export type CriticalFacilityCategory =
+  | "tier2"
   | "residential"
   | "business"
   | "government"
@@ -155,7 +156,7 @@ const FACILITY_SOURCES: FacilitySource[] = [
 ];
 
 const FACILITY_CATEGORIES: CriticalFacilityCategory[] = [
-  "residential", "business", "government", "doctor_office", "rail_crossing",
+  "tier2", "residential", "business", "government", "doctor_office", "rail_crossing",
   "hospital",
   "healthcare",
   "school",
@@ -248,6 +249,7 @@ function preferFacility(current: CriticalFacility, candidate: CriticalFacility):
   // fire-station HIFLD layers. Keep the more operationally specific category
   // so a fire station is not hidden behind a generic healthcare/EMS record.
   const categoryPriority: Record<CriticalFacilityCategory, number> = {
+    tier2: 8,
     residential: 1,
     business: 1,
     government: 2,

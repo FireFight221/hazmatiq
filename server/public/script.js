@@ -14814,9 +14814,9 @@ async function fetchCensusZoneStats(ring) {
     throw new Error(data?.error || 'Census query unavailable');
   }
   return {
-    population: Number.isFinite(Number(data.population)) ? Number(data.population) : null,
-    housing: Number.isFinite(Number(data.housing)) ? Number(data.housing) : null,
-    blocks: Number.isFinite(Number(data.blocks)) ? Number(data.blocks) : null,
+    population: data.population != null && Number.isFinite(Number(data.population)) ? Number(data.population) : null,
+    housing: data.housing != null && Number.isFinite(Number(data.housing)) ? Number(data.housing) : null,
+    blocks: data.blocks != null && Number.isFinite(Number(data.blocks)) ? Number(data.blocks) : null,
   };
 }
 
@@ -14841,8 +14841,8 @@ let threatZoneCensusRequests = {};
 let threatZoneCensusRequestToken = 0;
 
 function formatThreatZonePopulation(population) {
-  return Number.isFinite(Number(population))
-    ? `${Number(population).toLocaleString()} context`
+  return population != null && Number.isFinite(Number(population))
+    ? `${Number(population).toLocaleString()} (2020 intersecting blocks)`
     : 'Population unavailable';
 }
 
@@ -14873,7 +14873,10 @@ function renderThreatZoneImpactDetails() {
     const zone = zones.find((candidate) => Number(candidate.properties?.thresholdLevel) === level);
     const stats = zone ? threatZoneCensusStats[threatZoneKey(zone)] : null;
     const area = zone ? formatThreatZoneArea(threatZoneAreaSquareMeters(zone)) : '—';
-    const population = stats?.status === 'ready'
+    const structureStats = threatIntelligence.zones?.[`aegl${level}`]?.structures;
+    const population = structureStats?.population != null
+      ? `${structureStats.population.toLocaleString()} estimated (mapped buildings; ${structureStats.populationRecords}/${structureStats.total} with estimates)`
+      : stats?.status === 'ready'
       ? formatThreatZonePopulation(stats.result?.population)
       : stats?.status === 'loading'
         ? 'Checking Census…'
@@ -14979,9 +14982,9 @@ function buildThreatIntelligence(lookup, zones, modelRunId) {
       police: Number(rawCounts.critical_facility || 0),
       other: 0,
     };
-    return [threatZoneKey(zone), { ...empty, facilities, facilityCounts }];
+    return [threatZoneKey(zone), { ...empty, facilities, facilityCounts, rawCounts, tier2Count: sourceZone?.tier2Count ?? null, structures: sourceZone?.structures || null }];
   }));
-  const lookupStatus = lookup?.status || 'error';
+  const lookupStatus = lookup?.status === 'error' && sourceZones.some(zone => zone.structures) ? 'stale' : lookup?.status || 'error';
   const totalFacilities = Object.values(records).reduce((sum, zone) => sum + zone.facilities.length, 0);
   return {
     status: lookupStatus === 'error' ? 'error' : totalFacilities ? 'ready' : 'empty',
@@ -15097,7 +15100,7 @@ async function inspectThreatZone(feature) {
     ? (occupancyResult.value || threatIntelligenceLookup())
     : threatIntelligenceLookup();
   const occupancy = facilityZoneSummary(facilityLookup, properties.zoneId);
-  const residentialStructures = null;
+  const residentialStructures = occupancy?.structures?.residential ?? null;
   const nearbyCensusHouseholds = census?.housing ?? null;
   const householdEstimateMethod = residentialStructures !== null
     ? householdEstimateLabels.building
@@ -18192,6 +18195,7 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
 }
 
 function facilityGroupLabel(category) {
+  if (category === 'tier2') return 'Tier II facilities';
   if (category === 'rail_crossing') return 'Road / rail crossings — verify conditions; no closure inferred';
   if (category === 'residential') return 'Residential buildings (not household or occupant counts)';
   if (category === 'business') return 'Businesses / commercial properties';
@@ -18232,16 +18236,14 @@ function renderThreatZoneFacilityDetails(level, zone) {
   if (!['idle', 'loading'].includes(status)) {
     const coverage = document.createElement('li');
     coverage.textContent = 'Mapped targets only; absence from these sources does not establish that a zone is unoccupied. Residential buildings are not household or occupant counts.';
-    list.appendChild(coverage);
-    (threatIntelligence.coverageGaps || []).forEach((gap) => {
-      list.appendChild(Object.assign(document.createElement('li'), { textContent: gap }));
-    });
     const sourceItem = document.createElement('li');
     const sourceDetails = document.createElement('details');
     const sourceSummary = document.createElement('summary');
     const unavailableSources = (threatIntelligence.sourceStatuses || []).filter((source) => source.status === 'unavailable').map((source) => source.label);
-    sourceSummary.textContent = `Target data sources · ${unavailableSources.length ? `unavailable: ${unavailableSources.join(', ')}` : threatIntelligence.lookupStatus === 'stale' ? 'partial / stale coverage — expand for gaps' : status === 'error' ? 'unavailable' : 'expand for coverage'}`;
+    sourceSummary.textContent = `Target data sources · ${unavailableSources.length ? `${unavailableSources.length} unavailable — expand` : threatIntelligence.lookupStatus === 'stale' ? 'partial / stale coverage — expand for gaps' : status === 'error' ? 'unavailable' : 'expand for coverage'}`;
     sourceDetails.appendChild(sourceSummary);
+    sourceDetails.appendChild(Object.assign(document.createElement('p'), { textContent: coverage.textContent }));
+    (threatIntelligence.coverageGaps || []).forEach(gap => sourceDetails.appendChild(Object.assign(document.createElement('p'), { textContent: gap })));
     (threatIntelligence.sourceStatuses || []).forEach((source) => {
       const sourceRow = document.createElement('p');
       sourceRow.textContent = `${source.label}: ${source.status}${source.error ? ` — ${source.error}` : ''}${source.usageNote ? ` · ${source.usageNote}` : ''}`;
@@ -18268,6 +18270,22 @@ function renderThreatZoneFacilityDetails(level, zone) {
     list.appendChild(item);
     return;
   }
+  const structures = zone?.structures;
+  const summary = document.createElement('li');
+  summary.className = 'threat-zone-exposure-summary';
+  summary.textContent = 'Building footprint counts (cumulative within this contour)';
+  const metrics = [
+    ['Residential buildings', structures?.residential],
+    ['Commercial buildings', structures?.commercial],
+    ['Other / unclassified buildings', structures?.other],
+    ['Imported Tier II facility matches (exclusive band)', zone?.tier2Count],
+  ];
+  metrics.forEach(([label, count]) => {
+    const row = document.createElement('p');
+    row.textContent = `${label}: ${count == null ? 'Not available' : Number(count).toLocaleString()}`;
+    summary.appendChild(row);
+  });
+  list.prepend(summary);
   const facilities = zone?.facilities || [];
   if (!facilities.length) {
     const item = document.createElement('li');

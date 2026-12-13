@@ -57,7 +57,8 @@ import { searchStarterHazards } from "../../src/lib/hazard-id/hazardSearch.js";
 import { UNKNOWN_SUBSTANCE_ID, matchesUnknownSubstanceQuery, unknownSubstanceProfile, unknownSubstanceSearchResult } from "../../src/lib/hazard-id/unknownSubstanceProtocol.js";
 import { starterHazardProfile } from "../../src/lib/hazard-id/hazardProfileAdapter.js";
 import type { HazardIdLane } from "../../src/lib/hazard-id/hazardTypes.js";
-import { lookupCriticalInfrastructure, type ThreatZoneFeature } from "./critical-infrastructure.js";
+import { lookupStructures } from "./structure-exposure.js";
+import { lookupCriticalInfrastructure, classifyFacilitiesByThreatZone, type CriticalFacility, type ThreatZoneFeature } from "./critical-infrastructure.js";
 import { findTier2FacilitiesInBounds, TIER2_SOURCE_SYSTEM, validateMapBounds } from "./tier2/importer.js";
 import { tier2ChildCounts } from "./tier2/verify-links.js";
 import { queryFirms } from "./wildfire/firms.js";
@@ -3156,8 +3157,46 @@ app.post("/api/threat-zones/facilities", async (c) => {
     return c.json({ error: "threat-zone polygon geometry is required", status: "error" }, 400);
   }
   try {
-    const result = await lookupCriticalInfrastructure(zones);
-    return c.json(result, result.status === "error" ? 502 : 200);
+    const [result, structures] = await Promise.all([
+      lookupCriticalInfrastructure(zones),
+      Promise.allSettled(zones.map(zone => lookupStructures(zone))),
+    ]);
+    // Tier II follows the existing account restriction; do not return contacts,
+    // inventory quantities, or other private filing fields here.
+    const account = accountForRequest(c);
+    let tier2Available = false;
+    let tier2: CriticalFacility[] = [];
+    if (account && account.plan !== "commander_trial") {
+      try {
+        const rows = await getDb().select().from(schema.tier2Facilities);
+        tier2 = rows.filter(row => row.latitude != null && row.longitude != null
+          && Number.isFinite(row.latitude) && Number.isFinite(row.longitude)
+          && Math.abs(row.latitude) <= 90 && Math.abs(row.longitude) <= 180
+          && !row.deRegistrationDate).map(row => ({
+          id: `tier2:${row.id}`, name: row.facilityName || row.companyName || "Unnamed Tier II facility",
+          category: "tier2", latitude: row.latitude!, longitude: row.longitude!,
+          source: "EMERGENZ imported Tier II", sourceUpdatedAt: row.lastModifiedDate || row.filingYear,
+          retrievedAt: row.importedAt, metadata: { filingYear: row.filingYear, coordinateSource: row.coordinateSource },
+        }));
+        tier2Available = true;
+      } catch { /* Keep external results available when local inventory is unavailable. */ }
+    }
+    const local = classifyFacilitiesByThreatZone(zones, tier2);
+    const enriched = result.zones.map((zone, index) => {
+      const structureResult = structures[index];
+      return { ...zone, structures: structureResult?.status === "fulfilled" ? structureResult.value : null,
+        structureStatus: structureResult?.status === "fulfilled" ? "available" : "unavailable",
+        tier2Count: tier2Available ? local.zones[index].facilities.length : null,
+        facilities: [...zone.facilities, ...local.zones[index].facilities],
+        facilityCounts: { ...zone.facilityCounts, tier2: local.zones[index].facilities.length },
+      };
+    });
+    const partial = result.status !== "available" || structures.some(row => row.status === "rejected") || !tier2Available;
+    const anyAvailable = result.status !== "error" || structures.some(row => row.status === "fulfilled") || tier2Available;
+    return c.json({ ...result, status: anyAvailable ? partial ? "stale" : "available" : "error", zones: enriched,
+      affectedFacilities: [...result.affectedFacilities, ...local.affectedFacilities],
+      coverageGaps: ["Building footprint counts are cumulative within each contour; smaller or unmapped structures may be absent.", "Tier II counts cover only authorized imported records with valid coordinates.", ...result.coverageGaps],
+    }, anyAvailable ? 200 : 502);
   } catch (error) {
     return c.json({
       status: "error",
