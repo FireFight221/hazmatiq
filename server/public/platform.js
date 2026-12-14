@@ -7,7 +7,7 @@
   let serverConnected = null, verifiedAt = null, installCacheError = '';
   const accessReady = new Promise((resolve) => { releaseAccess = resolve; });
   const domReady = document.readyState === 'loading' ? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true })) : Promise.resolve();
-  let bar, status, connectionDot, connectionLabel, warning, signButton, installButton, updateButton, conflictButton, login;
+  let bar, status, connectionDot, connectionLabel, warning, signButton, installButton, updateButton, conflictButton, recoveryButton, urgentRecoveryButton, login;
   let connectionDetail, accountDetail, installDetail, ownerAdminCard, accountCard;
   let checkForUpdate = () => {};
   // App updates: the served page carries its build id; /app-version.json reports
@@ -35,13 +35,28 @@
     status.dataset.connection = connection.state;
     connectionLabel.textContent = connection.label;
     const pending = window.EMERGENZPendingIncidentCount?.() || 0;
-    const blocked = window.EMERGENZBlockedIncidentCount?.() || 0;
+    const recoveries = conflicts.filter((conflict) => conflict.reason === 'not-authorized');
+    const revisions = conflicts.filter((conflict) => conflict.reason !== 'not-authorized');
+    const blocked = Math.max(recoveries.length, window.EMERGENZBlockedIncidentCount?.() || 0);
+    const activeBlocked = window.EMERGENZActiveBlockedIncidentCount?.() || 0;
     const localFailure = /local save failed/i.test(syncText);
-    warning.hidden = !pending && !blocked && !localFailure && !conflicts.length;
-    warning.textContent = localFailure ? 'Local save failed — keep this tab open' : blocked ? `${blocked} local record${blocked === 1 ? '' : 's'} blocked by access — preserved for recovery` : pending ? `${pending} unsynced change${pending === 1 ? '' : 's'}` : 'Sync conflict needs review';
-    warning.dataset.state = localFailure ? 'error' : 'pending';
-    conflictButton.hidden = !conflicts.length;
-    conflictButton.textContent = `Review ${conflicts.length} sync conflict${conflicts.length === 1 ? '' : 's'}`;
+    const recoveryFailure = recoveries.some((conflict) => conflict.recoverySaved === false)
+      || /recovery metadata could not be durably indexed/i.test(syncText);
+    // Historical access denials are parked in Settings. Never hide an active
+    // incident's blocked save, an actual revision conflict, or a storage failure.
+    warning.hidden = !pending && !activeBlocked && !localFailure && !recoveryFailure && !revisions.length;
+    warning.textContent = localFailure ? 'Local save failed — keep this tab open'
+      : recoveryFailure ? 'Recovery save incomplete — export local records'
+      : activeBlocked ? 'Active incident blocked by access — review recovery'
+      : pending ? `${pending} unsynced change${pending === 1 ? '' : 's'}` : 'Sync conflict needs review';
+    warning.dataset.state = localFailure || recoveryFailure ? 'error' : 'pending';
+    conflictButton.hidden = !revisions.length;
+    conflictButton.textContent = `Review ${revisions.length} sync conflict${revisions.length === 1 ? '' : 's'}`;
+    if (urgentRecoveryButton) urgentRecoveryButton.hidden = !(activeBlocked || recoveryFailure);
+    if (recoveryButton) {
+      recoveryButton.hidden = !blocked;
+      recoveryButton.textContent = `Review ${blocked} local recovery record${blocked === 1 ? '' : 's'}`;
+    }
     signButton.hidden = !required;
     signButton.textContent = account ? 'Sign Out' : 'Sign In';
     const installed = Boolean(window.matchMedia('(display-mode: standalone)').matches || navigator.standalone);
@@ -93,7 +108,9 @@
     installDetail = document.createElement('p'); installDetail.id = 'platform-install-detail';
     syncNowButton = document.createElement('button'); syncNowButton.type = 'button'; syncNowButton.id = 'platform-sync-now';
     syncNowButton.addEventListener('click', () => { void syncNow(); });
-    const actions = document.createElement('div'); actions.className = 'settings-actions'; actions.append(syncNowButton, signButton, installButton);
+    recoveryButton = document.createElement('button'); recoveryButton.type = 'button'; recoveryButton.id = 'platform-recovery-records'; recoveryButton.hidden = true;
+    recoveryButton.addEventListener('click', () => openConflictDialog(true));
+    const actions = document.createElement('div'); actions.className = 'settings-actions'; actions.append(syncNowButton, recoveryButton, signButton, installButton);
     const updatesTitle = document.createElement('h3'); updatesTitle.id = 'platform-updates-title'; updatesTitle.textContent = 'App Updates';
     updateDetail = document.createElement('p'); updateDetail.id = 'platform-update-version';
     updateStatusDetail = document.createElement('p'); updateStatusDetail.id = 'platform-update-status'; updateStatusDetail.setAttribute('role', 'status'); updateStatusDetail.setAttribute('aria-live', 'polite');
@@ -249,7 +266,12 @@
     if (countdownTimer) clearInterval(countdownTimer);
     countdownTimer = null; countdownLeft = 0;
   }
-  function blockedByPendingWork() { return (window.EMERGENZPendingIncidentCount?.() || 0) > 0; }
+  function blockedByPendingWork() {
+    return (window.EMERGENZPendingIncidentCount?.() || 0) > 0
+      || Boolean(window.EMERGENZActiveBlockedIncidentCount?.())
+      || /local save failed|recovery metadata could not be durably indexed/i.test(syncText)
+      || conflicts.some((item) => item.reason === 'not-authorized' && item.recoverySaved === false);
+  }
   function applyUpdate() {
     stopCountdown();
     const reload = () => location.reload();
@@ -289,6 +311,55 @@
     if (record.demonstration === true || record.trainingRecord === true) return true;
     return /^(?:new incident|qa(?:\b|[-_ ])|codex(?:\b|[-_ ])|runtime(?:\b|[-_ ])|test(?:\b|[-_ ])|demo(?:\b|[-_ ])|training(?:\b|[-_ ])|preview(?:\b|[-_ ])|disposable(?:\b|[-_ ]))/i.test(String(record.incidentName || '').trim());
   }
+  function openConflictDialog(recoveryMode) {
+    const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog';
+    const heading = document.createElement('h2'); heading.textContent = recoveryMode ? 'Local Incident Recovery' : 'Review Unsynced Changes'; dialog.append(heading);
+    const intro = document.createElement('p'); intro.textContent = recoveryMode ? 'These records are preserved on this device because server access was denied. Export a local copy or retry after authorized access is restored.' : 'These incident records have different local and server revisions. Your local copy remains protected until you choose an action.'; dialog.append(intro);
+    const demonstrationConflicts = conflicts.filter((conflict) => conflict.reason !== 'not-authorized' && isDemonstrationConflict(conflict));
+    if (!recoveryMode && demonstrationConflicts.length > 1) {
+      const bulk = document.createElement('button'); bulk.type = 'button'; bulk.textContent = `Use Server Copy for ${demonstrationConflicts.length} verified demonstration records`;
+      bulk.addEventListener('click', () => {
+        const names = demonstrationConflicts.map(conflictName).join(', ');
+        if (!window.confirm(`Confirm these verified demonstration records are obsolete or duplicates and replace them with the server copies?\n\n${names}`)) return;
+        demonstrationConflicts.forEach((conflict) => resolver?.(conflict, false));
+        dialog.close();
+      });
+      dialog.append(bulk);
+    }
+    for (const conflict of conflicts.filter((item) => (item.reason === 'not-authorized') === recoveryMode)) {
+      const article = document.createElement('article'); const text = document.createElement('p');
+      const title = document.createElement('h3'); title.textContent = conflictName(conflict);
+      const number = document.createElement('p'); number.textContent = `Incident number: ${safeConflictRecord(conflict).incidentNumber || 'Not assigned'}`;
+      const modified = document.createElement('p'); modified.textContent = conflictDate(conflict);
+      text.textContent = conflictExplanation(conflict);
+      article.append(title, number, modified, text);
+      const technical = document.createElement('details'); const technicalSummary = document.createElement('summary'); technicalSummary.textContent = 'Technical sync details';
+      const technicalText = document.createElement('p'); technicalText.textContent = `Conflict type: ${conflict.reason || 'revision mismatch'} · Server revision ${conflictRecord(conflict)._syncRevision ?? 'unknown'}`;
+      technical.append(technicalSummary, technicalText); article.append(technical);
+      if (conflict.reason === 'not-authorized') {
+        const recovery = document.createElement('p'); recovery.textContent = conflict.recoverySaved === false
+          ? 'The complete local record is still present, but the recovery index could not be saved. Export it before clearing site data.'
+          : 'The complete local record is preserved on this device. The server copy is intentionally not shown because this account is not authorized to access it.';
+        article.append(recovery);
+        const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Download Local Copy';
+        exportButton.addEventListener('click', () => resolver?.(conflict, false, 'export')); article.append(exportButton);
+        const retryButton = document.createElement('button'); retryButton.type = 'button'; retryButton.textContent = 'Retry After Access Is Restored';
+        retryButton.addEventListener('click', () => { resolver?.(conflict, false, 'retry'); article.remove(); }); article.append(retryButton);
+        const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Keep Blocked'; later.addEventListener('click', () => article.remove()); article.append(later);
+        dialog.append(article);
+        continue;
+      }
+      for (const [label, keep] of [['Use Server Copy', false], ['Keep My Changes', true]]) {
+        if (keep && ['Deleted', 'Completed'].includes(conflict.server.status)) continue;
+        const button = document.createElement('button'); button.textContent = label;
+        button.addEventListener('click', () => { if (keep && !window.confirm('Replace the server record with this device’s saved version? Review other users’ changes first.')) return; resolver?.(conflict, keep); article.remove(); }); article.append(button);
+      }
+      const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Review Later'; later.addEventListener('click', () => { article.remove(); }); article.append(later);
+      dialog.append(article);
+    }
+    const close = document.createElement('button'); close.textContent = 'Close'; close.addEventListener('click', () => dialog.close()); dialog.append(close);
+    dialog.addEventListener('close', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
+  }
   async function syncNow() {
     if (syncBusy || typeof window.EMERGENZSyncIncidentsNow !== 'function') return { pending: window.EMERGENZPendingIncidentCount?.() || 0, conflicts: conflicts.length };
     syncBusy = true; draw();
@@ -306,9 +377,11 @@
       stopCountdown();
       const result = await syncNow();
       if (/local save failed/i.test(syncText)) { window.alert('This device could not save some changes locally. Keep this tab open until they reach the server, then update.'); return; }
-      if (result.conflicts) { window.alert(`Review ${result.conflicts} sync conflict${result.conflicts === 1 ? '' : 's'} (top bar) before updating.`); return; }
+      const unresolved = Math.max(0, (result.conflicts || 0) - (result.blocked || 0));
+      if (unresolved) { window.alert(`Review ${unresolved} sync conflict${unresolved === 1 ? '' : 's'} (top bar) before updating.`); return; }
+      if (window.EMERGENZActiveBlockedIncidentCount?.() || /recovery metadata could not be durably indexed/i.test(syncText) || conflicts.some((item) => item.reason === 'not-authorized' && item.recoverySaved === false)) { window.alert('Review active incident recovery before updating.'); return; }
       if (result.pending && !window.confirm(`${result.pending} incident change${result.pending === 1 ? ' is' : 's are'} still waiting for the server. They are saved on this device and will keep syncing after the update. Update and reload now?`)) return;
-      if (!result.pending && !window.confirm('All changes are synced. Update and reload now?')) return;
+      if (!result.pending && !window.confirm(result.blocked ? 'Current sync is complete. Local recovery records remain protected in Settings. Update and reload now?' : 'All changes are synced. Update and reload now?')) return;
       applyUpdate(); return;
     }
     if (blockedByPendingWork()) { stopCountdown(); draw(); return; }
@@ -368,6 +441,7 @@
       draw();
     },
     connectionState,
+    refreshStatus: draw,
     conflicts(items, resolve) { conflicts = items; resolver = resolve; draw(); },
   };
   void nativeFetch('/api/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(10000) }).then((r) => { if (!r.ok) throw new Error('Session unavailable'); return r.json(); }).then((data) => {
@@ -391,55 +465,10 @@
     connectionLabel = document.createElement('span'); status.append(connectionDot, connectionLabel);
     warning = document.createElement('span'); warning.className = 'em-platform-warning'; warning.setAttribute('role', 'status'); warning.setAttribute('aria-live', 'polite'); warning.hidden = true;
     conflictButton = document.createElement('button'); conflictButton.type = 'button'; conflictButton.hidden = true;
-    conflictButton.addEventListener('click', () => {
-      const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog';
-      const heading = document.createElement('h2'); heading.textContent = 'Review Unsynced Changes'; dialog.append(heading);
-      const intro = document.createElement('p'); intro.textContent = 'These incident records have different local and server revisions. Your local copy remains protected until you choose an action.'; dialog.append(intro);
-      const demonstrationConflicts = conflicts.filter((conflict) => conflict.reason !== 'not-authorized' && isDemonstrationConflict(conflict));
-      if (demonstrationConflicts.length > 1) {
-        const bulk = document.createElement('button'); bulk.type = 'button'; bulk.textContent = `Use Server Copy for ${demonstrationConflicts.length} verified demonstration records`;
-        bulk.addEventListener('click', () => {
-          const names = demonstrationConflicts.map(conflictName).join(', ');
-          if (!window.confirm(`Confirm these verified demonstration records are obsolete or duplicates and replace them with the server copies?\n\n${names}`)) return;
-          demonstrationConflicts.forEach((conflict) => resolver?.(conflict, false));
-          dialog.close();
-        });
-        dialog.append(bulk);
-      }
-      for (const conflict of conflicts) {
-        const article = document.createElement('article'); const text = document.createElement('p');
-        const title = document.createElement('h3'); title.textContent = conflictName(conflict);
-        const number = document.createElement('p'); number.textContent = `Incident number: ${safeConflictRecord(conflict).incidentNumber || 'Not assigned'}`;
-        const modified = document.createElement('p'); modified.textContent = conflictDate(conflict);
-        text.textContent = conflictExplanation(conflict);
-        article.append(title, number, modified, text);
-        const technical = document.createElement('details'); const technicalSummary = document.createElement('summary'); technicalSummary.textContent = 'Technical sync details';
-        const technicalText = document.createElement('p'); technicalText.textContent = `Conflict type: ${conflict.reason || 'revision mismatch'} · Server revision ${conflictRecord(conflict)._syncRevision ?? 'unknown'}`;
-        technical.append(technicalSummary, technicalText); article.append(technical);
-        if (conflict.reason === 'not-authorized') {
-          const recovery = document.createElement('p'); recovery.textContent = conflict.recoverySaved === false
-            ? 'The complete local record is still present, but the recovery index could not be saved. Export it before clearing site data.'
-            : 'The complete local record is preserved on this device. The server copy is intentionally not shown because this account is not authorized to access it.';
-          article.append(recovery);
-          const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Download Local Copy';
-          exportButton.addEventListener('click', () => resolver?.(conflict, false, 'export')); article.append(exportButton);
-          const retryButton = document.createElement('button'); retryButton.type = 'button'; retryButton.textContent = 'Retry After Access Is Restored';
-          retryButton.addEventListener('click', () => { resolver?.(conflict, false, 'retry'); article.remove(); }); article.append(retryButton);
-          const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Keep Blocked'; later.addEventListener('click', () => article.remove()); article.append(later);
-          dialog.append(article);
-          continue;
-        }
-        for (const [label, keep] of [['Use Server Copy', false], ['Keep My Changes', true]]) {
-          if (keep && ['Deleted', 'Completed'].includes(conflict.server.status)) continue;
-          const button = document.createElement('button'); button.textContent = label;
-          button.addEventListener('click', () => { if (keep && !window.confirm('Replace the server record with this device’s saved version? Review other users’ changes first.')) return; resolver?.(conflict, keep); article.remove(); }); article.append(button);
-        }
-        const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Review Later'; later.addEventListener('click', () => { article.remove(); }); article.append(later);
-        dialog.append(article);
-      }
-      const close = document.createElement('button'); close.textContent = 'Close'; close.addEventListener('click', () => dialog.close()); dialog.append(close);
-      dialog.addEventListener('close', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
-    });
+    conflictButton.addEventListener('click', () => openConflictDialog(false));
+    urgentRecoveryButton = document.createElement('button'); urgentRecoveryButton.type = 'button'; urgentRecoveryButton.hidden = true; urgentRecoveryButton.id = 'platform-urgent-recovery';
+    urgentRecoveryButton.textContent = 'Review Local Recovery';
+    urgentRecoveryButton.addEventListener('click', () => openConflictDialog(true));
     signButton = document.createElement('button'); signButton.type = 'button'; signButton.addEventListener('click', async () => {
       if (!account) return signIn();
       if (!window.confirm('Sign out on this device? Saved incident work remains on this managed device.')) return;
@@ -462,7 +491,7 @@
     postponeButton.setAttribute('aria-label', 'Postpone the automatic update for 30 minutes');
     postponeButton.addEventListener('click', () => { stopCountdown(); updatePostponedUntil = Date.now() + 30 * 60 * 1000; draw(); });
     updateButton.addEventListener('click', () => requestUpdate(true));
-    bar.append(status, warning, conflictButton, updateButton, postponeButton, settingsButton); document.body.prepend(bar); mountSettingsControls();
+    bar.append(status, warning, conflictButton, urgentRecoveryButton, updateButton, postponeButton, settingsButton); document.body.prepend(bar); mountSettingsControls();
     const settingsSupportButton = typeof document.getElementById === 'function' ? document.getElementById('settings-open-support') : null;
     settingsSupportButton?.addEventListener('click', () => openSupportDialog());
     draw();
