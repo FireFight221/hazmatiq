@@ -61,6 +61,7 @@ jobs:
           done
           curl -fsS http://127.0.0.1:4178/health
           node scripts/chemical-reference-browser-smoke.mjs
+          node scripts/recovery-browser-smoke.mjs
       - name: Upload chemical reference QA screenshots
         if: always()
         uses: actions/upload-artifact@v4

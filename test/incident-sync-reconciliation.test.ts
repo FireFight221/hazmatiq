@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { parse } from "acorn";
 
 type Storage = {
   getItem(key: string): string | undefined;
@@ -113,6 +114,37 @@ describe("client authorization safeguards", () => {
     expect(platform).toMatch(/demonstrationConflicts = conflicts\.filter\(\(conflict\) => conflict\.reason !== 'not-authorized'/);
   });
 
+  it("confirms only an identical, authorized server record and retains the recovery backup", () => {
+    const source = parse(script, { ecmaVersion: "latest" });
+    const names = ["incidentSyncComparable", "incidentContentMatches", "reconcileIdenticalBlockedRecord"];
+    const helpers = names.map(name => {
+      const node = source.body.find(n => n.type === "FunctionDeclaration" && n.id?.name === name);
+      if (!node) throw new Error(`Missing ${name}`);
+      return script.slice(node.start, node.end);
+    }).join("\n");
+    const { create, recovery } = fixture();
+    const outbox = create();
+    const store = recovery("recovery");
+    const local = { incidentId: "blocked", incidentName: "Recovery", notes: "local payload" };
+    outbox.block(local.incidentId, { reason: "not-authorized" });
+    store.save(local.incidentId, local);
+    const context = vm.createContext({ incidentOutbox: outbox, incidentRecoveryStore: store, local });
+    vm.runInContext(helpers, context);
+    const tryRemote = (remote: unknown) => {
+      context.remote = remote;
+      return vm.runInContext("reconcileIdenticalBlockedRecord(local, remote)", context);
+    };
+    expect(tryRemote(undefined)).toBe(false);
+    expect(tryRemote({ ...local, notes: "different", _syncRevision: 3 })).toBe(false);
+    expect(outbox.isBlocked(local.incidentId)).toBe(true);
+    store.save(local.incidentId, { ...local, notes: "different recovery backup" });
+    expect(tryRemote({ ...local, _syncRevision: 3 })).toBe(false);
+    expect(outbox.isBlocked(local.incidentId)).toBe(true);
+    store.save(local.incidentId, local);
+    expect(tryRemote({ ...local, _syncRevision: 3 })).toBe(true);
+    expect(outbox.isBlocked(local.incidentId)).toBe(false);
+    expect(store.get(local.incidentId).incident).toEqual(local);
+  });
   it("keeps tenant and membership authorization fail-closed while allowing valid queue entries in the same request", () => {
     expect(server).toContain("authorization: 'tenant'");
     expect(server).toContain("authorization: memberships.length ? 'membership' : 'legacy-ownership'");

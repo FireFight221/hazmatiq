@@ -642,6 +642,7 @@ function renderOverviewIncidentSummary() {
   const resume = document.getElementById('overview-resume-incident-btn');
   if (resume) resume.hidden = !active;
   syncCommandBarContext();
+  window.EMERGENZPlatform?.refreshStatus?.();
 }
 
 function platformCsrfHeader() {
@@ -1892,17 +1893,21 @@ function switchIncidentStorageScope(scope) {
   incidentConflicts = [];
   migrateLegacyIncidentStorage();
   restoreBlockedIncidentConflicts();
+  showIncidentSyncConflicts(incidentConflicts);
   return true;
 }
 function restoreBlockedIncidentConflicts() {
   const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
-  incidentConflicts = incidentOutbox.blocked().map((blocked) => ({
+  const blockedEntries = incidentOutbox.blocked();
+  const blockedIds = new Set(blockedEntries.map((item) => item.id));
+  // Reconstruct durable recovery records without discarding unrelated revision conflicts.
+  incidentConflicts = [...incidentConflicts.filter((item) => item.reason !== 'not-authorized' && !blockedIds.has(item.incidentId)), ...blockedEntries.map((blocked) => ({
     incidentId: blocked.id,
     reason: blocked.reason || 'not-authorized',
     server: blocked.server || { incidentId: blocked.id, status: 'Unavailable' },
     local: incidentRecoveryStore.get(blocked.id)?.incident || localById.get(blocked.id),
     recoverySaved: blocked.recoverySaved !== false,
-  }));
+  }))];
 }
 function syncIncidentStorageScope() {
   const changed = switchIncidentStorageScope(currentIncidentScope());
@@ -1916,6 +1921,11 @@ syncIncidentStorageScope();
 restoreBlockedIncidentConflicts();
 window.EMERGENZPendingIncidentCount = () => incidentOutbox.count();
 window.EMERGENZBlockedIncidentCount = () => incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
+window.EMERGENZActiveBlockedIncidentCount = () => {
+  try { const active = getActiveIncident(); return active && incidentOutbox.isBlocked(active.incidentId) ? 1 : 0; }
+  catch { return window.EMERGENZBlockedIncidentCount(); }
+};
+showIncidentSyncConflicts(incidentConflicts);
 window.EMERGENZExportIncidentRecord = (record) => {
   if (!record || typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') return false;
   const incidentId = String(record.incidentId || 'incident').replace(/[^a-z0-9._-]+/gi, '-');
@@ -2319,6 +2329,18 @@ function incidentContentMatches(left, right) {
   return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
 }
 
+function reconcileIdenticalBlockedRecord(local, remote) {
+  // A read authorized by the server can prove that nothing needs to be sent.
+  // Do not retry, mutate the server, or clear a recovery with different content.
+  const revision = Number(remote?._syncRevision);
+  const saved = incidentRecoveryStore.get(local.incidentId)?.incident;
+  if (!remote || !Number.isInteger(revision) || revision <= 0 || !saved
+    || !incidentContentMatches(local, remote) || !incidentContentMatches(saved, remote)) return false;
+  const pending = incidentOutbox.batch().find((item) => item.id === local.incidentId);
+  incidentOutbox.acknowledge(local.incidentId, pending?.mutation, revision);
+  return true;
+}
+
 function markConfirmedWeatherBriefs(incident) {
   if (!Array.isArray(incident?.weatherBriefs)) return incident;
   const weatherBriefs = incident.weatherBriefs.map((brief) => brief?.deliveryStatus === 'pending-offline' ? { ...brief, deliveryStatus: 'confirmed' } : brief);
@@ -2352,10 +2374,11 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
         continue;
       }
       if (incidentOutbox.isBlocked(local.incidentId)) {
-        // An authorization denial is durable state, not a stale queue entry.
-        // Keep the complete local record visible and wait for an explicit
-        // retry after membership/ownership is corrected.
-        merged.set(local.incidentId, local);
+        // Retain the recovery unless the authorized server response confirms
+        // that both local and recovery copies already match it exactly.
+        if (reconcileIdenticalBlockedRecord(local, remote)) {
+          merged.set(local.incidentId, { ...local, _syncRevision: remote._syncRevision, _syncUpdatedAt: remote._syncUpdatedAt });
+        } else merged.set(local.incidentId, local);
       } else if (incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)) {
         // A legacy queue entry can survive a successful save or a browser
         // restart. If the local payload is already exactly the server payload,
@@ -2389,6 +2412,8 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
     if (remoteActive?.latestCommandWeatherBrief) receiveWeatherBrief(remoteActive.latestCommandWeatherBrief);
     renderIncidentCommandDashboard?.();
     pruneIncidentOutbox();
+    restoreBlockedIncidentConflicts();
+    showIncidentSyncConflicts(incidentConflicts);
     showIncidentSyncStatus(incidentOutbox.count()
       ? `Saved on this device · ${incidentOutbox.count()} pending sync${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length ? ` · ${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length} access-blocked local record${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length === 1 ? '' : 's'} preserved` : ''}`
       : incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length
