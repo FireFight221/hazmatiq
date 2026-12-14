@@ -314,7 +314,19 @@
   function openConflictDialog(recoveryMode) {
     const dialog = document.createElement('dialog'); dialog.className = 'em-platform-dialog';
     const heading = document.createElement('h2'); heading.textContent = recoveryMode ? 'Local Incident Recovery' : 'Review Unsynced Changes'; dialog.append(heading);
-    const intro = document.createElement('p'); intro.textContent = recoveryMode ? 'These records are preserved on this device because server access was denied. Export a local copy or retry after authorized access is restored.' : 'These incident records have different local and server revisions. Your local copy remains protected until you choose an action.'; dialog.append(intro);
+    const intro = document.createElement('p'); intro.textContent = recoveryMode ? 'These entries were set aside after server access was denied. Export available local copies, retry after access is restored, or remove obsolete local recovery records.' : 'These incident records have different local and server revisions. Your local copy remains protected until you choose an action.'; dialog.append(intro);
+    const recoveryScope = window.EMERGENZIncidentRecoveryScope?.();
+    const removable = recoveryMode ? conflicts.filter((item) => item.reason === 'not-authorized' && window.EMERGENZCanDiscardLocalRecovery?.(item.incidentId)) : [];
+    if (removable.length) {
+      const bulk = document.createElement('button'); bulk.type = 'button'; bulk.textContent = `Remove ${removable.length} local recovery record${removable.length === 1 ? '' : 's'}`;
+      bulk.addEventListener('click', () => {
+        if (!window.confirm(`Permanently remove these ${removable.length} local recovery entries and their local incident copies from this device? Export any records you need first. This will not delete server incidents, reference databases, or active incidents.`)) return;
+        const result = window.EMERGENZDiscardLocalRecoveries?.(removable.map((item) => item.incidentId), recoveryScope);
+        if (!result?.removed) { window.alert(result?.reason || 'Unable to remove local recovery records. Reopen the dialog and retry.'); return; }
+        dialog.close();
+      });
+      dialog.append(bulk);
+    }
     const demonstrationConflicts = conflicts.filter((conflict) => conflict.reason !== 'not-authorized' && isDemonstrationConflict(conflict));
     if (!recoveryMode && demonstrationConflicts.length > 1) {
       const bulk = document.createElement('button'); bulk.type = 'button'; bulk.textContent = `Use Server Copy for ${demonstrationConflicts.length} verified demonstration records`;
@@ -337,13 +349,15 @@
       const technicalText = document.createElement('p'); technicalText.textContent = `Conflict type: ${conflict.reason || 'revision mismatch'} · Server revision ${conflictRecord(conflict)._syncRevision ?? 'unknown'}`;
       technical.append(technicalSummary, technicalText); article.append(technical);
       if (conflict.reason === 'not-authorized') {
-        const recovery = document.createElement('p'); recovery.textContent = conflict.recoverySaved === false
+        const recovery = document.createElement('p'); recovery.textContent = !conflict.local ? 'No incident content is available in this account’s local storage. This may be an obsolete recovery entry. Remove it only if no recovery is needed.' : conflict.recoverySaved === false
           ? 'The complete local record is still present, but the recovery index could not be saved. Export it before clearing site data.'
           : 'The complete local record is preserved on this device. The server copy is intentionally not shown because this account is not authorized to access it.';
         article.append(recovery);
         const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Download Local Copy';
+        exportButton.disabled = !conflict.local;
         exportButton.addEventListener('click', () => resolver?.(conflict, false, 'export')); article.append(exportButton);
         const retryButton = document.createElement('button'); retryButton.type = 'button'; retryButton.textContent = 'Retry After Access Is Restored';
+        retryButton.disabled = !conflict.local;
         retryButton.addEventListener('click', () => { resolver?.(conflict, false, 'retry'); article.remove(); }); article.append(retryButton);
         const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Keep Blocked'; later.addEventListener('click', () => article.remove()); article.append(later);
         dialog.append(article);
@@ -505,6 +519,9 @@
     if ('serviceWorker' in navigator && window.isSecureContext) {
       try {
         const registration = await navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' });
+        // Some privacy/test browser configurations resolve registration without a worker.
+        // Browser mode must remain usable without an install cache.
+        if (!registration) throw new Error('Service worker registration unavailable');
         swRegistration = registration;
         const ready = async () => {
           if (!registration.waiting) return;

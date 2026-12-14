@@ -1934,6 +1934,40 @@ window.EMERGENZExportIncidentRecord = (record) => {
   setTimeout(() => URL.revokeObjectURL(url), 0);
   return true;
 };
+// Recovery cleanup is scoped to this signed-in device. It never sends DELETE,
+// changes server membership, or touches chemical/reference data.
+window.EMERGENZIncidentRecoveryScope = () => incidentStorageScope;
+window.EMERGENZCanDiscardLocalRecovery = (id) => incidentOutbox.isBlocked(id) && getActiveIncident()?.incidentId !== id;
+window.EMERGENZDiscardLocalRecoveries = (requestedIds, expectedScope) => {
+  syncIncidentStorageScope();
+  const fail = (reason) => ({ removed: 0, reason });
+  if (expectedScope !== incidentStorageScope) return fail('The signed-in account changed. Reopen recovery and try again.');
+  if (incidentSyncBusy || incidentRestoreBusy) return fail('Synchronization is in progress. Wait a moment and retry.');
+  if (incidentLocalSaveFailed || volatileIncidentRecords) return fail('Some incident changes could not be saved locally. Preserve them before removing recovery records.');
+  const ids = [...new Set(requestedIds)];
+  if (!ids.length || !ids.every((id) => window.EMERGENZCanDiscardLocalRecovery(id))) return fail('The recovery list changed or includes the active incident. Close the active incident and reopen recovery.');
+  const discard = new Set(ids);
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(incidentStorageKey()) || '[]');
+    if (!Array.isArray(raw)) return fail('The local incident store could not be read safely.');
+    // Leave every unrelated record byte-for-byte equivalent; do not enqueue
+    // server changes or write deletion markers. The authorized server copy
+    // may legitimately reappear after a future sign-in or membership change.
+    window.localStorage.setItem(incidentStorageKey(), JSON.stringify(raw.filter((record) => !discard.has(record?.incidentId))));
+    if (discard.has(window.localStorage.getItem(activeIncidentIdStorageKey()))) window.localStorage.removeItem(activeIncidentIdStorageKey());
+  } catch { return fail('The device could not save the cleanup. Retry without clearing site data.'); }
+  if (!incidentRecoveryStore.removeMany(ids)) return fail('The recovery copies could not be removed. Retry the cleanup.');
+  if (!incidentOutbox.discardBlocked(ids)) return fail('The recovery index could not be updated. Retry to remove the remaining entries.');
+  if (!incidentOutbox.blocked().length) incidentRecoverySaveFailed = false;
+  restoreBlockedIncidentConflicts();
+  showIncidentSyncConflicts(incidentConflicts);
+  showIncidentSyncStatus(incidentConflicts.length || incidentOutbox.count()
+    ? 'Local recovery cleanup complete · other changes remain'
+    : 'Local recovery cleanup complete · no pending incident changes');
+  renderIncidentLists();
+  window.dispatchEvent(new CustomEvent('hazmatiq:incident-record-saved'));
+  return { removed: ids.length };
+};
 // Queue entries for incidents that were deleted on this device, or that no
 // longer exist locally, have nothing to send and would otherwise sit in the
 // unsynced count forever (and block app updates). Real records are kept.
@@ -1991,6 +2025,7 @@ function showIncidentSyncConflicts(conflicts) {
         return;
       }
       if (action === 'retry') {
+        if (!readIncidents().some((item) => item.incidentId === incidentId)) return;
         incidentOutbox.retryBlocked(incidentId, Number.isFinite(Number(conflict.server?._syncRevision)) ? Number(conflict.server._syncRevision) : undefined);
         restoreBlockedIncidentConflicts();
         showIncidentSyncConflicts(incidentConflicts.filter((item) => item.incidentId !== incidentId));
