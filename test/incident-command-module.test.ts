@@ -236,7 +236,7 @@ describe('Incident Command operational hub', () => {
     expect(incidentOverrides).toContain('grid-template-columns: 1fr;');
     expect(incidentOverrides).toContain('width: 100%;');
     expect(incidentOverrides).toContain('box-sizing: border-box;');
-    expect(script).toContain("canvas.width >= 900 ? canvas.toDataURL('image/jpeg', 0.86)");
+    expect(script).toContain("canvas.toDataURL('image/jpeg',canvas.width >= 900 ? .86 : .82)");
     expect(incidentOverrides).toContain('background: #fff !important;');
     expect(incidentOverrides).toContain('color: #166534 !important;');
     expect(incidentOverrides).toContain('background: #f1f3f5 !important;');

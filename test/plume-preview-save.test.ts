@@ -18,7 +18,7 @@ describe('Deferred 3D and saved report images', () => {
       acknowledge: vi.fn(),
     };
     const context = {
-      window: { indexedDB: null }, incidentMapSnapshotCache: new Map(), incidentSyncBusy: false, incidentSyncPromise: null, incidentLocalSaveFailed: false,
+      window: { indexedDB: null }, incidentSnapshotKey: (id: string) => 'qa:' + id, incidentMapSnapshotCache: new Map(), incidentSyncBusy: false, incidentSyncPromise: null, incidentLocalSaveFailed: false,
       navigator: { onLine: true }, incidentOutbox, incidentConflicts: [],
       readIncidents: () => [{ incidentId: 'trial', plumeMapImageRef: 'trial' }],
       isIncidentDeletionMarked: () => false, pruneIncidentOutbox: vi.fn(),

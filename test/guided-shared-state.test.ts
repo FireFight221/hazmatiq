@@ -37,6 +37,18 @@ describe('Shared operational plan state', () => {
     expect(app.incident().operationalChecklist).toEqual(oldChecklist);
     expect(app.context.renderIncidentCommandDashboard).toHaveBeenCalledTimes(2);
   });
+  it('preserves the actual completion timestamp when a commander adds a later observation', () => {
+    const app=setup();
+    app.run("persistGuidedResponsePhaseState('mitigation-strategy', {status:'Accomplished', evidence:'Recorded completion'});");
+    const completed=app.run("readGuidedResponsePhaseState(getActiveIncident())['mitigation-strategy'].completedAt");
+    expect(completed).toBeTruthy();
+    app.run("persistGuidedResponsePhaseState('mitigation-strategy', {status:'Accomplished', evidence:'Later observation'});");
+    expect(app.run("readGuidedResponsePhaseState(getActiveIncident())['mitigation-strategy'].completedAt")).toBe(completed);
+    expect(app.run("buildIncidentActionPlan(getActiveIncident()).phases[3].completedAt")).toBe(completed);
+    expect((app.incident().incidentTimeline as Record<string,unknown>[]).filter(e=>e.type==='guided-response-phase' && e.status==='Accomplished')).toHaveLength(1);
+    app.run("persistGuidedResponsePhaseState('mitigation-strategy', {status:'Needs Reassessment'});");
+    expect(app.run("readGuidedResponsePhaseState(getActiveIncident())['mitigation-strategy'].completedAt")).toBeFalsy();
+  });
   it('shares team edits, moves and removals across both pages without duplicate assignments', () => {
     const app = setup();
     app.run("persistIncidentAssignment({assignmentId:'entry-1', phaseId:'zones-resources', personnel:'Entry 1', unit:'HM1', responsibility:'Prepare entry', status:'Confirmed'});");
