@@ -13889,3 +13889,27 @@ body:has(#overview.view.active) .workspace-navigation-drawer.workspace-drawer-ho
   background: #082540 !important;
   border-color: #315d82 !important;
 }
+
+/* Native incident worksheets: consistent readable type, no embedded PDF churn. */
+#ics-form-editor .ics-native-worksheet { margin-top: 16px; border: 1px solid #91a7b6; background: #f2f5f7; color: #132f44; border-radius: 9px; padding: clamp(10px,2vw,22px); }
+#ics-form-editor .ics-native-toolbar { display: grid; grid-template-columns: minmax(0,1fr) minmax(120px,240px) minmax(130px,180px); gap: 12px; align-items: end; }
+#ics-form-editor .ics-native-toolbar h3 { margin: 0 0 4px; color: #152d40; }
+#ics-form-editor .ics-native-toolbar p, #ics-form-editor .ics-field-count { margin: 0; color: #41586a; font-size: .87rem; }
+#ics-form-editor .ics-native-toolbar label { display: grid; gap: 4px; color: #263d4e; font-weight: 700; font-size: .8rem; }
+#ics-form-editor .ics-native-toolbar input, #ics-form-editor .ics-native-toolbar select { background: white; color: #102e43; border: 1px solid #9eafb9; min-width: 0; min-height: 42px; padding: 8px; }
+#ics-form-editor .ics-field-count { padding: 12px 0 0; }
+#ics-form-editor .ics-form-fields { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 12px; }
+#ics-form-editor .ics-form-field { background: #fff; border: 1px solid #c4d0d8; border-radius: 7px; padding: 10px; min-width: 0; grid-column: auto; }
+#ics-form-editor .ics-form-field[hidden] { display: none !important; }
+#ics-form-editor .ics-form-field:has(.ics-field-multiline) { grid-column: 1/-1; }
+#ics-form-editor .ics-field-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
+#ics-form-editor .ics-field-label { color: #193c54; font-size: .84rem; font-weight: 780; overflow-wrap: anywhere; }
+#ics-form-editor .ics-field-source { color: #506575; font-size: .7rem; font-weight: 700; }
+#ics-form-editor .ics-field-source[data-source="automatic"] { color: #236647; }
+#ics-form-editor .ics-field-source[data-source="manual"] { color: #875a08; }
+#ics-form-editor .ics-form-field textarea { width: 100%; min-width: 0; field-sizing: content; min-height: 42px; max-height: none; resize: vertical; background: #f8fbfd; color: #122a3c; font-size: 1rem; line-height: 1.5; padding: 9px; border: 1px solid #99aebd; border-radius: 5px; }
+#ics-form-editor .ics-form-field textarea.ics-field-multiline { min-height: 94px; }
+#ics-form-editor .ics-form-field textarea:disabled { color: #122a3c; background: #eef3f6; }
+#ics-form-editor .ics-form-continuations { margin-top: 16px; padding: 12px; border: 1px solid #a4b6c5; border-radius: 6px; background: #fff; }
+#ics-form-editor .ics-form-continuations p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .95rem; line-height: 1.5; }
+@media (max-width: 720px) { #ics-form-editor .ics-native-toolbar, #ics-form-editor .ics-form-fields { grid-template-columns: minmax(0,1fr); } }

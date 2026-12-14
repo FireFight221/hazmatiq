@@ -1177,7 +1177,7 @@ describe("API routes", () => {
     const body = await response.json() as { fields: Array<{ name: string; value: string; source: string }> };
     expect(body.fields).toContainEqual(expect.objectContaining({
       name: "19 MaterialRow1",
-      value: expect.stringContaining("Ammonia (anhydrous)"),
+      value: "Ammonia (anhydrous)",
       source: "automatic",
     }));
     expect(body.fields).toContainEqual(expect.objectContaining({
@@ -1190,7 +1190,7 @@ describe("API routes", () => {
     expect(body.fields).toContainEqual(expect.objectContaining({ name: "UELRow1", value: "28" }));
   });
 
-  it("states the required protection level ahead of source respirator products on the ICS 208", async () => {
+  it("does not promote incompatible respirator products or unverified decon methods into ICS 208", async () => {
     const incident = {
       incidentId: "incident-208-level",
       incidentName: "Nerve agent release",
@@ -1209,7 +1209,21 @@ describe("API routes", () => {
     const body = await response.json() as { fields: Array<{ name: string; value: string }> };
     const message = body.fields.find((field) => /Safety Message/.test(field.name))?.value ?? "";
     expect(message.split("\n")[0]).toBe("Required protection level: Vapor Protective Level A w/ SCBA");
-    expect(message).toMatch(/Respirator products listed in source \(use only as permitted by the protection level\)/);
+    expect(message).toMatch(/do not substitute air-purifying respirators or cartridges/);
+    expect(message).not.toMatch(/FR-15|3M|Frontline/);
+    expect(message).toContain("No medium selected automatically");
+  });
+
+  it("uses the ammonia-specific safety reference without recommending cartridges or generic product decon", async () => {
+    const incident={incidentId:"ammonia-training",incidentName:"Training",chemicalName:"Ammonia (anhydrous)",casNumber:"7664-41-7",unNumber:"1005",
+      chemicalProfile:{header:{name:"Ammonia (anhydrous)",cas:"7664-41-7",un:"1005"},ppeRecommendation:{displayLabel:"Vapor Protective Level A w/ SCBA"},ppeRespiratory:{respiratorRecommendations:["3M cartridge"],bestMatch:"Product match"},decon:{preferredMethod:"Unverified neutralizer"}}};
+    const result=await app.request("/api/ics-forms/208/prepare",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(incident)});
+    expect(result.status).toBe(200);
+    const body=await result.json() as {fields:Array<{name:string,value:string}>};
+    const msg=body.fields.find(f=>/Safety Message/.test(f.name))?.value || "";
+    expect(msg).toContain("SCBA");
+    expect(msg).toContain("CDC/NIOSH");
+    expect(msg).not.toMatch(/3M|Unverified neutralizer|Product match/);
   });
 
   it("maps Guided Response assignments and history into operational ICS forms", async () => {

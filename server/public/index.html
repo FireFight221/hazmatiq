@@ -16,7 +16,7 @@
     <script src="/preferences.js?v=1"></script>
     <title>EMERGENZ</title>
     <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css" />
-    <link rel="stylesheet" href="styles.css?v=production-sync-1" />
+    <link rel="stylesheet" href="styles.css?v=production-sync-1-ics-native-1" />
     <link rel="stylesheet" href="hero-overrides.css?v=13" />
     <link rel="stylesheet" href="hazard-id-overrides.css?v=3" />
     <link rel="stylesheet" href="global-ui-overrides.css?v=22&gold=1" />
@@ -24,7 +24,7 @@
     <link rel="stylesheet" href="command-worksheet.css?v=1&gold=1" />
     <link rel="stylesheet" href="preplan-overrides.css?v=1" />
     <link rel="stylesheet" href="chemical-intel.css?v=chemical-library-1&gold=1" />
-    <link rel="stylesheet" href="guided-response-overrides.css?v=4&gold=1" />
+    <link rel="stylesheet" href="guided-response-overrides.css?v=5&gold=1" />
     <link rel="stylesheet" href="hazard-profile-page.css?v=radiological-profile-1&gold=1" />
     <link rel="stylesheet" href="page-shell.css?v=2&gold=1" />
     <link rel="stylesheet" href="plume-overrides.css?v=25&canonical-grid=1&gold=1" />
@@ -1081,6 +1081,7 @@
                   <h3 id="guided-command-actions-title">Command Actions</h3>
                   <p id="guided-response-mode-status">Planning Mode — tactical decision records save locally and are not attached to an incident.</p>
                 </div>
+                <div id="guided-chemical-bar-slot" class="guided-chemical-bar-slot"></div>
                 <div class="guided-response-actions" aria-label="Guided response actions">
                   <button class="primary-btn guided-back-btn" id="guided-back-btn" type="button">Open Command Dashboard</button>
                   <button class="ghost-btn" id="guided-open-hazard-btn" type="button">Hazard ID</button>
@@ -2137,14 +2138,22 @@
                   <div class="button-row report-summary-actions">
                     <button class="ghost-btn" id="back-from-ics-form-btn" type="button">Back to Forms</button>
                     <button class="primary-btn" id="edit-ics-form-btn" type="button" hidden>Edit</button>
-                    <button class="primary-btn" id="save-ics-form-btn" type="button">Save Corrections</button>
-                    <button class="ghost-btn" id="download-ics-form-btn" type="button">Open PDF</button>
+                    <button class="primary-btn" id="save-ics-form-btn" type="button">Save Fields</button>
+                    <button class="ghost-btn" id="download-ics-form-btn" type="button">Export / Print PDF</button>
                   </div>
                 </div>
                 <p class="muted" id="ics-form-editor-status" role="status" aria-live="polite"></p>
-                <div class="ics-pdf-actions"><a id="ics-pdf-download" class="ghost-btn" hidden>Download Editable PDF</a><a id="ics-original-download" target="_blank" rel="noopener">Original FEMA form &amp; instructions</a></div>
-                <iframe id="ics-pdf-preview" class="ics-pdf-preview" title="Auto-filled editable ICS worksheet"></iframe>
-                <details id="ics-form-corrections"><summary>Saved Field Corrections (Optional)</summary><p>These changes are saved with the incident. The preview refreshes after saving. PDF viewer edits must be downloaded to retain them.</p><div id="ics-form-fields" class="ics-form-fields"></div></details>
+                <div class="ics-pdf-actions"><a id="ics-pdf-download" class="ghost-btn" hidden>Download generated PDF</a><a id="ics-original-download" target="_blank" rel="noopener">Original fillable form &amp; instructions</a></div>
+                <section id="ics-form-corrections" class="ics-native-worksheet" aria-label="Editable incident worksheet">
+                  <div class="ics-native-toolbar">
+                    <div><h3>Incident worksheet</h3><p>Auto-filled fields update from the incident. Edit any field to save a manual correction.</p></div>
+                    <label>Find a field<input id="ics-field-search" type="search" placeholder="Search field names" /></label>
+                    <label>Show fields<select id="ics-field-filter"><option value="recorded">Recorded fields</option><option value="all">All fields</option></select></label>
+                  </div>
+                  <p id="ics-field-count" class="ics-field-count" role="status"></p>
+                  <div id="ics-form-fields" class="ics-form-fields"></div>
+                  <div id="ics-form-continuations" class="ics-form-continuations" hidden></div>
+                </section>
               </section>
             </div>
           </section>
@@ -2255,7 +2264,7 @@
                 <input type="file" id="settings-import-file" accept="application/json,.json" hidden />
                 <p id="settings-save-status" role="status" aria-live="polite">Preferences saved on this device.</p>
               </section>
-              <section class="settings-card settings-sources-card" aria-labelledby="settings-sources-title"><header><div><p class="eyebrow">Reference Infrastructure</p><h2 id="settings-sources-title">Sources</h2></div><button class="ghost-btn" id="settings-sources-toggle" type="button" aria-expanded="false" aria-controls="settings-sources-panel">Open Sources</button></header><p class="settings-card-intro">Review the authoritative registries that support EMERGENZ operational data. This page reports the source state already available in the application.</p><div id="settings-sources-panel" class="settings-sources-panel" hidden><div class="settings-source-category"><strong>Chemical</strong><span>Chemical Companion Master · NIOSH Pocket Guide · CAMEO Chemicals</span><b data-source-state="verified">Verified / bundled</b></div><div class="settings-source-category"><strong>Medical / Decon</strong><span>CHEMM Patient Care · verified CDC/ATSDR mappings · Chemical Companion medical protocols</span><b data-source-state="verified">Verified / fallback-safe</b></div><div class="settings-source-category"><strong>CBRN / Radiological</strong><span>Curated EMERGENZ CBRN and radiological reference corpus</span><b data-source-state="verified">Curated / offline</b></div><div class="settings-source-category"><strong>Regulatory</strong><span>ERG 2024, AEGL endpoints, and linked regulatory records</span><b data-source-state="review">Review source context</b></div><div class="settings-source-category"><strong>Legacy</strong><span>WISER and retired CHEMM deep links are not presented as active sources</span><b data-source-state="review">Unavailable / do not use</b></div><div class="settings-source-category"><strong>Weather / Mapping</strong><span>Open-Meteo, NWS observations, MapLibre basemaps, and radar providers</span><b data-source-state="available">Live / availability varies</b></div><p class="settings-source-note">Source status is informational. EMERGENZ does not treat an available network response as automatically verified. Owners can review the centralized registry at <code>/api/admin/source-registry</code>.</p></div></section>
+              <section class="settings-card settings-sources-card" aria-labelledby="settings-sources-title"><header><div><p class="eyebrow">Reference Infrastructure</p><h2 id="settings-sources-title">Sources</h2></div><button class="ghost-btn" id="settings-sources-toggle" type="button" aria-expanded="false" aria-controls="settings-sources-panel">Open Sources</button></header><p class="settings-card-intro">Review the authoritative registries that support EMERGENZ operational data. This page reports the source state already available in the application.</p><div id="settings-sources-panel" class="settings-sources-panel" hidden><div class="settings-source-category"><strong>Chemical</strong><span>Chemical Companion Master · NIOSH Pocket Guide · CAMEO Chemicals</span><b data-source-state="verified">Verified / bundled</b></div><div class="settings-source-category"><strong>Medical / Decon</strong><span>CHEMM Patient Care (linked) · ATSDR ammonia/chlorine medical records (archived, curated excerpts) · Chemical Companion imported protocols</span><b data-source-state="review">Partial / curated</b></div><div class="settings-source-category"><strong>Responder framework &amp; agent guides</strong><span>OSHA HAZWOPER (applied readiness framework) · EPA/NRT QRG reference index and selected curated records; not a full database import</span><b data-source-state="review">Framework / partial</b></div><div class="settings-source-category"><strong>CBRN / Radiological</strong><span>Curated EMERGENZ CBRN and radiological reference corpus</span><b data-source-state="verified">Curated / offline</b></div><div class="settings-source-category"><strong>Regulatory</strong><span>ERG 2024, AEGL endpoints, and linked regulatory records</span><b data-source-state="review">Review source context</b></div><div class="settings-source-category"><strong>Legacy</strong><span>WISER and retired CHEMM deep links are not presented as active sources</span><b data-source-state="review">Unavailable / do not use</b></div><div class="settings-source-category"><strong>Weather / Mapping</strong><span>Open-Meteo, NWS observations, MapLibre basemaps, and radar providers</span><b data-source-state="available">Live / availability varies</b></div><p class="settings-source-note">Source status is informational. EMERGENZ does not treat an available network response as automatically verified. Owners can review the centralized registry at <code>/api/admin/source-registry</code>.</p></div></section>
               <section class="settings-card settings-help-card" aria-labelledby="settings-help-title"><header><div><p class="eyebrow">Assistance</p><h2 id="settings-help-title">Help &amp; Support</h2></div><button class="ghost-btn" id="settings-open-support" type="button">Open Help</button></header><p class="settings-card-intro">Submit a secure support request or review your existing requests. Help &amp; Support is not a real-time emergency or dispatch service.</p></section>
             </div>
           </section>
@@ -2294,7 +2303,7 @@
     <script src="guided-response-decision-builder.js?v=phase-plan-1"></script>
     <script src="plume-3d-model.js?v=plume3d-v2"></script>
     <script src="incident-report-model.js"></script>
-     <script src="script.js?v=chemical-library-1-sync-recovery-1-guided-workspace-1"></script>
+     <script src="script.js?v=chemical-library-1-sync-recovery-1-guided-workspace-2-ics-native-1"></script>
     <script src="weather-workspace.js?v=7&gold=1"></script>
     <script src="settings-workspace.js?v=2"></script>
     <script src="incident-command.js?v=final-audit-1"></script>

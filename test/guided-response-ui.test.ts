@@ -330,7 +330,8 @@ describe("Guided Response workflow", () => {
   it("places the critical action bar before the responsive command-flow grid", () => {
     expect(script).toContain("const criticalActionBar = createGuidedCriticalActionBar(guidedResponse)");
     expect(script).toContain("const flow = createGuidedCommandFlow(guidedResponse, {");
-    expect(script).toContain("container.append(chemicalStrip, criticalActionBar, strategyControl, mobileSticky, workspace)");
+    expect(script).toContain("chemicalSlot.append(chemicalStrip)");
+    expect(script).toContain("container.append(criticalActionBar, strategyControl, mobileSticky, workspace)");
     expect(script).toContain("flow.className = 'panel-card guided-command-flow'");
     expect(styles).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
   });

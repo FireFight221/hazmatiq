@@ -30,7 +30,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createIcsTemplate, fillIcsPdf } from './ics-pdf.js';
 import { commandNotesText, formatNoteTimestamp } from './command-notes.js';
-import { recordedIcsValue } from "./ics-prefill.js";
+import { recordedIcsValue, recordedIcsContinuations } from "./ics-prefill.js";
 import { PDFTextField } from "pdf-lib";
 import { getDb } from "./db.js";
 import * as schema from "./schema.js";
@@ -1133,21 +1133,28 @@ function protectionLevelForIcs(incident: Record<string, unknown>, profile: Recor
 
 function chemicalMitigationsForIcs(incident: Record<string, unknown>) {
   const profile = incidentChemicalProfile(incident);
-  const ppe = profileSection(profile, "ppeRespiratory");
-  const decon = profileSection(profile, "decon");
-  const medical = profileSection(profile, "medical");
+  const header = profileSection(profile, "header");
+  const recommendation = profileSection(profile, "ppeRecommendation");
+  const exposure = profileSection(profile, "exposures");
   const level = protectionLevelForIcs(incident, profile);
+  const scba = recommendation.scbaRequired === true || /\bSCBA\b|\bLevel\s+A\b/i.test(level);
+  const ammonia = String(header.cas || incident.casNumber || '') === '7664-41-7'
+    && String(header.un || incident.unNumber || '') === '1005'
+    && /ammonia/i.test(String(header.name || incident.chemicalName || ''));
+  const approvedDecon = textValue(incident.deconPlan || incident.decontaminationPlan).trim();
+  // A source product or method list is NOT an approved equipment or decon plan.
+  // Never promote cartridge recommendations or unrelated imported decon methods.
   return [
-    level && `Required protection level: ${level}`,
-    profileText(ppe.bestMatch) && `PPE best match: ${profileText(ppe.bestMatch)}`,
-    // Source product lists can include air-purifying cartridges; the
-    // protection level above governs whether any APR may be used.
-    profileText(ppe.respiratorRecommendations) && `Respirator products listed in source (use only as permitted by the protection level): ${profileText(ppe.respiratorRecommendations, 450)}`,
-    profileText(decon.preferredMethod) && `Decon: ${profileText(decon.preferredMethod, 350)}`,
-    profileText(decon.patientVictimDecon) && `Patient decon: ${profileText(decon.patientVictimDecon, 500)}`,
-    profileText(decon.runoffContainment) && `Runoff: ${profileText(decon.runoffContainment, 300)}`,
-    profileText(medical.firstAid) && `First aid: ${profileText(medical.firstAid, 450)}`,
-  ].filter(Boolean).join("\n").slice(0, 1800);
+    level ? `Required protection level: ${level}` : 'PPE: Confirm chemical, exposure conditions and protection requirements with Incident Command before entry.',
+    scba ? 'Respiratory protection: SCBA as required; do not substitute air-purifying respirators or cartridges.' : 'Respiratory and suit selection: verify task, measured conditions, compatibility and agency respiratory protection requirements.',
+    profileText(exposure.idlh || header.idlh) ? `IDLH reference: ${profileText(exposure.idlh || header.idlh)}. Not an entry clearance.` : '',
+    'Safety: Confirm zones, monitoring, backup, withdrawal criteria, communications and decon readiness before any authorized task.',
+    approvedDecon ? `Recorded decontamination plan (review applicability): ${approvedDecon}` : ammonia
+      ? 'Decontamination reference (NIOSH ammonia emergency response card): soap and water for contaminated personnel/PPE as applicable to the approved plan. Distinguish personal decon from source control; do not direct water at the spill or leak. Control contaminated runoff.'
+      : 'Decontamination: Confirm an incident-specific personnel, equipment and patient plan with the qualified specialist; verify compatibility and runoff controls. No medium selected automatically.',
+    ammonia ? 'Reference: CDC/NIOSH Emergency Response Safety and Health Database — Ammonia, anhydrous (CDC emergency response card 29750013).' : '',
+    'Incident Command / Safety Officer review required. Do not interpret this draft as authorization to enter or execute a control task.',
+  ].filter(Boolean).join("\n");
 }
 
 function guidedAssignmentsForIcs(incident: Record<string, unknown>) {
@@ -1281,18 +1288,29 @@ function automaticIcsValue(fieldName: string, incident: Record<string, unknown>,
       .filter(Boolean)
       .join(" · ");
   }
-  if (/^containertyperow1$/.test(normalized)) {
-    return incidentContainerSummary(incident, true);
+  if (formId === "208HM") {
+    const header = profileSection(profile, "header");
+    if (normalized === "19materialrow1") return textValue(header.name || incident.chemicalName);
+    if (normalized === "containertyperow1") {
+      const container = textValue(incident.containerType);
+      return container.match(/^MC[- ]?\d{3}(?:\b|$)/i)?.[0] || container;
+    }
+    if (normalized === "qtyrow1") {
+      const quantity = textValue(incident.quantity || incident.amountReleased);
+      const unit = textValue(incident.releaseQuantityUnit || incident.quantityUnit);
+      return quantity ? [quantity,unit || '(unit not recorded)'].join(' ') : '';
+    }
+    if (normalized === "phrow1") return profileText(properties.pH || properties.ph);
+    if (normalized === "comment") return [
+      header.cas || incident.casNumber ? `CAS: ${profileText(header.cas || incident.casNumber)}` : '',
+      header.un || incident.unNumber ? `UN/NA: ${profileText(header.un || incident.unNumber)}` : '',
+      header.ergGuide || incident.ergGuide ? `ERG guide: ${profileText(header.ergGuide || incident.ergGuide)}` : '',
+      header.hazard ? `Hazard class: ${profileText(header.hazard)}` : '',
+      incidentContainerSummary(incident,true),
+    ].filter(Boolean).join(' | ');
   }
-  if (normalized.includes("primarymaterialsorhazards") || /^19materialrow1$/.test(normalized)) {
-    return [
-      chemicalIdentityForIcs(incident),
-      incident.quantity,
-      incidentContainerSummary(incident),
-    ]
-      .map(textValue)
-      .filter(Boolean)
-      .join(" · ");
+  if (normalized.includes("primarymaterialsorhazards")) {
+    return chemicalIdentityForIcs(incident);
   }
   if (normalized.startsWith("5situationsummary")) {
     return [
@@ -3328,7 +3346,7 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
       };
     });
   return c.json({ id: loaded.definition[0], title: loaded.definition[1], pages: loaded.pdf.getPageCount(),
-    format: loaded.definition[0] === "NOTES" ? 'EMERGENZ fillable notes sheet' : 'Original FEMA fillable form', fields });
+    format: loaded.definition[0] === "NOTES" ? 'EMERGENZ notes worksheet' : 'Incident worksheet mapped to original FEMA form', fields, continuations: recordedIcsContinuations(loaded.definition[0],incident) });
 });
 
 app.post("/api/ics-forms/:formId/pdf", async (c) => {

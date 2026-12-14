@@ -2034,7 +2034,7 @@ function isQuotaExceededError(error) {
 const incidentMapSnapshotCache = new Map();
 
 function persistIncidentMapSnapshot(incidentId, imageData) {
-  if (incidentId && imageData) incidentMapSnapshotCache.set(incidentId, imageData);
+  if (incidentId && imageData) incidentMapSnapshotCache.set(incidentSnapshotKey(incidentId), imageData);
   if (!window.indexedDB || !incidentId || !imageData) return false;
   try {
     const request = window.indexedDB.open(incidentSnapshotDbName, 1);
@@ -2056,7 +2056,7 @@ function persistIncidentMapSnapshot(incidentId, imageData) {
 }
 
 function readIncidentMapSnapshot(incidentId) {
-  if (incidentMapSnapshotCache.has(incidentId)) return Promise.resolve(incidentMapSnapshotCache.get(incidentId));
+  if (incidentMapSnapshotCache.has(incidentSnapshotKey(incidentId))) return Promise.resolve(incidentMapSnapshotCache.get(incidentSnapshotKey(incidentId)));
   if (!window.indexedDB || !incidentId) return Promise.resolve('');
   return new Promise((resolve) => {
     try {
@@ -2085,7 +2085,7 @@ function readIncidentMapSnapshot(incidentId) {
 }
 
 function deleteIncidentMapSnapshot(incidentId) {
-  incidentMapSnapshotCache.delete(incidentId);
+  incidentMapSnapshotCache.delete(incidentSnapshotKey(incidentId));
   if (!window.indexedDB || !incidentId) return Promise.resolve(true);
   return new Promise((resolve) => {
     try {
@@ -4125,6 +4125,65 @@ function saveCompletedReportEdits() {
   writeIncidents(incidents); renderIncidentLists(); openIncidentSummary(openIncidentSummaryId);
 }
 
+function reconstructIncidentPlumeMap(incident, workflow, stale = false) {
+  if (!isIncidentPlumeRenderable(workflow,incident)) return '';
+  const data = commandPlumePreviewData({plume:{result:workflow}});
+  const features = data.geometry?.features || [];
+  const valid = c => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]) && Math.abs(c[0])<=180 && Math.abs(c[1])<=90;
+  const polygons = features.flatMap(feature => {
+    const geometry=feature.geometry;
+    const rings=geometry?.type==='Polygon' ? [geometry.coordinates] : geometry?.type==='MultiPolygon' ? geometry.coordinates : [];
+    return rings.filter(poly=>Array.isArray(poly) && poly.length && poly[0].length>=4 && poly.every(ring=>Array.isArray(ring)&&ring.every(valid))).map(poly=>({poly, label:String(feature.properties?.label || 'Saved zone'), color:/^#[0-9a-f]{3,8}$/i.test(feature.properties?.color || '') ? feature.properties.color : '#5c7f8d'}));
+  });
+  if (!polygons.length) return '';
+  // Preserve saved polygons and aspect ratio in a north-up, local projection.
+  // This is explicitly a footprint diagram, not a basemap or new calculation.
+  const rawLocation=workflow.location || workflow.plumeResult?.location || {};
+  const locationRecorded=[rawLocation.longitude,rawLocation.latitude].every(value=>value!==null && value!==undefined && String(value).trim()!=='');
+  const point=locationRecorded && data.location && valid([data.location.longitude,data.location.latitude]) ? [data.location.longitude,data.location.latitude] : null;
+  const coordinates=polygons.flatMap(item=>item.poly.flat());
+  if(point) coordinates.push(point);
+  const middle=coordinates.reduce((sum,c)=>sum+c[1],0)/coordinates.length;
+  const cos=Math.max(.01,Math.cos(middle*Math.PI/180));
+  const xs=coordinates.map(c=>c[0]*cos), ys=coordinates.map(c=>c[1]);
+  const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+  const width=1000,height=580,margin=58,plotTop=90,plotBottom=435;
+  const scale=Math.min((width-2*margin)/Math.max(maxX-minX,1e-8),(plotBottom-plotTop)/Math.max(maxY-minY,1e-8));
+  if(!Number.isFinite(scale)||scale<=0) return '';
+  const project=c=>[width/2+(c[0]*cos-(minX+maxX)/2)*scale,(plotTop+plotBottom)/2-(c[1]-(minY+maxY)/2)*scale];
+  try {
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext('2d'); if(!ctx) return '';
+    ctx.fillStyle='#eff4f5';ctx.fillRect(0,0,width,height);
+    ctx.fillStyle='#122f44';ctx.font='bold 23px sans-serif';ctx.fillText(stale?'HISTORICAL FOOTPRINT — REASSESSMENT REQUIRED':'RECORDED INCIDENT FOOTPRINT',25,35);
+    ctx.font='16px sans-serif';ctx.fillText('North-up saved geometry · no basemap · planning data, not measured conditions',25,62);
+    ctx.strokeStyle='#a4b7c2'; ctx.strokeRect(24,78,952,367);
+    for (const item of polygons) {
+      ctx.beginPath();for(const ring of item.poly){ring.forEach((c,i)=>{const [x,y]=project(c);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.closePath();}
+      ctx.fillStyle=item.color;ctx.globalAlpha=.28;ctx.fill('evenodd');ctx.globalAlpha=1;ctx.strokeStyle=item.color;ctx.lineWidth=2;ctx.stroke();
+    }
+    if(point){const [x,y]=project(point);ctx.fillStyle='#152a3a';ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fill();ctx.fillStyle='#142f42';ctx.font='bold 15px sans-serif';ctx.fillText('Release point',Math.min(x+10,875),Math.max(y-9,100));}
+    ctx.fillStyle='#122f44';ctx.font='bold 17px sans-serif';ctx.fillText('N ↑',910,105);
+    const legend=[...new Map(polygons.map(p=>[p.label,p])).values()];
+    ctx.font='15px sans-serif';legend.slice(0,4).forEach((item,i)=>{ctx.fillStyle=item.color;ctx.fillRect(28+(i%2)*480,464+Math.floor(i/2)*25,15,15);ctx.fillStyle='#122f44';ctx.fillText(item.label.slice(0,56),49+(i%2)*480,477+Math.floor(i/2)*25);});
+    ctx.font='14px sans-serif';ctx.fillStyle='#344e61';ctx.fillText('Saved: '+String(workflow.createdAt||workflow.generatedAt||workflow.plumeResult?.generatedAt||'time not recorded').slice(0,40),28,552);
+    return canvas.toDataURL('image/png');
+  } catch { return ''; }
+}
+async function resolveIncidentReportMap(incident, workflow, { allowStale=false } = {}) {
+  const current=isIncidentPlumeCurrent(workflow,incident);
+  if(!current && !(allowStale && isIncidentPlumeRenderable(workflow,incident))) return '';
+  if(current) {
+    const direct=incident.plumeMapImage;
+    if(typeof direct==='string' && /^data:image\/(?:png|jpeg);base64,/.test(direct)) return direct;
+    if(incident.plumeMapImageRef) {
+      const image=await readIncidentMapSnapshot(incident.plumeMapImageRef);
+      if(typeof image==='string' && /^data:image\/(?:png|jpeg);base64,/.test(image)) return image;
+    }
+  }
+  return reconstructIncidentPlumeMap(incident,workflow,!current);
+}
+
 function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
   const incident = readIncidents().find((item) => item.incidentId === incidentId);
   const summary = document.getElementById('incident-report-summary');
@@ -4163,15 +4222,18 @@ function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
     plumeSection.append(isolation);
   }
   const map = document.createElement('div'); map.className = 'report-brief-map';
-  const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = currentPlume ? 'Map image is not available in this browser.' : 'Plume map will appear here when a current model is saved.';
+  const savedRenderable = isIncidentPlumeRenderable(incident.plumeModelResults,incident) ? incident.plumeModelResults : null;
+  const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = savedRenderable ? 'Loading recorded incident footprint…' : 'Plume map will appear here when a current model is saved.';
   map.append(mapPlaceholder); plumeSection.append(map);
   const showImage = (imageData) => {
     if (openIncidentSummaryId !== incidentId || !map.isConnected || !imageData || !/^data:image\/(?:png|jpeg);base64,/.test(imageData)) return;
     const image = document.createElement('img'); image.alt = 'Recorded incident plume map'; image.src = imageData; map.replaceChildren(image); map.classList.add('has-image');
   };
+  if (savedRenderable) {
+    if (!currentPlume) { const warning=document.createElement('p'); warning.className='report-brief-caption'; warning.textContent='Historical saved footprint — inputs changed; recalculate before using as a current estimate.'; plumeSection.insertBefore(warning,map); }
+    void resolveIncidentReportMap(incident,savedRenderable,{allowStale:true}).then(image => { if(image) showImage(image); else if(map.isConnected) mapPlaceholder.textContent='No saved map image or valid footprint geometry is available for this incident.'; });
+  }
   if (currentPlume) {
-    if (incident.plumeMapImage) showImage(incident.plumeMapImage);
-    else if (incident.plumeMapImageRef) void readIncidentMapSnapshot(incident.plumeMapImageRef).then(showImage);
     const zoneTable = document.createElement('table'); zoneTable.className = 'report-threat-table';
     const caption = document.createElement('caption'); caption.textContent = 'Recorded Threat Zone Data'; zoneTable.append(caption);
     const head = document.createElement('thead'); const row = document.createElement('tr');
@@ -4287,6 +4349,48 @@ function incidentIcsRecord(incident) {
   return { ...incident, clientTimeZone, operationalActionPlan: buildIncidentActionPlan(incident) };
 }
 
+let icsFieldSaveTimer = null;
+function filterIcsWorksheetFields() {
+  const query = (document.getElementById('ics-field-search')?.value || '').trim().toLowerCase();
+  const showAll = document.getElementById('ics-field-filter')?.value === 'all';
+  const labels = [...document.querySelectorAll('#ics-form-fields .ics-form-field')];
+  let shown = 0;
+  labels.forEach(label => {
+    const control = label.querySelector('input, textarea');
+    const recorded = Boolean(control.value.trim() || control.dataset.source === 'manual' || control.dataset.dirty === 'true');
+    label.hidden = query ? !label.dataset.label.toLowerCase().includes(query) : !showAll && !recorded;
+    if (!label.hidden) shown++;
+  });
+  setText('ics-field-count', `${shown} of ${labels.length} fields${!query && !showAll ? ' · Select All fields to add information.' : ''}`);
+}
+function renderIcsContinuationDetails(prepared) {
+  const container = document.getElementById('ics-form-continuations');
+  if (!container) return;
+  const items = Array.isArray(prepared.continuations) ? prepared.continuations : [];
+  const key=JSON.stringify(items);
+  if(container.dataset.continuationKey===key) return;
+  container.dataset.continuationKey=key;
+  container.hidden = !items.length;
+  container.replaceChildren();
+  if (!items.length) return;
+  const head=document.createElement('h3'); head.textContent='Additional recorded activity'; container.append(head);
+  items.forEach(item => { const section=document.createElement('section'); const heading=document.createElement('h4'); heading.textContent=item.label; const detail=document.createElement('p'); detail.textContent=item.value; section.append(heading,detail); container.append(section); });
+}
+function updateIcsFieldSource(control, source) {
+  control.dataset.source = source;
+  const marker = control.closest('label')?.querySelector('.ics-field-source');
+  if (marker) { marker.dataset.source=source; marker.textContent=source === 'automatic' ? 'Incident data' : source === 'manual' ? 'Manual correction' : 'Not recorded'; }
+}
+function scheduleIcsFieldSave(selection) {
+  window.clearTimeout(icsFieldSaveTimer);
+  if (selection.completed) return; // archived edits require explicit Save Fields
+  icsFieldSaveTimer = window.setTimeout(() => {
+    if (openIcsForm === selection && selection.editing) saveOpenIcsForm();
+  }, 750);
+}
+document.getElementById('ics-field-search')?.addEventListener('input',filterIcsWorksheetFields);
+document.getElementById('ics-field-filter')?.addEventListener('change',filterIcsWorksheetFields);
+
 async function openIncidentIcsForm(incidentId, formId) {
   const incident = incidentIcsRecord(readIncidents().find((item) => item.incidentId === incidentId));
   const editor = document.getElementById('ics-form-editor');
@@ -4294,6 +4398,8 @@ async function openIncidentIcsForm(incidentId, formId) {
   const status = document.getElementById('ics-form-editor-status');
   if (!incident || !editor || !fieldsContainer || !status) return;
 
+  if (openIcsForm?.editing) saveOpenIcsForm();
+  window.clearTimeout(icsFieldSaveTimer);
   openIcsForm = { incidentId, formId, completed: incident.status === 'Completed', editing: incident.status !== 'Completed' };
   document.querySelector('.report-tabs').hidden = true;
   ['current', 'previous', 'library'].forEach((name) => {
@@ -4304,12 +4410,17 @@ async function openIncidentIcsForm(incidentId, formId) {
   if (summary) summary.hidden = true;
   editor.hidden = false;
   const selectedForm = openIcsForm;
-  const preview = document.getElementById('ics-pdf-preview');
-  if (preview) preview.removeAttribute('src');
-  const corrections = document.getElementById('ics-form-corrections');
-  if (corrections) corrections.open = false;
+  if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
+  openIcsFormObjectUrl = null;
+  document.getElementById('ics-pdf-download').hidden = true;
+  document.getElementById('ics-field-search').value = '';
+  document.getElementById('ics-field-filter').value = 'recorded';
+  delete document.getElementById('ics-form-continuations').dataset.continuationKey;
+  document.getElementById('ics-form-continuations').replaceChildren();
+  document.getElementById('ics-form-continuations').hidden = true;
   fieldsContainer.replaceChildren();
-  status.textContent = 'Preparing auto-filled worksheet…';
+  status.textContent = 'Preparing incident worksheet…';
+  document.getElementById('download-ics-form-btn').disabled = true;
   document.getElementById('ics-original-download').href = `/api/ics-forms/${encodeURIComponent(formId)}/original`;
   setText('ics-original-download', formId === 'NOTES' ? 'Blank Command Notes sheet' : 'Original FEMA form & instructions');
 
@@ -4329,27 +4440,36 @@ async function openIncidentIcsForm(incidentId, formId) {
     prepared.fields.forEach((field) => {
       const label = document.createElement('label');
       label.className = 'ics-form-field';
-      const caption = document.createElement('span');
-      caption.textContent = formatIcsFieldLabel(field.name);
-      const control = document.createElement(field.multiline ? 'textarea' : 'input');
-      if (!field.multiline) control.type = 'text';
-      else control.rows = 3;
+      label.dataset.label = formatIcsFieldLabel(field.name);
+      const caption = document.createElement('span'); caption.className='ics-field-label'; caption.textContent=label.dataset.label;
+      const marker = document.createElement('small'); marker.className='ics-field-source';
+      const control = document.createElement('textarea');
+      control.rows = field.multiline ? 3 : 1;
+      control.className = field.multiline ? 'ics-field-multiline' : 'ics-field-compact';
       control.name = field.name;
       control.value = field.value || '';
-      control.dataset.source = field.source;
-      control.addEventListener('input', () => { control.dataset.dirty = 'true'; });
-      label.append(caption, control);
+      control.addEventListener('input', () => {
+        control.dataset.dirty = 'true'; updateIcsFieldSource(control,'manual');
+        document.getElementById('ics-pdf-download').hidden = true;
+        status.textContent = selectedForm.completed ? 'Manual correction ready to save.' : 'Saving manual correction…';
+        scheduleIcsFieldSave(selectedForm);
+      });
+      const fieldHeading=document.createElement('div'); fieldHeading.className='ics-field-heading'; fieldHeading.append(caption,marker);
+      label.append(fieldHeading, control);
       fieldsContainer.append(label);
+      updateIcsFieldSource(control,field.source);
     });
+    renderIcsContinuationDetails(prepared);
+    filterIcsWorksheetFields();
     setIcsFormEditing(!openIcsForm.completed);
+    document.getElementById('download-ics-form-btn').disabled = false;
     status.textContent = openIcsForm.completed
-      ? 'Archived with the completed incident. Select Edit to add missing information.'
-      : 'Dashboard data is prefilled. Manual changes are saved with this active incident.';
-    await refreshIcsPdfPreview(incident, selectedForm);
+      ? 'Archived with the incident. Select Edit to add missing information.'
+      : 'Incident data stays linked. Manual corrections autosave; export a readable PDF when needed.';
     editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (error) {
     console.error(error);
-    status.textContent = 'The FEMA form could not be prepared. Please try again.';
+    if(openIcsForm===selectedForm) status.textContent = 'The FEMA form could not be prepared. Please try again.';
   }
 }
 
@@ -4361,11 +4481,9 @@ function saveOpenIcsForm() {
   const incident = incidents[index];
   const existing = incident.icsForms?.[openIcsForm.formId] || { fields: {} };
   const fields = { ...(existing.fields || {}) };
-  document.querySelectorAll('#ics-form-fields input[data-dirty="true"], #ics-form-fields textarea[data-dirty="true"]').forEach((control) => {
-    fields[control.name] = control.value; // An intentionally cleared field must stay blank.
-    delete control.dataset.dirty;
-    control.dataset.source = control.value.trim() ? 'manual' : 'blank';
-  });
+  const dirty = [...document.querySelectorAll('#ics-form-fields [data-dirty="true"]')];
+  if (!dirty.length) return incident;
+  dirty.forEach(control => { fields[control.name] = control.value; });
   const now = new Date().toISOString();
   incidents[index] = {
     ...incident,
@@ -4375,9 +4493,11 @@ function saveOpenIcsForm() {
       [openIcsForm.formId]: { ...existing, fields, updatedAt: now },
     },
   };
-  writeIncidents(incidents);
-  document.getElementById('ics-form-editor-status').textContent = 'Form saved with the incident.';
-  if (openIcsForm.completed) setIcsFormEditing(false);
+  const saved = writeIncidents(incidents);
+  if (saved) dirty.forEach(control=>{delete control.dataset.dirty;updateIcsFieldSource(control,'manual');});
+  document.getElementById('ics-pdf-download').hidden = true;
+  document.getElementById('ics-form-editor-status').textContent = saved ? 'Manual fields saved with this incident.' : 'Local save pending; the incident update is retained for sync. Retry Save Fields.';
+  if (openIcsForm.completed && saved) setIcsFormEditing(false);
   return incidents[index];
 }
 
@@ -4387,8 +4507,8 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   const requestVersion = selection.previewVersion = (selection.previewVersion || 0) + 1;
   const payload = { ...incidentIcsRecord(incident) };
   if (!isIncidentPlumeCurrent(payload.plumeModelResults, payload)) delete payload.plumeMapImage;
-  if (!payload.plumeMapImage && payload.plumeMapImageRef && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
-    payload.plumeMapImage = await readIncidentMapSnapshot(payload.plumeMapImageRef);
+  if (selection.formId === '201' && isIncidentPlumeCurrent(payload.plumeModelResults,payload)) {
+    payload.plumeMapImage = await resolveIncidentReportMap(payload,payload.plumeModelResults);
   }
   // Pre-plan site image is the ICS 201 map/sketch fallback when no current plume map exists.
   if (!payload.plumeMapImage && payload.preplanSiteImageRef) {
@@ -4403,15 +4523,13 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   if (openIcsForm !== selection || requestVersion !== selection.previewVersion) return;
   if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
   openIcsFormObjectUrl = URL.createObjectURL(blob);
-  const preview = document.getElementById('ics-pdf-preview');
-  if (preview) preview.src = `${openIcsFormObjectUrl}#view=FitH`;
   const download = document.getElementById('ics-pdf-download');
   if (download) {
     download.href = openIcsFormObjectUrl;
     download.download = `${incident.incidentName || 'incident'}-ICS-${selection.formId}.pdf`;
     download.hidden = false;
   }
-  if (status) status.textContent = 'Editable ICS worksheet prepared from recorded incident data. Unknown fields remain blank. Download to keep edits made in the PDF viewer; use Saved Field Corrections to save changes in EMERGENZ.';
+  if (status) status.textContent = 'PDF generated from saved incident fields. Continuation pages preserve details that do not fit. Print from the opened PDF or download a copy. Edit and save in the incident worksheet.';
 }
 
 async function openIcsPdf() {
@@ -4433,7 +4551,7 @@ async function openIcsPdf() {
       link.download = `${String(selection.formId).replace(/[^a-z0-9-]/gi, '-')}-${String(incident.incidentName || 'incident').replace(/[^a-z0-9-]/gi, '-')}.pdf`; link.click();
       if (status) status.textContent = 'Editable ICS PDF downloaded.';
     } else if (tab) tab.location.href = openIcsFormObjectUrl;
-    else if (status) status.textContent += ' Your browser blocked a new tab; use the PDF preview or Download Editable PDF.';
+    else if (status) status.textContent += ' Your browser blocked a new tab; use Download generated PDF.';
   } catch (error) {
     tab?.close();
     console.error(error);
@@ -4449,23 +4567,20 @@ async function refreshOpenIcsForm() {
   if (!incident) return;
   setText('ics-form-editor-context', `${incident.incidentName} · ${incident.status === 'Completed' ? 'Completed form' : 'Active incident form'}`);
   selection.completed = incident.status === 'Completed';
-  if (document.querySelector('#ics-form-fields [data-dirty="true"]')) {
-    setText('ics-form-editor-status', 'Incident updated. Save your field corrections to refresh the worksheet.');
-    return;
-  }
+  const revision = selection.refreshVersion = (selection.refreshVersion || 0) + 1;
   try {
     const response = await fetch(`/api/ics-forms/${selection.formId}/prepare`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(incident) });
     if (!response.ok) throw new Error('Form refresh failed');
     const prepared = await response.json();
-    if (openIcsForm !== selection) return;
+    if (openIcsForm !== selection || revision !== selection.refreshVersion) return;
     const values = new Map(prepared.fields.map((field) => [field.name, field]));
     document.querySelectorAll('#ics-form-fields input, #ics-form-fields textarea').forEach((control) => {
       const field = values.get(control.name);
-      if (field && control.dataset.dirty !== 'true') { control.value = field.value || ''; control.dataset.source = field.source; }
+      if (field && control.dataset.dirty !== 'true' && document.activeElement !== control) { if(control.value !== (field.value || '')) { control.value = field.value || ''; document.getElementById('ics-pdf-download').hidden=true; } updateIcsFieldSource(control,field.source); }
     });
-    await refreshIcsPdfPreview(incident, selection);
+    renderIcsContinuationDetails(prepared); filterIcsWorksheetFields();
   } catch {
-    if (openIcsForm === selection) setText('ics-form-editor-status', 'Saved incident retained. PDF refresh unavailable; retry Open PDF when connected.');
+    if (openIcsForm === selection) setText('ics-form-editor-status', 'Saved incident retained. Worksheet refresh unavailable; retry when connected.');
   }
 }
 window.addEventListener('hazmatiq:incident-record-saved', () => {
@@ -4478,8 +4593,9 @@ function closeOpenIcsForm({ returnToSummary = true } = {}) {
   const incidentId = openIcsForm?.incidentId;
   const completed = openIcsForm?.completed;
   window.clearTimeout(icsPreviewRefreshTimer);
+  window.clearTimeout(icsFieldSaveTimer);
+  if (openIcsForm?.editing && !openIcsForm.completed) saveOpenIcsForm();
   document.getElementById('ics-form-editor').hidden = true;
-  document.getElementById('ics-pdf-preview')?.removeAttribute('src');
   if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
   openIcsFormObjectUrl = null;
   openIcsForm = null;
@@ -4703,10 +4819,7 @@ function syncIncidentAddressDownstream() {
     if (field && !field.dataset.dirty) field.value = value;
   });
 
-  document.querySelectorAll('#ics-form-fields input, #ics-form-fields textarea').forEach((field) => {
-    if (field.dataset.dirty || !/(address|location)/i.test(field.name || '')) return;
-    field.value = address;
-  });
+  // Native ICS values are refreshed by the field-specific mapping after incident save.
 }
 
 ['incident-address-input', 'incident-city', 'incident-state', 'incident-zip'].forEach((id) => {
@@ -8681,6 +8794,19 @@ function guidedPlanPlumeForIncident(incident) {
     ? (incident.plumeModelResults?.plumeResult || incident.plumeModelResults) : null;
 }
 
+function historicalGuidedCompletion(incident, phaseId, record) {
+  if (!guidedPhaseIsAccomplished(record)) return null;
+  if (record.completedAt) return {completedAt:record.completedAt,completedBy:record.completedBy || ''};
+  const history = (Array.isArray(incident?.incidentTimeline) ? incident.incidentTimeline : []).filter(event=>event?.type==='guided-response-phase' && event.phaseId===phaseId && event.changedAt && String(event.label||'').endsWith(': '+event.status)).sort((a,b)=>String(a.changedAt).localeCompare(String(b.changedAt)));
+  let status='',completion=null;
+  for (const event of history) {
+    if (event.status===status) continue;
+    status=event.status;
+    completion = /^(?:accomplished|complete|completed)$/i.test(status) ? {completedAt:event.changedAt,completedBy:event.changedBy || ''} : null;
+  }
+  return completion;
+}
+
 function buildIncidentActionPlan(incident, phaseState = readGuidedResponsePhaseState(incident)) {
   const strategy = normalizeOperationalStrategy(incident?.operationalMode);
   const profile = getIncidentChemicalContext(incident)?.profile || {};
@@ -8695,6 +8821,7 @@ function buildIncidentActionPlan(incident, phaseState = readGuidedResponsePhaseS
       objectives: objectiveDetails.map(entry => entry.text), objectiveDetails,
       conditions: phase.conditions, stop: phase.stop, nextTask: phase.nextTask,
       status: guidedGoalStatus(record), evidence: record.evidence || '',
+      ...(historicalGuidedCompletion(incident,phase.id,record) || {}),
     };
   });
   return { strategy: strategy || 'Assessment / Not Selected', phases, updatedAt: new Date().toISOString() };
@@ -8772,14 +8899,26 @@ function persistGuidedResponsePhaseState(phaseId, patch = {}, options = {}) {
   const current = readGuidedResponsePhaseState(incident, chemical);
   const prior = current[phaseId] || {};
   const now = new Date().toISOString();
+  const explicitStatus = Object.prototype.hasOwnProperty.call(patch, 'status');
+  const statusChanged = !options.planOnly && explicitStatus && guidedGoalStatus(prior) !== guidedGoalStatus(patch);
+  const responder = incidentResponderIdentity();
+  const completedNow = statusChanged && guidedPhaseIsAccomplished(patch);
   const nextEntry = options.planOnly ? prior : {
     ...prior,
     ...patch,
     ...(Object.prototype.hasOwnProperty.call(patch, 'status') ? { reassessmentRequired: false, reassessmentReason: '' } : {}),
+    ...(completedNow ? { completedAt: now, completedBy: responder } : statusChanged ? { completedAt: null, completedBy: '' } : {}),
     changedAt: now,
-    changedBy: incidentResponderIdentity(),
+    changedBy: responder,
   };
   const next = { ...current, [phaseId]: nextEntry };
+  const title = guidedPhaseDefinitions.find(phase => phase.id === phaseId)?.title || phaseId;
+  const noteChanged = Object.prototype.hasOwnProperty.call(patch,'evidence') && String(patch.evidence || '') !== String(prior.evidence || '');
+  const phaseEvent = !options.planOnly && (statusChanged || options.actionCheck || noteChanged) ? [{
+    type: statusChanged ? 'guided-response-phase' : options.actionCheck ? 'guided-response-check' : 'guided-response-observation',
+    phaseId, status: guidedGoalStatus(nextEntry), label: statusChanged ? `${title}: ${guidedGoalStatus(nextEntry)}` : options.actionCheck ? `${options.actionCheck.label}: ${options.actionCheck.confirmed ? 'Completed' : 'Reopened'}` : `${title}: Commander observation`,
+    changedAt: now, changedBy: responder, source: 'commander', evidence: nextEntry.evidence || '',
+  }] : [];
   if (incident) {
     const incidents = readIncidents();
     const index = incidents.findIndex((item) => item.incidentId === incident.incidentId);
@@ -8797,10 +8936,7 @@ function persistGuidedResponsePhaseState(phaseId, patch = {}, options = {}) {
         guidedResponseAssignmentHistory: options.assignmentHistoryEntry
           ? [...(Array.isArray(incidents[index].guidedResponseAssignmentHistory) ? incidents[index].guidedResponseAssignmentHistory : []), options.assignmentHistoryEntry]
           : incidents[index].guidedResponseAssignmentHistory,
-        incidentTimeline: [...(Array.isArray(incidents[index].incidentTimeline) ? incidents[index].incidentTimeline : []), ...(options.planOnly ? [] : [{
-          type: 'guided-response-phase', phaseId, status: guidedGoalStatus(nextEntry), label: options.actionCheck ? `${options.actionCheck.label}: ${options.actionCheck.confirmed ? 'Completed' : 'Reopened'}` : `${guidedPhaseDefinitions.find((phase) => phase.id === phaseId)?.title || phaseId}: ${guidedGoalStatus(nextEntry)}`, changedAt: now,
-          changedBy: nextEntry.changedBy, source: 'commander', evidence: nextEntry.evidence || '',
-        }]), ...(options.assignmentHistoryEntry ? [{
+        incidentTimeline: [...(Array.isArray(incidents[index].incidentTimeline) ? incidents[index].incidentTimeline : []), ...phaseEvent, ...(options.assignmentHistoryEntry ? [{
           type: 'guided-response-assignment', phaseId, action: options.assignmentHistoryEntry.action,
           assignmentId: options.assignmentHistoryEntry.assignmentId, changedAt: now,
           changedBy: options.assignmentHistoryEntry.changedBy, source: 'commander',
@@ -9833,12 +9969,18 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   if (phase.id === 'withdraw-decon-rehab') {
     const care = document.createElement('details'); care.className = 'guided-operational-guidance';
     const careHeading = document.createElement('summary'); careHeading.textContent = 'Decontamination & Medical / Rehab Guidance';
-    const deconFacts = (model.decon?.criticalFacts || []).filter((fact) => /initial decon method|water reactivity warning|remove clothing|skin \/ eye flush|runoff control/i.test(fact?.label || ''));
-    const medicalFacts = (model.medical?.criticalFacts || []).filter((fact) => /source-backed treatment|supportive care|treatment status|antidote status|transport priority/i.test(fact?.label || ''));
+    const deconFacts = (model.decon?.criticalFacts || []).filter((fact) => /responder \/ equipment decon|patient decon|water reactivity warning|runoff control/i.test(fact?.label || ''));
+    const medicalFacts = (model.medical?.criticalFacts || []).filter((fact) => /clinical priorities|medical direction|transport \/ rehab/i.test(fact?.label || ''));
     care.append(careHeading, createGuidedPhaseList([
       ...deconFacts.map(guidedCompactPhaseFact),
       ...medicalFacts.map(guidedCompactPhaseFact),
-    ])); body.append(care);
+    ]));
+    const careLinks=document.createElement('div'); careLinks.className='guided-care-references';
+    const records=window.HazMatIQGuidedResponse?.publicCareRecords?.(profile || {}) || {};
+    const links=[...(model.decon?.sources || []),...(records.medical || []),...(records.references || [])];
+    [...new Map(links.filter(r=>/^https:\/\//i.test(r.sourceUrl||'')).map(r=>[r.sourceUrl,r])).values()].forEach(r=>{const a=document.createElement('a');a.href=r.sourceUrl;a.target='_blank';a.rel='noopener noreferrer';a.textContent=r.sourceRecordId || r.title || r.label;careLinks.append(a);});
+    if(careLinks.childNodes.length) care.append(careLinks);
+    body.append(care);
   }
   const references = document.createElement('details'); references.className = 'guided-reference-disclosure';
   const referencesSummary = document.createElement('summary'); referencesSummary.textContent = 'References & Sources';
@@ -9858,6 +10000,7 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   const activity = document.createElement('textarea'); activity.className = 'guided-phase-evidence'; activity.rows = 2; activity.placeholder = 'Optional: record the confirmed action, observation, or evidence.'; activity.value = record.evidence || '';
   activity.setAttribute('aria-label', `Confirmed activity for phase ${phase.number}`);
   const progress = document.createElement('span'); progress.textContent = record.changedAt ? `Last commander update: ${new Date(record.changedAt).toLocaleString()}` : 'No commander confirmation recorded.';
+  if (guidedPhaseIsAccomplished(record) && record.completedAt) progress.textContent = `Accomplished ${new Date(record.completedAt).toLocaleString()} · ${record.completedBy || 'Commander'}`;
   let noteSaveTimer = 0;
   activity.addEventListener('input', () => {
     progress.textContent = 'Saving commander note…';
@@ -10087,6 +10230,8 @@ function renderGuidedResponse() {
   const modeStatus = document.getElementById('guided-response-mode-status');
   if (!container) return;
   container.replaceChildren();
+  const chemicalSlot = document.getElementById('guided-chemical-bar-slot');
+  chemicalSlot?.replaceChildren();
   window.HazMatIQ.guidedResponseDecisionRecord = null;
   if (status) status.textContent = '';
   if (saveRecordButton) { saveRecordButton.disabled = true; saveRecordButton.hidden = true; }
@@ -10274,7 +10419,8 @@ function renderGuidedResponse() {
   const steps = document.createElement('div'); steps.className = 'guided-action-steps';
   steps.append(flow);
   workspace.append(steps, createGuidedIncidentSupport());
-  container.append(chemicalStrip, criticalActionBar, strategyControl, mobileSticky, workspace);
+  if (chemicalSlot) chemicalSlot.append(chemicalStrip); else container.append(chemicalStrip);
+  container.append(criticalActionBar, strategyControl, mobileSticky, workspace);
   renderGuidedIncidentSupport();
 }
 
@@ -18080,6 +18226,7 @@ async function getErgIsolationAvailability() {
 
 async function capturePlumeMapImage() {
   if (!plumeMap) return '';
+  plumeMap.resize?.();
   // Capture after the zone source, incident marker, and fit-to-view camera
   // have painted. This is frame-bounded so remote tiles cannot hold the save
   // indefinitely by preventing MapLibre from reaching idle.
@@ -18103,9 +18250,17 @@ async function capturePlumeMapImage() {
     // contain rather than upscaling/cropping, so a prior narrow snapshot can
     // remain intact while newly saved snapshots retain the full release point
     // and calculated footprint at the map's available pixel density.
-    plumeMap.resize?.();
     const canvas = plumeMap.getCanvas();
-    return canvas.width >= 900 ? canvas.toDataURL('image/jpeg', 0.86) : canvas.toDataURL('image/jpeg', 0.82);
+    if (!canvas.width || !canvas.height) return '';
+    const image = canvas.toDataURL('image/jpeg',canvas.width >= 900 ? .86 : .82);
+    if(image.length<=2000) return '';
+    const sample=document.createElement('canvas'); sample.width=sample.height=16;
+    const context=sample.getContext('2d'); if(!context) return '';
+    context.drawImage(canvas,0,0,16,16);
+    const pixels=context.getImageData(0,0,16,16).data;
+    let min=255,max=0;
+    for(let i=0;i<pixels.length;i+=4){const brightness=(pixels[i]+pixels[i+1]+pixels[i+2])/3;min=Math.min(min,brightness);max=Math.max(max,brightness);}
+    return max-min>=8 ? image : '';
   } catch {
     return '';
   }
@@ -19236,7 +19391,9 @@ function savePlumeResult(command, workflowRecord, mapImage = '') {
     plumeSummary: command,
     plumeModelResults: workflowRecord,
     plumeUpdatedAt: savedAt,
-    ...(mapImage ? { plumeMapImage: mapImage } : {}),
+    plumeMapImage: mapImage || null,
+    plumeMapImageRef: null,
+    plumeMapImageStorage: null,
   };
   try {
     writeIncidents(incidents);
