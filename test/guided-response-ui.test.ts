@@ -126,7 +126,7 @@ describe("Guided Response workflow", () => {
     expect(script).toContain("strategyPhaseDefinition(phase, context.strategy, context)");
     expect(script).toContain("Confirm the hazard, protect the public, and define the defensive perimeter.");
     expect(script).toContain("persistOperationalModeChange(select.value)");
-    expect(script).toContain("createGuidedPhaseList(Array.isArray(record.planObjectives) ? record.planObjectives : guidedObjectiveEntries(phase), noCurrentDataText, true)");
+    expect(script).toContain("objectives.append(objectivesHeading, renderGuidedPlanList(sourcePlan))");
     expect(script).toContain("const guidedObjectiveIds = Object.freeze({");
     expect(script).toContain("function createGuidedReferenceSection(phase, sources, { profile, strategy, gapKeys = new Set() } = {})");
     expect(script).toContain("heading.textContent = 'References & Sources'");
@@ -193,8 +193,8 @@ describe("Guided Response workflow", () => {
     expect(guidedHtml.indexOf('id="guided-open-plume-btn"')).toBeLessThan(guidedHtml.indexOf('id="guided-save-incident-btn"'));
     expect(styles).toContain('#guided-response .guided-phase-card > .guided-phase-summary { background: #e7f5e9; color: #173b2a; }');
     expect(styles).toContain('#guided-response .guided-phase-icon svg { width: 28px; height: 32px; fill: none; stroke: currentColor; stroke-width: 3.2;');
-    expect(script).not.toContain("guided-phase-progress");
-    expect(styles).not.toContain(".guided-phase-progress");
+    expect(script).toContain("guided-phase-progress");
+    expect(styles).toContain(".guided-phase-progress");
     expect(styles).toContain('.guided-command-actions .guided-response-actions #guided-back-btn');
     expect(styles).toContain('background: var(--gold-surface);');
     expect(styles).toContain('.guided-command-actions .guided-response-actions #guided-open-hazard-btn');
@@ -213,8 +213,8 @@ describe("Guided Response workflow", () => {
 
   it("does not render the redundant Source / Technical Detail box", () => {
     expect(script).not.toContain("createGuidedSupportingSection('SOURCE / TECHNICAL DETAIL'");
-    expect(script).toContain("flow.append(heading, notice, grid);");
-    expect(script).toContain("gapKeys: referenceContext.gapKeys || (referenceContext.gapKeys = new Set())");
+    expect(script).toContain("guided-phase-nav");
+    expect(script).toContain("sourcePlan.flatMap(entry => entry.evidence || [])");
   });
 
   it("keeps goal status, commander notes, and actionable next tasks explicit", () => {
@@ -236,7 +236,7 @@ describe("Guided Response workflow", () => {
     expect(script).toContain("editButton.textContent = 'Edit Plan'");
     expect(script).not.toContain("editSummary.textContent = 'Edit Goal / Tasks'");
     expect(script).toContain("conditionsHeading.textContent = phase.id === 'mitigation-strategy' ? 'CRITICAL CONDITIONS / WITHDRAWAL'");
-    expect(script).toContain("phase.id === 'mitigation-strategy' ? 'KNOWN INCIDENT FACTS'");
+    expect(script).toContain("scenarioHeading.textContent = 'Incident facts'");
     expect(styles).toContain('.guided-equipment-selection-grid');
     expect(styles).toContain('.guided-equipment-advanced');
     expect(styles).toContain('.guided-step-four-critical');
@@ -330,7 +330,7 @@ describe("Guided Response workflow", () => {
   it("places the critical action bar before the responsive command-flow grid", () => {
     expect(script).toContain("const criticalActionBar = createGuidedCriticalActionBar(guidedResponse)");
     expect(script).toContain("const flow = createGuidedCommandFlow(guidedResponse, {");
-    expect(script).toContain("container.append(chemicalStrip, criticalActionBar, mobileSticky, workspace)");
+    expect(script).toContain("container.append(chemicalStrip, criticalActionBar, strategyControl, mobileSticky, workspace)");
     expect(script).toContain("flow.className = 'panel-card guided-command-flow'");
     expect(styles).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
   });
@@ -371,16 +371,16 @@ describe("Guided Response workflow", () => {
     expect(styles).toContain('.guided-command-flow-grid { grid-template-columns: 1fr; }');
   });
 
-  it("puts Goal Status after notes and keeps it out of the green Next Decision block", () => {
+  it("puts Goal Status and save at the top of the selected phase, outside Next Decision", () => {
     const card = script.slice(script.indexOf("function createGuidedPhaseCard"), script.indexOf("// Legacy source-contract markers"));
     expect(card).toContain("decisionGrid.append(nextDecision);");
     expect(card).not.toContain("decisionGrid.append(goalStatus, nextDecision)");
     expect(card).toContain("goalStatusNote.textContent = 'Shared with the Command Dashboard.'");
-    expect(card).toContain("footer.append(notesHeading, activity, progress, goalStatus, action)");
+    expect(card).toContain("saveBar.append(goalStatus, action)");
     expect(styles).toContain("background: #fff3f2;");
     expect(styles).toContain("border-left: 5px solid #b42318;");
-    expect(styles).toContain(".guided-phase-footer .guided-goal-status,");
-    expect(styles).toContain(".guided-phase-footer .primary-btn { grid-column: 1 / -1; }");
+    expect(styles).toContain(".guided-phase-savebar");
+    expect(card).toContain("body.prepend(saveBar)");
   });
 
   it("consolidates decontamination and medical source notes into one phase reference section", () => {
@@ -391,8 +391,8 @@ describe("Guided Response workflow", () => {
     expect(card).toContain("const deconFacts = (model.decon?.criticalFacts || []).filter");
     expect(card).toContain("const medicalFacts = (model.medical?.criticalFacts || []).filter");
     expect(card).toContain("model.decon?.sources || []), ...(model.medical?.sources || [])");
-    expect(card).toContain("createGuidedReferenceSection(phase, phaseSources");
-    expect(script).toContain("gapKeys: referenceContext.gapKeys || (referenceContext.gapKeys = new Set())");
+    expect(card).toContain("references.append(referencesSummary, sourceInventory)");
+    expect(script).toContain("sourcePlan.flatMap(entry => entry.evidence || [])");
   });
 
   it("prioritizes a source-backed SCBA decision and omits manufacturer lists", () => {
