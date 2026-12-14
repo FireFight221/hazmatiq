@@ -47,6 +47,19 @@
         state.pending[id] = { mutation: global.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, base: state.versions[id] };
         return persist();
       },
+      // Explicit local discard only: never generates a server deletion.
+      discardBlocked(ids) {
+        if (!ids.every((id) => Object.hasOwn(state.blocked, id))) return false;
+        const previous = state;
+        state = { ...state };
+        for (const field of ['pending', 'versions', 'resolved', 'blocked']) {
+          state[field] = Object.assign(Object.create(null), previous[field]);
+          ids.forEach((id) => { delete state[field][id]; });
+        }
+        if (persist()) return true;
+        state = previous;
+        return false;
+      },
       wasResolved(id, revision, fingerprint) {
         const resolution = state.resolved[id];
         return Boolean(resolution && resolution.revision === revision && (!fingerprint || resolution.fingerprint === fingerprint));
@@ -81,6 +94,14 @@
         if (!id || !record || typeof record !== 'object') return false;
         records[id] = { incident: record, ...details, savedAt: new Date().toISOString() };
         return persist();
+      },
+      removeMany(ids) {
+        const previous = records;
+        records = Object.assign(Object.create(null), previous);
+        ids.forEach((id) => { delete records[id]; });
+        if (persist()) return true;
+        records = previous;
+        return false;
       },
       get(id) { return records[id] || null; },
       all() { return Object.entries(records).map(([id, value]) => ({ id, ...value })); },

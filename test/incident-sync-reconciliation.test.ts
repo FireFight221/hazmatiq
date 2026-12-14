@@ -45,6 +45,48 @@ describe("incident authorization reconciliation", () => {
     expect(recovery.get("legacy-1").incident).toEqual(expect.objectContaining({ incidentName: "Wade local incident 1" }));
   });
 
+  it("explicitly discards only selected scoped recovery entries and prevents legacy resurrection", () => {
+    const storage = new MapStorage();
+    const first = fixture(storage);
+    const legacy = first.create("legacy");
+    legacy.block("orphan");
+    legacy.block("disposable");
+    const tracker = first.create(undefined, "legacy");
+    const other = first.create("emergenz.incident-outbox.v3:org:other-user");
+    other.block("disposable");
+    tracker.enqueue("valid");
+    const recovery = first.recovery("recovery:wade");
+    recovery.save("disposable", { incidentId: "disposable" });
+    recovery.save("unrelated", { incidentId: "unrelated" });
+    expect(tracker.discardBlocked(["valid"])).toBe(false);
+    expect(recovery.removeMany(["orphan", "disposable"])).toBe(true);
+    expect(tracker.discardBlocked(["orphan", "disposable"])).toBe(true);
+    const reloaded = fixture(storage).create(undefined, "legacy");
+    expect(reloaded.blocked()).toEqual([]);
+    expect(reloaded.batch().map((item: { id: string }) => item.id)).toEqual(["valid"]);
+    expect(first.recovery("recovery:wade").all().map((item: { id: string }) => item.id)).toEqual(["unrelated"]);
+    expect(other.blocked()).toHaveLength(1);
+  });
+
+  it("retains the recovery index and copies in memory if local persistence fails", () => {
+    const data = new MapStorage();
+    let fail = false;
+    const storage: Storage = {
+      getItem: key => data.getItem(key),
+      setItem: (key, value) => { if (fail) throw new Error("storage unavailable"); data.setItem(key, value); },
+    };
+    const { create, recovery: makeRecovery } = fixture(storage);
+    const tracker = create();
+    const recovery = makeRecovery("recovery");
+    tracker.block("blocked");
+    recovery.save("blocked", { incidentId: "blocked" });
+    fail = true;
+    expect(tracker.discardBlocked(["blocked"])).toBe(false);
+    expect(recovery.removeMany(["blocked"])).toBe(false);
+    expect(tracker.isBlocked("blocked")).toBe(true);
+    expect(recovery.get("blocked").incident.incidentId).toBe("blocked");
+  });
+
   it("does not retry blocked records on repeated sync or reload, while an independent valid record remains sendable", () => {
     const storage = new MapStorage();
     const first = fixture(storage).create();
