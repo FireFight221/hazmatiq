@@ -519,6 +519,9 @@
     if ('serviceWorker' in navigator && window.isSecureContext) {
       try {
         const registration = await navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' });
+        // Some privacy/test browser configurations resolve registration without a worker.
+        // Browser mode must remain usable without an install cache.
+        if (!registration) throw new Error('Service worker registration unavailable');
         swRegistration = registration;
         const ready = async () => {
           if (!registration.waiting) return;
