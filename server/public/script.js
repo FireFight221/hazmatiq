@@ -2074,7 +2074,8 @@ function readIncidentMapSnapshot(incidentId) {
 }
 
 function deleteIncidentMapSnapshot(incidentId) {
-  incidentMapSnapshotCache.delete(incidentId);
+  const keys = [incidentId, `incident-map-${incidentId}`, `preplan-site-${incidentId}`];
+  keys.forEach((key) => incidentMapSnapshotCache.delete(key));
   if (!window.indexedDB || !incidentId) return Promise.resolve(true);
   return new Promise((resolve) => {
     try {
@@ -2085,7 +2086,7 @@ function deleteIncidentMapSnapshot(incidentId) {
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction(incidentSnapshotStoreName, 'readwrite');
-        transaction.objectStore(incidentSnapshotStoreName).delete(incidentSnapshotKey(incidentId));
+        keys.forEach((key) => transaction.objectStore(incidentSnapshotStoreName).delete(incidentSnapshotKey(key)));
         transaction.oncomplete = () => { database.close(); resolve(true); };
         transaction.onerror = () => { database.close(); resolve(false); };
         transaction.onabort = () => { database.close(); resolve(false); };
@@ -2132,14 +2133,20 @@ function isIncidentDeletionMarked(incidentId) {
 }
 
 function compactIncidentForLocalStorage(incident) {
-  if (!incident || typeof incident !== 'object' || typeof incident.plumeMapImage !== 'string' || !incident.plumeMapImage) return incident;
-  if (!persistIncidentMapSnapshot(incident.incidentId, incident.plumeMapImage)) return incident;
-  const { plumeMapImage, ...compact } = incident;
-  return {
-    ...compact,
-    plumeMapImageRef: incident.incidentId,
-    plumeMapImageStorage: 'indexeddb',
-  };
+  if (!incident || typeof incident !== 'object') return incident;
+  const compact = { ...incident };
+  const snapshots = [
+    ['plumeMapImage', 'plumeMapImageRef', 'plumeMapImageStorage', incident.incidentId],
+    ['incidentMapImage', 'incidentMapImageRef', 'incidentMapImageStorage', `incident-map-${incident.incidentId}`],
+  ];
+  snapshots.forEach(([imageKey, refKey, storageKey, snapshotKey]) => {
+    if (typeof compact[imageKey] !== 'string' || !compact[imageKey]) return;
+    if (!persistIncidentMapSnapshot(snapshotKey, compact[imageKey])) return;
+    delete compact[imageKey];
+    compact[refKey] = snapshotKey;
+    compact[storageKey] = 'indexeddb';
+  });
+  return compact;
 }
 
 // Audit H1 repair: records saved before the chemical-replacement fix can name
@@ -2244,7 +2251,8 @@ async function syncIncidentsToBackend() {
       const incidents = await Promise.all(batch.filter((item) => local.has(item.id)).map(async (item) => {
         const incident = local.get(item.id);
         const image = !incident.plumeMapImage && incident.plumeMapImageRef ? await readIncidentMapSnapshot(incident.plumeMapImageRef) : '';
-        return { ...incident, ...(image ? { plumeMapImage: image } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
+        const incidentMapImage = !incident.incidentMapImage && incident.incidentMapImageRef ? await readIncidentMapSnapshot(incident.incidentMapImageRef) : '';
+        return { ...incident, ...(image ? { plumeMapImage: image } : {}), ...(incidentMapImage ? { incidentMapImage } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
       }));
       const response = await fetch('/api/incidents', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2772,6 +2780,11 @@ function invalidateIncidentChemicalOutputs(incident, previousIdentity, changedAt
     plumeMapImage: null,
     plumeMapImageRef: null,
     plumeMapImageStorage: null,
+    incidentMapImage: null,
+    incidentMapImageRef: null,
+    incidentMapImageStorage: null,
+    incidentMapImageSource: null,
+    incidentMapImageUpdatedAt: null,
     guidedResponseTacticalRecord: null,
     guidedResponsePhaseState: {},
     reassessmentFlags: [...(Array.isArray(incident.reassessmentFlags) ? incident.reassessmentFlags : []), {
@@ -3103,6 +3116,7 @@ function buildIncidentCommandViewModel() {
   const plume = isIncidentPlumeCurrent(incidentPlumeCandidate, incident) ? incidentPlumeCandidate : null;
   const plumeRequiresRecalculation = Boolean(incidentPlumeCandidate && !plume);
   const hasSavedPlumeImage = Boolean(plume && (incident.plumeMapImage || incident.plumeMapImageRef));
+  const hasSavedIncidentMap = Boolean(incident.incidentMapImage || incident.incidentMapImageRef || hasSavedPlumeImage);
   const plumeStatus = plume
     ? incident.plumeUpdatedAt ? `Plotted · ${new Date(incident.plumeUpdatedAt).toLocaleString()}` : 'Plotted'
     : plumeRequiresRecalculation ? 'PLUME REQUIRES RECALCULATION' : noCurrentDataText;
@@ -3209,6 +3223,8 @@ function buildIncidentCommandViewModel() {
     deconTeamPpe: deconSummary,
     medicalConcerns: medicalSummary,
     plumeStatus,
+    hasSavedPlumeImage,
+    hasSavedIncidentMap,
     weatherSnapshot: incidentCommandValue(weather, location ? 'Location available; live weather not loaded' : 'Location needed for live weather'),
     monitoringStatus: monitoring.summary,
     keyTacticalNotes: incidentCommandValue(incident.notes || notes.at(-1)?.text, 'No tactical notes entered'),
@@ -4151,13 +4167,18 @@ function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
     plumeSection.append(isolation);
   }
   const map = document.createElement('div'); map.className = 'report-brief-map';
-  const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = currentPlume ? 'Map image is not available in this browser.' : 'Plume map will appear here when a current model is saved.';
+  const hasIncidentMap = Boolean(incident.incidentMapImage || incident.incidentMapImageRef || (currentPlume && (incident.plumeMapImage || incident.plumeMapImageRef)));
+  const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = hasIncidentMap
+    ? 'Map image is not available in this browser.'
+    : 'Satellite incident map will appear here after opening Plume Model or Live Map.';
   map.append(mapPlaceholder); plumeSection.append(map);
   const showImage = (imageData) => {
     if (openIncidentSummaryId !== incidentId || !map.isConnected || !imageData || !/^data:image\/(?:png|jpeg);base64,/.test(imageData)) return;
-    const image = document.createElement('img'); image.alt = 'Recorded incident plume map'; image.src = imageData; map.replaceChildren(image); map.classList.add('has-image');
+    const image = document.createElement('img'); image.alt = 'Recorded incident satellite map with plume overlay when available'; image.src = imageData; map.replaceChildren(image); map.classList.add('has-image');
   };
-  if (currentPlume) {
+  if (incident.incidentMapImage) showImage(incident.incidentMapImage);
+  else if (incident.incidentMapImageRef) void readIncidentMapSnapshot(incident.incidentMapImageRef).then(showImage);
+  else if (currentPlume) {
     if (incident.plumeMapImage) showImage(incident.plumeMapImage);
     else if (incident.plumeMapImageRef) void readIncidentMapSnapshot(incident.plumeMapImageRef).then(showImage);
     const zoneTable = document.createElement('table'); zoneTable.className = 'report-threat-table';
@@ -4405,6 +4426,15 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   if (!payload.plumeMapImage && payload.plumeMapImageRef && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
     payload.plumeMapImage = await readIncidentMapSnapshot(payload.plumeMapImageRef);
   }
+  if (!payload.incidentMapImage && payload.incidentMapImageRef) {
+    payload.incidentMapImage = await readIncidentMapSnapshot(payload.incidentMapImageRef);
+  }
+  // Legacy records may have a current plume snapshot but no separate incident
+  // map snapshot. Keep the recorded plume image available to ICS 201 while
+  // allowing a satellite-only incident map to work without plume results.
+  if (!payload.incidentMapImage && payload.plumeMapImage && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
+    payload.incidentMapImage = payload.plumeMapImage;
+  }
   // Pre-plan site image is the ICS 201 map/sketch fallback when no current plume map exists.
   if (!payload.plumeMapImage && payload.preplanSiteImageRef) {
     payload.preplanSiteImage = await readIncidentMapSnapshot(payload.preplanSiteImageRef);
@@ -4426,7 +4456,7 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
     download.download = `${incident.incidentName || 'incident'}-ICS-${selection.formId}.pdf`;
     download.hidden = false;
   }
-  if (status) status.textContent = 'Editable ICS worksheet prepared from recorded incident data. Unknown fields remain blank. Download to keep edits made in the PDF viewer; use Saved Field Corrections to save changes in EMERGENZ.';
+  if (status) status.textContent = 'Editable ICS worksheet prepared from recorded incident data. Direct field corrections are saved with this incident; unknown fields remain blank.';
 }
 
 async function openIcsPdf() {
@@ -14326,6 +14356,7 @@ function ensurePlumeMap(location = null) {
     plumeSourceMarker.setDraggable?.(plumeLocationChangeArmed);
   }
   plumeLocationSelectionLocked = true;
+  scheduleIncidentSatelliteMapSnapshot(plumeMap, 'plume-model');
   return plumeMapReady;
 }
 
@@ -18152,8 +18183,8 @@ async function getErgIsolationAvailability() {
   }
 }
 
-async function capturePlumeMapImage() {
-  if (!plumeMap) return '';
+async function captureMapCanvasImage(map) {
+  if (!map) return '';
   // Capture after the zone source, incident marker, and fit-to-view camera
   // have painted. This is frame-bounded so remote tiles cannot hold the save
   // indefinitely by preventing MapLibre from reaching idle.
@@ -18162,8 +18193,8 @@ async function capturePlumeMapImage() {
     let paintedFrames = 0;
     const waitForPaint = () => {
       paintedFrames += 1;
-      plumeMap.triggerRepaint?.();
-      const cameraSettled = !plumeMap.isMoving?.();
+      map.triggerRepaint?.();
+      const cameraSettled = !map.isMoving?.();
       if ((paintedFrames >= 2 && cameraSettled) || performance.now() - startedAt >= 1500) {
         resolve();
         return;
@@ -18177,12 +18208,44 @@ async function capturePlumeMapImage() {
     // contain rather than upscaling/cropping, so a prior narrow snapshot can
     // remain intact while newly saved snapshots retain the full release point
     // and calculated footprint at the map's available pixel density.
-    plumeMap.resize?.();
-    const canvas = plumeMap.getCanvas();
+    map.resize?.();
+    const canvas = map.getCanvas();
     return canvas.width >= 900 ? canvas.toDataURL('image/jpeg', 0.86) : canvas.toDataURL('image/jpeg', 0.82);
   } catch {
     return '';
   }
+}
+
+async function capturePlumeMapImage() {
+  return captureMapCanvasImage(plumeMap);
+}
+
+let incidentMapSnapshotTimer = 0;
+async function captureIncidentSatelliteMapImage(map, source = 'plume-model') {
+  const incident = getActiveIncident();
+  if (!incident || !map) return '';
+  const image = await captureMapCanvasImage(map);
+  if (!image) return '';
+  const incidents = readIncidents();
+  const index = incidents.findIndex((item) => item.incidentId === incident.incidentId);
+  if (index < 0) return image;
+  const updatedAt = new Date().toISOString();
+  incidents[index] = {
+    ...incidents[index],
+    incidentMapImage: image,
+    incidentMapImageSource: source,
+    incidentMapImageUpdatedAt: updatedAt,
+    updatedAt,
+  };
+  writeIncidents(incidents);
+  return image;
+}
+
+function scheduleIncidentSatelliteMapSnapshot(map, source = 'plume-model') {
+  window.clearTimeout(incidentMapSnapshotTimer);
+  incidentMapSnapshotTimer = window.setTimeout(() => {
+    void captureIncidentSatelliteMapImage(map, source);
+  }, 650);
 }
 
 // Fit padding that keeps the release point and zone edges clear of the
@@ -19296,6 +19359,11 @@ function savePlumeResult(command, workflowRecord, mapImage = '') {
     plumeModelResults: workflowRecord,
     plumeUpdatedAt: savedAt,
     ...(mapImage ? { plumeMapImage: mapImage } : {}),
+    ...(mapImage ? {
+      incidentMapImage: mapImage,
+      incidentMapImageSource: 'plume-model',
+      incidentMapImageUpdatedAt: savedAt,
+    } : {}),
   };
   try {
     if (!writeIncidents(incidents)) {
@@ -21818,6 +21886,7 @@ function saveLiveMapState(message = 'Map saved on this device.') {
   window.localStorage.setItem(liveMapStorageKey, JSON.stringify(liveMapState));
   setText('live-map-status', message);
   window.dispatchEvent(new CustomEvent('hazmatiq:live-map-updated'));
+  scheduleIncidentSatelliteMapSnapshot(liveMap, 'live-map');
 }
 
 function updateLiveMapPanels() {
@@ -23454,6 +23523,7 @@ function initializeLiveMap(context = {}) {
       // style.load can fire before the style reports loaded; re-apply saved
       // overlays (including the incident plume) once the map is fully ready.
       restoreLiveMapOverlays();
+      scheduleIncidentSatelliteMapSnapshot(liveMap, 'live-map');
     });
     liveMap.on('error', (event) => {
       if (liveRadarController?.ownsSource(event?.sourceId)) {
@@ -23533,6 +23603,7 @@ function initializeLiveMap(context = {}) {
     logLiveMapDiagnostic();
   });
   window.setTimeout(() => liveMap.resize(), 150);
+  scheduleIncidentSatelliteMapSnapshot(liveMap, 'live-map');
   if (!liveMapGpsRequested && !effectiveContext?.planningPlan && window.HazMatIQ.preferences?.get('autoLocation') !== false && window.HazMatIQ.preferences?.get('locationEnabled') !== false) {
     liveMapGpsRequested = true;
     setLiveMapGpsStatus('loading');

@@ -44,5 +44,15 @@ describe('official FEMA ICS form set', () => {
     expect(pdf).toContain('Continued on Page');
     expect(pdf).toContain('pdf.getForm().updateFieldAppearances(font)');
     expect(pdf).toContain('field instanceof PDFCheckBox');
+    expect(pdf).toContain('incident.incidentMapImage');
+    expect(pdf).toContain("field.getName().startsWith('4 MapSketch')");
+  });
+
+  it('keeps direct official-form corrections incident-owned', () => {
+    const script = read('server/public/script.js');
+    expect(script).toContain('icsForms: {');
+    expect(script).toContain('fields[control.name] = control.type === \'checkbox\' ? control.checked : control.value');
+    expect(script).toContain("textContent = 'Form saved with the incident.'");
+    expect(script).toContain('Direct field corrections are saved with this incident');
   });
 });

@@ -20,7 +20,7 @@ describe('Deferred 3D and saved report images', () => {
     const context = {
       window: { indexedDB: null }, incidentMapSnapshotCache: new Map(), incidentSyncBusy: false, incidentSyncPromise: null, incidentLocalSaveFailed: false,
       navigator: { onLine: true }, incidentOutbox, incidentConflicts: [],
-      readIncidents: () => [{ incidentId: 'trial', plumeMapImageRef: 'trial' }],
+      readIncidents: () => [{ incidentId: 'trial', plumeMapImageRef: 'trial', incidentMapImageRef: 'incident-map-trial' }],
       isIncidentDeletionMarked: () => false, pruneIncidentOutbox: vi.fn(),
       fetch: async (_url: string, request: { body: string }) => { payload = JSON.parse(request.body); return { ok: true, json: async () => ({ accepted: [{ incidentId: 'trial', revision: 1 }], conflicts: [] }) }; },
       AbortSignal: { timeout: vi.fn(() => undefined) },
@@ -29,8 +29,9 @@ describe('Deferred 3D and saved report images', () => {
     };
     const syncStart = script.indexOf('async function syncIncidentsToBackend(');
     const sync = script.slice(syncStart, script.indexOf('function incidentModifiedAt(', syncStart));
-    await runInNewContext(`${fn('persistIncidentMapSnapshot')}\n${fn('readIncidentMapSnapshot')}\n${sync}\npersistIncidentMapSnapshot('trial', 'data:image/jpeg;base64,training');\nsyncIncidentsToBackend();`, context);
+    await runInNewContext(`${fn('persistIncidentMapSnapshot')}\n${fn('readIncidentMapSnapshot')}\n${sync}\npersistIncidentMapSnapshot('trial', 'data:image/jpeg;base64,training');\npersistIncidentMapSnapshot('incident-map-trial', 'data:image/jpeg;base64,satellite');\nsyncIncidentsToBackend();`, context);
     expect(payload?.incidents[0].plumeMapImage).toBe('data:image/jpeg;base64,training');
+    expect(payload?.incidents[0].incidentMapImage).toBe('data:image/jpeg;base64,satellite');
     expect(incidentOutbox.acknowledge).toHaveBeenCalledWith('trial', 1, 1);
   });
 

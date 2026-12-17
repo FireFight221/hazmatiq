@@ -169,9 +169,12 @@ export async function fillIcsPdf(pdf: PDFDocument, id: string, incident: Inciden
     field.setText(marker);
   });
   pdf.getForm().updateFieldAppearances(font);
-  // A current plume map wins; otherwise use the attached pre-plan site image.
-  const sketchImage = typeof incident.plumeMapImage === 'string' && incident.plumeMapImage
-    ? incident.plumeMapImage
+  // The incident satellite map is the Block 4 source even when no plume has
+  // been calculated. Legacy plume snapshots remain a compatible fallback.
+  const sketchImage = typeof incident.incidentMapImage === 'string' && incident.incidentMapImage
+    ? incident.incidentMapImage
+    : typeof incident.plumeMapImage === 'string' && incident.plumeMapImage
+      ? incident.plumeMapImage
     : typeof incident.preplanSiteImage === 'string' ? incident.preplanSiteImage : '';
   if (id === '201' && sketchImage && sketchImage.length < 8_000_000) {
     const map = pdf.getForm().getFields().find((field) => field instanceof PDFTextField && field.getName().startsWith('4 MapSketch')) as PDFTextField | undefined;
