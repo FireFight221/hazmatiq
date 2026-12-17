@@ -1802,7 +1802,6 @@ const icsFormCatalog = [
   ['214', 'ICS 214 Activity Log'],
   ['215', 'ICS 215 Operational Planning Worksheet'],
   ['215A', 'ICS 215A IAP Safety Analysis'],
-  ['NOTES', 'Command Notes'],
 ];
 let incidentTimerInterval = null;
 let incidentSyncTimer = null;
@@ -2120,7 +2119,8 @@ function readIncidentMapSnapshot(incidentId) {
 }
 
 function deleteIncidentMapSnapshot(incidentId) {
-  incidentMapSnapshotCache.delete(incidentSnapshotKey(incidentId));
+  const keys = [incidentId, `incident-map-${incidentId}`, `preplan-site-${incidentId}`];
+  keys.forEach((key) => incidentMapSnapshotCache.delete(incidentSnapshotKey(key)));
   if (!window.indexedDB || !incidentId) return Promise.resolve(true);
   return new Promise((resolve) => {
     try {
@@ -2131,7 +2131,7 @@ function deleteIncidentMapSnapshot(incidentId) {
       request.onsuccess = () => {
         const database = request.result;
         const transaction = database.transaction(incidentSnapshotStoreName, 'readwrite');
-        transaction.objectStore(incidentSnapshotStoreName).delete(incidentSnapshotKey(incidentId));
+        keys.forEach((key) => transaction.objectStore(incidentSnapshotStoreName).delete(incidentSnapshotKey(key)));
         transaction.oncomplete = () => { database.close(); resolve(true); };
         transaction.onerror = () => { database.close(); resolve(false); };
         transaction.onabort = () => { database.close(); resolve(false); };
@@ -2178,14 +2178,20 @@ function isIncidentDeletionMarked(incidentId) {
 }
 
 function compactIncidentForLocalStorage(incident) {
-  if (!incident || typeof incident !== 'object' || typeof incident.plumeMapImage !== 'string' || !incident.plumeMapImage) return incident;
-  if (!persistIncidentMapSnapshot(incident.incidentId, incident.plumeMapImage)) return incident;
-  const { plumeMapImage, ...compact } = incident;
-  return {
-    ...compact,
-    plumeMapImageRef: incident.incidentId,
-    plumeMapImageStorage: 'indexeddb',
-  };
+  if (!incident || typeof incident !== 'object') return incident;
+  const compact = { ...incident };
+  const snapshots = [
+    ['plumeMapImage', 'plumeMapImageRef', 'plumeMapImageStorage', incident.incidentId],
+    ['incidentMapImage', 'incidentMapImageRef', 'incidentMapImageStorage', `incident-map-${incident.incidentId}`],
+  ];
+  snapshots.forEach(([imageKey, refKey, storageKey, snapshotKey]) => {
+    if (typeof compact[imageKey] !== 'string' || !compact[imageKey]) return;
+    if (!persistIncidentMapSnapshot(snapshotKey, compact[imageKey])) return;
+    delete compact[imageKey];
+    compact[refKey] = snapshotKey;
+    compact[storageKey] = 'indexeddb';
+  });
+  return compact;
 }
 
 // Audit H1 repair: records saved before the chemical-replacement fix can name
@@ -2290,7 +2296,8 @@ async function syncIncidentsToBackend() {
       const incidents = await Promise.all(batch.filter((item) => local.has(item.id)).map(async (item) => {
         const incident = local.get(item.id);
         const image = !incident.plumeMapImage && incident.plumeMapImageRef ? await readIncidentMapSnapshot(incident.plumeMapImageRef) : '';
-        return { ...incident, ...(image ? { plumeMapImage: image } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
+        const incidentMapImage = !incident.incidentMapImage && incident.incidentMapImageRef ? await readIncidentMapSnapshot(incident.incidentMapImageRef) : '';
+        return { ...incident, ...(image ? { plumeMapImage: image } : {}), ...(incidentMapImage ? { incidentMapImage } : {}), _syncRevision: item.base, _syncMutation: item.mutation };
       }));
       const response = await fetch('/api/incidents', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2315,8 +2322,21 @@ async function syncIncidentsToBackend() {
           : incident);
         writeIncidents(acknowledged, { sync: false });
       }
-      if (typeof quarantineUnauthorizedConflicts === 'function') quarantineUnauthorizedConflicts(result.conflicts || []);
-      showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
+      // A response can be older than a local edit made while its request was
+      // in flight. Never let that old response block the newer mutation. The
+      // tracker acknowledgement also advances the newer mutation's base
+      // revision without removing it from the queue.
+      const currentPending = new Map(incidentOutbox.batch().map((item) => [item.id, item]));
+      const actionableConflicts = (result.conflicts || []).filter((conflict) => {
+        const sent = batch.find((item) => item.id === conflict.incidentId);
+        const current = currentPending.get(conflict.incidentId);
+        if (!sent || !current || current.mutation === sent.mutation) return true;
+        const serverRevision = Number(conflict.server?._syncRevision);
+        if (Number.isFinite(serverRevision)) incidentOutbox.acknowledge(conflict.incidentId, sent.mutation, serverRevision);
+        return false;
+      });
+      if (typeof quarantineUnauthorizedConflicts === 'function') quarantineUnauthorizedConflicts(actionableConflicts);
+      showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...actionableConflicts]);
       const conflicts = incidentConflicts.length;
       const blocked = incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
       const pending = incidentOutbox.count();
@@ -2820,6 +2840,11 @@ function invalidateIncidentChemicalOutputs(incident, previousIdentity, changedAt
     plumeMapImage: null,
     plumeMapImageRef: null,
     plumeMapImageStorage: null,
+    incidentMapImage: null,
+    incidentMapImageRef: null,
+    incidentMapImageStorage: null,
+    incidentMapImageSource: null,
+    incidentMapImageUpdatedAt: null,
     guidedResponseTacticalRecord: null,
     guidedResponsePhaseState: {},
     reassessmentFlags: [...(Array.isArray(incident.reassessmentFlags) ? incident.reassessmentFlags : []), {
@@ -2919,6 +2944,11 @@ function plumeIncidentInputSnapshot(incident) {
   return Object.fromEntries([
     'quantity', 'amountReleased', 'releaseQuantityUnit', 'containerType', 'containerSize',
     'windSpeed', 'windDirection', 'temperature', 'weather', 'latitude', 'longitude', 'address',
+    // Weather provenance is part of the modeled input contract. A refreshed
+    // observation must make an older footprint visibly stale even when the
+    // numeric wind values happen to be unchanged.
+    'weatherSource', 'weatherObservationTime', 'weatherSourceStatus',
+    'humidity', 'cloudCover', 'gustSpeed', 'stabilityClass', 'surfaceRoughness',
   ].map((field) => [field, incident?.[field] ?? null]));
 }
 
@@ -4258,13 +4288,20 @@ function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
   }
   const map = document.createElement('div'); map.className = 'report-brief-map';
   const savedRenderable = isIncidentPlumeRenderable(incident.plumeModelResults,incident) ? incident.plumeModelResults : null;
-  const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = savedRenderable ? 'Loading recorded incident footprint…' : 'Plume map will appear here when a current model is saved.';
+  const hasIncidentMap = Boolean(incident.incidentMapImage || incident.incidentMapImageRef || (currentPlume && (incident.plumeMapImage || incident.plumeMapImageRef)));
+  const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = hasIncidentMap
+    ? 'Map image is not available in this browser.'
+    : savedRenderable ? 'Loading recorded incident footprint…' : 'Satellite incident map will appear here after opening Plume Model or Live Map.';
   map.append(mapPlaceholder); plumeSection.append(map);
   const showImage = (imageData) => {
     if (openIncidentSummaryId !== incidentId || !map.isConnected || !imageData || !/^data:image\/(?:png|jpeg);base64,/.test(imageData)) return;
-    const image = document.createElement('img'); image.alt = 'Recorded incident plume map'; image.src = imageData; map.replaceChildren(image); map.classList.add('has-image');
+    const image = document.createElement('img'); image.alt = 'Recorded incident satellite map with plume overlay when available'; image.src = imageData; map.replaceChildren(image); map.classList.add('has-image');
   };
-  if (savedRenderable) {
+  if (incident.incidentMapImage) showImage(incident.incidentMapImage);
+  else if (incident.incidentMapImageRef) void readIncidentMapSnapshot(incident.incidentMapImageRef).then(showImage);
+  else if (currentPlume && incident.plumeMapImage) showImage(incident.plumeMapImage);
+  else if (currentPlume && incident.plumeMapImageRef) void readIncidentMapSnapshot(incident.plumeMapImageRef).then(showImage);
+  if (!incident.incidentMapImage && !incident.incidentMapImageRef && savedRenderable) {
     if (!currentPlume) { const warning=document.createElement('p'); warning.className='report-brief-caption'; warning.textContent='Historical saved footprint — inputs changed; recalculate before using as a current estimate.'; plumeSection.insertBefore(warning,map); }
     void resolveIncidentReportMap(incident,savedRenderable,{allowStale:true}).then(image => { if(image) showImage(image); else if(map.isConnected) mapPlaceholder.textContent='No saved map image or valid footprint geometry is available for this incident.'; });
   }
@@ -4447,6 +4484,7 @@ async function openIncidentIcsForm(incidentId, formId) {
   const selectedForm = openIcsForm;
   if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
   openIcsFormObjectUrl = null;
+  document.getElementById('ics-pdf-preview')?.removeAttribute('src');
   document.getElementById('ics-pdf-download').hidden = true;
   document.getElementById('ics-field-search').value = '';
   document.getElementById('ics-field-filter').value = 'recorded';
@@ -4478,11 +4516,15 @@ async function openIncidentIcsForm(incidentId, formId) {
       label.dataset.label = formatIcsFieldLabel(field.name);
       const caption = document.createElement('span'); caption.className='ics-field-label'; caption.textContent=label.dataset.label;
       const marker = document.createElement('small'); marker.className='ics-field-source';
-      const control = document.createElement('textarea');
-      control.rows = field.multiline ? 3 : 1;
+      const isCheckbox = field.type === 'checkbox';
+      const control = document.createElement(isCheckbox ? 'input' : field.multiline ? 'textarea' : 'input');
+      if (isCheckbox) control.type = 'checkbox';
+      else if (!field.multiline) control.type = 'text';
+      else control.rows = 3;
       control.className = field.multiline ? 'ics-field-multiline' : 'ics-field-compact';
       control.name = field.name;
-      control.value = field.value || '';
+      if (isCheckbox) control.checked = field.value === true;
+      else control.value = field.value || '';
       control.addEventListener('input', () => {
         control.dataset.dirty = 'true'; updateIcsFieldSource(control,'manual');
         document.getElementById('ics-pdf-download').hidden = true;
@@ -4501,6 +4543,9 @@ async function openIncidentIcsForm(incidentId, formId) {
     status.textContent = openIcsForm.completed
       ? 'Archived with the incident. Select Edit to add missing information.'
       : 'Incident data stays linked. Manual corrections autosave; export a readable PDF when needed.';
+    void refreshIcsPdfPreview(incident, selectedForm).catch(() => {
+      if (openIcsForm === selectedForm) status.textContent += ' PDF preview unavailable; the official form can still be exported.';
+    });
     editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (error) {
     console.error(error);
@@ -4518,7 +4563,7 @@ function saveOpenIcsForm() {
   const fields = { ...(existing.fields || {}) };
   const dirty = [...document.querySelectorAll('#ics-form-fields [data-dirty="true"]')];
   if (!dirty.length) return incident;
-  dirty.forEach(control => { fields[control.name] = control.value; });
+  dirty.forEach(control => { fields[control.name] = control.type === 'checkbox' ? control.checked : control.value; });
   const now = new Date().toISOString();
   incidents[index] = {
     ...incident,
@@ -4531,7 +4576,13 @@ function saveOpenIcsForm() {
   const saved = writeIncidents(incidents);
   if (saved) dirty.forEach(control=>{delete control.dataset.dirty;updateIcsFieldSource(control,'manual');});
   document.getElementById('ics-pdf-download').hidden = true;
-  document.getElementById('ics-form-editor-status').textContent = saved ? 'Manual fields saved with this incident.' : 'Local save pending; the incident update is retained for sync. Retry Save Fields.';
+  const formStatus = document.getElementById('ics-form-editor-status');
+  if (formStatus) {
+    if (saved) {
+      formStatus.textContent = 'Form saved with the incident.';
+      formStatus.textContent += ' Direct field corrections are saved with this incident.';
+    } else formStatus.textContent = 'Local save pending; the incident update is retained for sync. Retry Save Fields.';
+  }
   if (openIcsForm.completed && saved) setIcsFormEditing(false);
   return incidents[index];
 }
@@ -4542,8 +4593,14 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   const requestVersion = selection.previewVersion = (selection.previewVersion || 0) + 1;
   const payload = { ...incidentIcsRecord(incident) };
   if (!isIncidentPlumeCurrent(payload.plumeModelResults, payload)) delete payload.plumeMapImage;
-  if (selection.formId === '201' && isIncidentPlumeCurrent(payload.plumeModelResults,payload)) {
-    payload.plumeMapImage = await resolveIncidentReportMap(payload,payload.plumeModelResults);
+  if (!payload.incidentMapImage && payload.incidentMapImageRef) {
+    payload.incidentMapImage = await readIncidentMapSnapshot(payload.incidentMapImageRef);
+  }
+  if (selection.formId === '201' && !payload.incidentMapImage && isIncidentPlumeCurrent(payload.plumeModelResults,payload)) {
+    payload.incidentMapImage = await resolveIncidentReportMap(payload,payload.plumeModelResults);
+  }
+  if (!payload.incidentMapImage && payload.plumeMapImage && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
+    payload.incidentMapImage = payload.plumeMapImage;
   }
   // Pre-plan site image is the ICS 201 map/sketch fallback when no current plume map exists.
   if (!payload.plumeMapImage && payload.preplanSiteImageRef) {
@@ -4558,6 +4615,8 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   if (openIcsForm !== selection || requestVersion !== selection.previewVersion) return;
   if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
   openIcsFormObjectUrl = URL.createObjectURL(blob);
+  const preview = document.getElementById('ics-pdf-preview');
+  if (preview) preview.src = `${openIcsFormObjectUrl}#view=FitH`;
   const download = document.getElementById('ics-pdf-download');
   if (download) {
     download.href = openIcsFormObjectUrl;
@@ -4631,6 +4690,7 @@ function closeOpenIcsForm({ returnToSummary = true } = {}) {
   window.clearTimeout(icsFieldSaveTimer);
   if (openIcsForm?.editing && !openIcsForm.completed) saveOpenIcsForm();
   document.getElementById('ics-form-editor').hidden = true;
+  document.getElementById('ics-pdf-preview')?.removeAttribute('src');
   if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
   openIcsFormObjectUrl = null;
   openIcsForm = null;
@@ -11811,6 +11871,32 @@ document.addEventListener('change', (event) => {
 window.HazMatIQ = window.HazMatIQ || {};
 window.HazMatIQ.renderIncidentCommandFlow = renderIncidentCommandFlow;
 
+function incidentPlumeCommandForDashboard(incident) {
+  const workflow = incident?.plumeModelResults;
+  const record = plumeRecordPayload(workflow);
+  if (!record || String(record.incidentId || '') !== String(incident?.incidentId || '')) return null;
+  const result = savedPlumeDisplayResult(workflow);
+  const summary = workflow.commandSummary || result?.commandSummary || {};
+  const stale = !isIncidentPlumeCurrent(workflow, incident);
+  const updated = incident.plumeUpdatedAt || result?.updatedAt || result?.computedAt;
+  const timestamp = updated && Number.isFinite(Date.parse(updated)) ? new Date(updated).toLocaleString() : '';
+  const baseDetails = Array.isArray(summary.details) ? summary.details : [];
+  if (stale) {
+    return {
+      stale: true,
+      title: 'Previous plume retained — reassessment required',
+      summary: `A saved plume${timestamp ? ` from ${timestamp}` : ''} does not match the current incident inputs. Recalculate before relying on the footprint.`,
+      details: [...baseDetails, 'OUTDATED RESULT — reassessment required before operational use.'],
+    };
+  }
+  return {
+    stale: false,
+    title: summary.title || result?.modelModeLabel || 'Saved plume assessment',
+    summary: summary.summary || result?.textSummary || 'Saved plume assessment linked to this incident.',
+    details: baseDetails.length ? baseDetails : [timestamp ? `Saved: ${timestamp}` : 'Saved plume result linked to this incident.'],
+  };
+}
+
 function renderIncidentCommandSnapshot() {
   const activeIncident = getActiveIncident();
   renderIncidentInvolvedChemicals(activeIncident);
@@ -11849,10 +11935,18 @@ function renderIncidentCommandSnapshot() {
       `DOT class: ${incidentCommandValue(chemicalData.hazardClass)}`,
     ] : [], 'Loading chemical data…');
 
-    setText('command-plume-status', activePlumeCommand ? readinessStatus.planning : readinessStatus.missing);
-    setText('command-plume-title', activePlumeCommand?.title || 'No active plume');
-    setText('command-plume-summary', activePlumeCommand?.summary || 'Confirm the release and weather inputs before plotting.');
-    replaceCommandList('command-plume-details', activePlumeCommand?.details || [], 'No plume model has been plotted.');
+    const persistedPlume = incidentPlumeCommandForDashboard(activeIncident);
+    const plumeCommand = persistedPlume?.stale ? persistedPlume : (activePlumeCommand || persistedPlume);
+    setText('command-plume-status', activePlumeCommand && !persistedPlume?.stale
+      ? readinessStatus.planning
+      : persistedPlume?.stale
+        ? readinessStatus.verify
+        : persistedPlume
+          ? 'Plotted'
+          : readinessStatus.missing);
+    setText('command-plume-title', plumeCommand?.title || 'No active plume');
+    setText('command-plume-summary', plumeCommand?.summary || 'Confirm the release and weather inputs before plotting.');
+    replaceCommandList('command-plume-details', plumeCommand?.details || [], 'No plume model has been plotted.');
     setText('command-protective-status', activeChemicalRecord ? readinessStatus.imported : readinessStatus.missing);
     renderProtectiveActionGuidance('command-protective-guidance');
 
@@ -13340,8 +13434,72 @@ let plumeFallbackStyleApplied = false;
 let plumeBaseMapStyle = null;
 let plumeMapStyleMode = 'satellite';
 let plumeMapMaximized = false;
-const threatZoneColors = { 3: '#d71920', 2: '#f28c18', 1: '#ffd323' };
+const threatZoneColors = Object.freeze({ 3: '#FF003C', 2: '#FF7800', 1: '#EEFF41' });
 const threatZoneColorNames = { 3: 'red', 2: 'orange', 1: 'yellow' };
+const threatZoneFillOpacities = Object.freeze({ 3: 0.34, 2: 0.27, 1: 0.2 });
+const ERG_PROTECTIVE_ACTION_COLOR = '#00D4FF';
+const ERG_INITIAL_ISOLATION_COLOR = '#B86BFF';
+const plumeZoneOpacityStorageKey = 'emergenz.plume-zone-opacity.v1';
+const defaultPlumeZoneOpacity = 0.85;
+let plumeZoneOpacity = (() => {
+  try {
+    const value = Number(window.localStorage.getItem(plumeZoneOpacityStorageKey));
+    return Number.isFinite(value) ? Math.max(0.45, Math.min(1, value)) : defaultPlumeZoneOpacity;
+  } catch {
+    return defaultPlumeZoneOpacity;
+  }
+})();
+
+function normalizeAeglPresentationFeature(feature) {
+  const properties = feature?.properties || {};
+  if (String(properties.thresholdKind || '').toUpperCase() !== 'AEGL') return feature;
+  const threatRank = Math.max(1, Math.min(3, Number(properties.threatRank) || Number(properties.thresholdLevel) || 1));
+  return {
+    ...feature,
+    properties: {
+      ...properties,
+      colorName: threatZoneColorNames[threatRank],
+      color: threatZoneColors[threatRank],
+      fillOpacity: threatZoneFillOpacities[threatRank],
+      threatRank,
+    },
+  };
+}
+
+function normalizePlumePresentationGeometry(geometry) {
+  if (!geometry || geometry.type !== 'FeatureCollection') return geometry;
+  return { ...geometry, features: (geometry.features || []).map(normalizeAeglPresentationFeature) };
+}
+
+function plumeAeglFillOpacityExpression(multiplier = plumeZoneOpacity) {
+  return ['*', ['coalesce', ['get', 'fillOpacity'], 0.2], multiplier];
+}
+
+function plumeAeglShadeOpacityExpression() {
+  return plumeAeglFillOpacityExpression(Math.min(0.22, plumeZoneOpacity * 0.22));
+}
+
+function applyPlumeZoneOpacity() {
+  const expression = plumeAeglFillOpacityExpression();
+  const shadeExpression = plumeAeglShadeOpacityExpression();
+  if (plumeMap?.getLayer('hazmat-threat-zones-fill')) plumeMap.setPaintProperty('hazmat-threat-zones-fill', 'fill-opacity', expression);
+  if (plumeMap?.getLayer('hazmat-threat-zones-shade')) plumeMap.setPaintProperty('hazmat-threat-zones-shade', 'fill-opacity', shadeExpression);
+  if (commandPlumePreviewMap?.getLayer('command-plume-preview-zone-fill')) commandPlumePreviewMap.setPaintProperty('command-plume-preview-zone-fill', 'fill-opacity', expression);
+  if (commandPlumePreviewMap?.getLayer('command-plume-preview-zone-shade')) commandPlumePreviewMap.setPaintProperty('command-plume-preview-zone-shade', 'fill-opacity', shadeExpression);
+  const control = document.getElementById('plume-zone-opacity');
+  const output = document.getElementById('plume-zone-opacity-value');
+  if (control) control.value = String(plumeZoneOpacity);
+  if (output) output.textContent = `${Math.round(plumeZoneOpacity * 100)}%`;
+}
+
+function setPlumeZoneOpacity(value, { persist = true } = {}) {
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) plumeZoneOpacity = Math.max(0.45, Math.min(1, numeric));
+  if (persist) {
+    try { window.localStorage.setItem(plumeZoneOpacityStorageKey, String(plumeZoneOpacity)); } catch { /* visual preference remains session-local */ }
+  }
+  applyPlumeZoneOpacity();
+}
 
 // Keep the Command Dashboard preview live and independent from the primary
 // Plume Model canvas. The preview uses the saved GeoJSON geometry, not a
@@ -13364,7 +13522,7 @@ function commandPlumePreviewData(state) {
     output.isolationOverlay?.geometry || result.isolationOverlay?.geometry || nested.isolationOverlay?.geometry,
   ].filter((value) => value?.type === 'FeatureCollection');
   const geometry = geometries.length
-    ? { type: 'FeatureCollection', features: geometries.flatMap((value) => value.features || []) }
+    ? normalizePlumePresentationGeometry({ type: 'FeatureCollection', features: geometries.flatMap((value) => value.features || []) })
     : null;
   const location = result.location || nested.location || {};
   const latitude = Number(location.latitude);
@@ -13439,15 +13597,25 @@ function commandPlumePreviewAddLayers() {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-zone-fill', type: 'fill', source: 'command-plume-preview-zones',
       paint: {
-        'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
-        'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.28],
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglFillOpacityExpression(),
+      },
+    });
+  }
+  if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-shade')) {
+    commandPlumePreviewMap.addLayer({
+      id: 'command-plume-preview-zone-shade', type: 'fill', source: 'command-plume-preview-zones',
+      filter: ['==', ['get', 'thresholdKind'], 'AEGL'],
+      paint: {
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglShadeOpacityExpression(),
       },
     });
   }
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-outline')) {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-zone-outline', type: 'line', source: 'command-plume-preview-zones',
-      paint: { 'line-color': ['coalesce', ['get', 'color'], '#d71920'], 'line-width': 2.5 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]], 'line-width': 2.5 },
     });
   }
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-label')) {
@@ -13460,7 +13628,7 @@ function commandPlumePreviewAddLayers() {
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-release-point')) {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-release-point', type: 'circle', source: 'command-plume-preview-release',
-      paint: { 'circle-radius': 7, 'circle-color': '#d71920', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
+      paint: { 'circle-radius': 7, 'circle-color': threatZoneColors[3], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
     });
   }
   if (!commandPlumePreviewMap.getCanvas().__commandPreviewEventsBound) {
@@ -14124,7 +14292,7 @@ function addErgIsolationLayer() {
       id: fillId,
       type: 'fill',
       source: sourceId,
-      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.24 },
+      paint: { 'fill-color': ERG_INITIAL_ISOLATION_COLOR, 'fill-opacity': 0.24 },
     });
   }
   if (!plumeMap.getLayer(lineId)) {
@@ -14132,7 +14300,7 @@ function addErgIsolationLayer() {
       id: lineId,
       type: 'line',
       source: sourceId,
-      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.96 },
+      paint: { 'line-color': ERG_INITIAL_ISOLATION_COLOR, 'line-width': 4, 'line-opacity': 0.96 },
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-isolation-label')) {
@@ -14458,6 +14626,7 @@ function ensurePlumeMap(location = null) {
     plumeSourceMarker.setDraggable?.(plumeLocationChangeArmed);
   }
   plumeLocationSelectionLocked = true;
+  scheduleIncidentSatelliteMapSnapshot(plumeMap, 'plume-model');
   return plumeMapReady;
 }
 
@@ -14570,6 +14739,7 @@ function plumeResultToGeoJson(result, origin) {
           threatRank,
           colorName: threatZoneColorNames[threatRank],
           color: threatZoneColors[threatRank],
+          fillOpacity: threatZoneFillOpacities[threatRank],
           maxDownwindM: zone.maxDownwindM,
           maxCrosswindM: zone.maxCrosswindM,
           rangeTruncated: zone.rangeTruncated === true,
@@ -14616,7 +14786,7 @@ function ergOverlayToGeoJson(result, origin) {
         overlayType: 'ERG Protective Action Zone',
         threatRank: 2,
         colorName: 'orange',
-        color: '#ff7a00',
+        color: ERG_PROTECTIVE_ACTION_COLOR,
         fillOpacity: 0.3,
         maxDownwindM: protectiveM,
         windFromDeg,
@@ -14653,7 +14823,7 @@ function ergOverlayToGeoJson(result, origin) {
         tableReference: erg.reference || erg.initialIsolationDistance?.reference || erg.source,
         threatRank: 2,
         colorName: 'erg-isolation',
-        color: '#ff9d00',
+        color: ERG_INITIAL_ISOLATION_COLOR,
         fillOpacity: 0.16,
         maxDownwindM: isolationM,
       },
@@ -14992,7 +15162,7 @@ async function renderErgOverlay(geojson, label) {
         ...feature.properties,
         zoneId: String(feature.properties?.zoneId || `erg-protective-${index}`),
         colorName: 'erg-protective-action',
-        color: '#ff7a00',
+        color: ERG_PROTECTIVE_ACTION_COLOR,
       },
     })),
   };
@@ -15538,6 +15708,7 @@ async function renderThreatZones(geojson, label) {
           threatRank,
           colorName: feature.properties?.colorName || threatZoneColorNames[threatRank],
           color: feature.properties?.color || threatZoneColors[threatRank],
+          fillOpacity: feature.properties?.fillOpacity || threatZoneFillOpacities[threatRank],
         },
       };
     }),
@@ -16021,9 +16192,9 @@ function setPlume3dEnvelopeVisibility(visible) {
 }
 
 function plume3dColorForRank(rank) {
-  if (rank >= 3) return [0.84, 0.035, 0.02, 0.54];
-  if (rank === 2) return [0.98, 0.25, 0.015, 0.4];
-  return [1, 0.78, 0.02, 0.29];
+  if (rank >= 3) return [1, 0, 60 / 255, 0.54];
+  if (rank === 2) return [1, 120 / 255, 0, 0.4];
+  return [238 / 255, 1, 65 / 255, 0.29];
 }
 
 function buildPlume3dMeshVertices(meshData) {
@@ -16304,7 +16475,7 @@ function addErgProtectiveActionLayers() {
       type: 'fill',
       source: sourceId,
       layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
-      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.22 },
+      paint: { 'fill-color': ERG_PROTECTIVE_ACTION_COLOR, 'fill-opacity': 0.22 },
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-protective-action-line')) {
@@ -16313,7 +16484,7 @@ function addErgProtectiveActionLayers() {
       type: 'line',
       source: sourceId,
       layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
-      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.95 },
+      paint: { 'line-color': ERG_PROTECTIVE_ACTION_COLOR, 'line-width': 4, 'line-opacity': 0.95 },
     });
   }
 }
@@ -16350,6 +16521,19 @@ function addThreatZoneLayers() {
       paint: {
         'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
         'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.2],
+      },
+    });
+  }
+  if (!plumeMap.getLayer('hazmat-threat-zones-shade')) {
+    plumeMap.addLayer({
+      id: 'hazmat-threat-zones-shade',
+      type: 'fill',
+      source: 'hazmat-threat-zones',
+      filter: ['==', ['get', 'thresholdKind'], 'AEGL'],
+      layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
+      paint: {
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglShadeOpacityExpression(),
       },
     });
   }
@@ -17508,13 +17692,25 @@ function updatePlumeWindIndicator({ source = '', observationTime = '', message =
 
 function updatePlumeWeatherSourceStatus(source, observationTime = '', message = '') {
   const freshness = getWeatherFreshness(observationTime);
+  const liveWeather = latestPlumeWeather || plumeWeatherSources.openMeteo || {};
+  const station = liveWeather.stationName || liveWeather.displayStation || liveWeather.station || 'Not available';
   setText('plume-weather-source-name', source || 'Not available');
+  setText('plume-weather-station-name', station);
   setText('plume-weather-source-state', message || freshness.status);
   setText('plume-weather-observation-time', observationTime || 'Not available');
+  setText('plume-weather-local-time', formatLocalWeatherObservation(observationTime));
   setText('plume-advanced-weather-time', observationTime || 'Not available');
   setText('plume-weather-age', freshness.ageMinutes === null ? 'Unknown' : `${Math.round(freshness.ageMinutes)} minutes`);
   updatePlumeWindIndicator({ source, observationTime, message });
   updatePlumeInputSummaries();
+}
+
+function formatLocalWeatherObservation(value) {
+  const parsed = value ? new Date(value) : null;
+  if (!parsed || Number.isNaN(parsed.getTime())) return 'Not available';
+  return parsed.toLocaleString([], {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  });
 }
 
 function getPlumeWeatherObservationTime() {
@@ -18259,9 +18455,8 @@ async function getErgIsolationAvailability() {
   }
 }
 
-async function capturePlumeMapImage() {
-  if (!plumeMap) return '';
-  plumeMap.resize?.();
+async function captureMapCanvasImage(map) {
+  if (!map) return '';
   // Capture after the zone source, incident marker, and fit-to-view camera
   // have painted. This is frame-bounded so remote tiles cannot hold the save
   // indefinitely by preventing MapLibre from reaching idle.
@@ -18270,8 +18465,8 @@ async function capturePlumeMapImage() {
     let paintedFrames = 0;
     const waitForPaint = () => {
       paintedFrames += 1;
-      plumeMap.triggerRepaint?.();
-      const cameraSettled = !plumeMap.isMoving?.();
+      map.triggerRepaint?.();
+      const cameraSettled = !map.isMoving?.();
       if ((paintedFrames >= 2 && cameraSettled) || performance.now() - startedAt >= 1500) {
         resolve();
         return;
@@ -18285,20 +18480,45 @@ async function capturePlumeMapImage() {
     // contain rather than upscaling/cropping, so a prior narrow snapshot can
     // remain intact while newly saved snapshots retain the full release point
     // and calculated footprint at the map's available pixel density.
-    const canvas = plumeMap.getCanvas();
+    map.resize?.();
+    const canvas = map.getCanvas();
     if (!canvas.width || !canvas.height) return '';
-    const image = canvas.toDataURL('image/jpeg',canvas.width >= 900 ? .86 : .82);
-    if(image.length<=2000) return '';
-    const sample=document.createElement('canvas'); sample.width=sample.height=16;
-    const context=sample.getContext('2d'); if(!context) return '';
-    context.drawImage(canvas,0,0,16,16);
-    const pixels=context.getImageData(0,0,16,16).data;
-    let min=255,max=0;
-    for(let i=0;i<pixels.length;i+=4){const brightness=(pixels[i]+pixels[i+1]+pixels[i+2])/3;min=Math.min(min,brightness);max=Math.max(max,brightness);}
-    return max-min>=8 ? image : '';
+    return canvas.toDataURL('image/jpeg',canvas.width >= 900 ? .86 : .82);
   } catch {
     return '';
   }
+}
+
+async function capturePlumeMapImage() {
+  return captureMapCanvasImage(plumeMap);
+}
+
+let incidentMapSnapshotTimer = 0;
+async function captureIncidentSatelliteMapImage(map, source = 'plume-model') {
+  const incident = getActiveIncident();
+  if (!incident || !map) return '';
+  const image = await captureMapCanvasImage(map);
+  if (!image) return '';
+  const incidents = readIncidents();
+  const index = incidents.findIndex((item) => item.incidentId === incident.incidentId);
+  if (index < 0) return image;
+  const updatedAt = new Date().toISOString();
+  incidents[index] = {
+    ...incidents[index],
+    incidentMapImage: image,
+    incidentMapImageSource: source,
+    incidentMapImageUpdatedAt: updatedAt,
+    updatedAt,
+  };
+  writeIncidents(incidents);
+  return image;
+}
+
+function scheduleIncidentSatelliteMapSnapshot(map, source = 'plume-model') {
+  window.clearTimeout(incidentMapSnapshotTimer);
+  incidentMapSnapshotTimer = window.setTimeout(() => {
+    void captureIncidentSatelliteMapImage(map, source);
+  }, 650);
 }
 
 // Fit padding that keeps the release point and zone edges clear of the
@@ -19426,9 +19646,12 @@ function savePlumeResult(command, workflowRecord, mapImage = '') {
     plumeSummary: command,
     plumeModelResults: workflowRecord,
     plumeUpdatedAt: savedAt,
-    plumeMapImage: mapImage || null,
-    plumeMapImageRef: null,
-    plumeMapImageStorage: null,
+    ...(mapImage ? { plumeMapImage: mapImage } : {}),
+    ...(mapImage ? {
+      incidentMapImage: mapImage,
+      incidentMapImageSource: 'plume-model',
+      incidentMapImageUpdatedAt: savedAt,
+    } : {}),
   };
   try {
     writeIncidents(incidents);
@@ -20754,6 +20977,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 document.getElementById('plume-buildings-toggle')?.addEventListener('click', toggleConfiguredPlumeBuildings);
+document.getElementById('plume-zone-opacity')?.addEventListener('input', (event) => setPlumeZoneOpacity(event.target.value));
 // Release-rate calculator (Chemical Release panel). Physics runs server-side
 // in src/lib/model/releaseRate.ts so it is unit-tested and uses the unchanged
 // Chemical Companion molecular weight / liquid density.
@@ -21942,6 +22166,7 @@ function saveLiveMapState(message = 'Map saved on this device.') {
   window.localStorage.setItem(liveMapStorageKey, JSON.stringify(liveMapState));
   setText('live-map-status', message);
   window.dispatchEvent(new CustomEvent('hazmatiq:live-map-updated'));
+  scheduleIncidentSatelliteMapSnapshot(liveMap, 'live-map');
 }
 
 function updateLiveMapPanels() {

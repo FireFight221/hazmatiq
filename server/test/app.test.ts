@@ -99,10 +99,10 @@ describe("API routes", () => {
     expect(body.liquidFlowRate?.basis).toMatch(/not an airborne vapor release rate/i);
   });
 
-  it("lists the ICS Forms Library in numerical order with 213RR and Command Notes last (3 rows of 5)", async () => {
+  it("lists the official FEMA ICS Forms Library in numerical order and retains legacy Command Notes access", async () => {
     const res = await app.request("/api/ics-forms");
     const { forms } = (await res.json()) as { forms: Array<{ id: string }> };
-    expect(forms.map((f) => f.id)).toEqual(["201", "202", "203", "204", "205", "205A", "206", "208", "208HM", "209", "213RR", "214", "215", "215A", "NOTES"]);
+    expect(forms.map((f) => f.id)).toEqual(["201", "202", "203", "204", "205", "205A", "206", "208", "208HM", "209", "213RR", "214", "215", "215A"]);
     for (const id of ["213RR", "NOTES"]) {
       const blank = await app.request(`/api/ics-forms/${id}/blank`);
       expect(blank.status).toBe(200);

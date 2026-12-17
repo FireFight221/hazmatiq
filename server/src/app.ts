@@ -1015,12 +1015,15 @@ const icsForms = [
   ["214", "ICS 214 Activity Log", "ics-214.pdf"],
   ["215", "ICS 215 Operational Planning Worksheet", "ics-215.pdf"],
   ["215A", "ICS 215A IAP Safety Analysis", "ics-215a.pdf"],
-  // Local EMERGENZ sheet (not a FEMA form): incident header + one notes box.
+] as const;
+
+const legacyIcsForms = [
+  // Retained for existing command-note records, but not presented as an official FEMA form.
   ["NOTES", "Command Notes", "command-notes.pdf"],
 ] as const;
 
 function getIcsForm(formId: string) {
-  return icsForms.find(([id]) => id.toLowerCase() === formId.toLowerCase());
+  return [...icsForms, ...legacyIcsForms].find(([id]) => id.toLowerCase() === formId.toLowerCase());
 }
 
 function textValue(value: unknown) {

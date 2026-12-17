@@ -71,6 +71,10 @@ try {
   }
 
   assert.match(await page.locator('#plume-zone-meaning-summary').textContent(), /AEGL-3.*AEGL-2.*AEGL-1/);
+  assert.ok(await page.locator('#plume-zone-opacity').isVisible(), 'AEGL opacity control must remain visible in the map toolbar');
+  assert.ok(await page.locator('#plume-aegl-legend').isVisible(), 'AEGL legend must remain visible over the map');
+  await page.locator('#plume-zone-opacity').fill('0.65');
+  assert.equal(await page.locator('#plume-zone-opacity-value').textContent(), '65%', 'AEGL opacity must update without rerunning the model');
   assert.equal(await page.locator('[data-plume-layer="zones"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('[data-plume-layer="centerline"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('[data-plume-layer="ergProtective"]').getAttribute('aria-pressed'), 'false');

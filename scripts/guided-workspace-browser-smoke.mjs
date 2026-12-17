@@ -22,8 +22,10 @@ try {
         weatherSnapshot:{windSpeedMph:6,windDirDeg:270,source:'QA saved weather',observedAt:new Date().toISOString()}};
       localStorage.setItem('hazmatiq_incidents.v3:' + scope, JSON.stringify([incident]));
       localStorage.setItem('hazmatiq_active_incident_id.v3:' + scope, incidentId);
-      window.HazMatIQ.showView('guided-response',{skipGuidedResolution:true});
     }, {profile,incidentId});
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.waitForFunction(() => typeof window.HazMatIQ?.showView === 'function' && !!window.HazMatIQGuidedResponse?.buildPhaseActionPlan);
+    await page.evaluate(() => window.HazMatIQ.showView('guided-response',{skipGuidedResolution:true}));
     const nav = page.locator('.guided-phase-nav-button');
     await nav.first().waitFor();
     assert.equal(await nav.count(),7);
@@ -46,13 +48,13 @@ try {
     await card.getByLabel('Goal Status for phase 4').selectOption('In Progress');
     await card.getByRole('button',{name:'Save phase update'}).click();
     await page.waitForFunction(id => {
-      const incident=JSON.parse(localStorage.getItem('hazmatiq_incidents.v3:default-org:anonymous')||'[]').find(x=>x.incidentId===id);
+      const incident=window.HazMatIQ.reportsApi.getIncidentById(id);
       return incident?.guidedResponsePhaseState?.['mitigation-strategy']?.status==='In Progress' &&
         incident?.operationalActionPlan?.phases?.[3]?.objectives?.length>=3 &&
         incident?.guidedResponseTacticalRecord?.incidentId===id;
     }, incidentId);
     const recorded=await page.evaluate(id=>{
-      const incident=JSON.parse(localStorage.getItem('hazmatiq_incidents.v3:default-org:anonymous')).find(x=>x.incidentId===id);
+      const incident=window.HazMatIQ.reportsApi.getIncidentById(id);
       return { plan:incident.operationalActionPlan.phases[3], snapshot:incident.guidedResponsePhaseState['mitigation-strategy'].sourcePlan };
     },incidentId);
     assert.deepEqual(recorded.plan.objectives, recorded.snapshot.map(x=>x.text));

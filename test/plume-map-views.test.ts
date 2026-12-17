@@ -321,7 +321,7 @@ describe("plume map views", () => {
 
   it("uses only verified AEGL zones with the required safety colors and weather freshness bands", () => {
     expect(plumeUi).toContain("const threatZoneColorNames = { 3: 'red', 2: 'orange', 1: 'yellow' }");
-    expect(plumeUi).toContain("const threatZoneColors = { 3: '#d71920', 2: '#f28c18', 1: '#ffd323' }");
+    expect(plumeUi).toContain("const threatZoneColors = Object.freeze({ 3: '#FF003C', 2: '#FF7800', 1: '#EEFF41' })");
     expect(plumeUi).toContain("zone.thresholdKind === 'AEGL'");
     expect(plumeUi).toContain("if (ageMinutes <= 10) return { status: 'Current'");
     expect(plumeUi).toContain("if (ageMinutes <= 30) return { status: 'Recent / verify'");
@@ -330,6 +330,22 @@ describe("plume map views", () => {
     expect(html).toContain('id="plume-weather-age"');
     expect(html).toContain('id="plume-endpoint-duration"');
     expect(html).toContain('id="plume-wind-direction" type="number"');
+  });
+
+  it("keeps the Electric Spectrum presentation separate from plume geometry and ERG guides", () => {
+    expect(html).toContain('id="plume-zone-opacity"');
+    expect(html).toContain('id="plume-aegl-legend"');
+    expect(plumeUi).toContain('function normalizePlumePresentationGeometry(geometry)');
+    expect(plumeUi).toContain("function plumeAeglFillOpacityExpression(multiplier = plumeZoneOpacity)");
+    expect(plumeUi).toContain("id: 'hazmat-threat-zones-shade'");
+    expect(plumeUi).toContain("const ERG_PROTECTIVE_ACTION_COLOR = '#00D4FF'");
+    expect(plumeUi).toContain("const ERG_INITIAL_ISOLATION_COLOR = '#B86BFF'");
+    expect(plumeStyles).toContain('.plume-aegl-legend-item.level-3 i { background: #FF003C; }');
+    expect(plumeStyles).toContain('.plume-aegl-legend-item.level-2 i { background: #FF7800; }');
+    expect(plumeStyles).toContain('.plume-aegl-legend-item.level-1 i { background: #EEFF41; }');
+    expect(plumeUi).toContain('return [1, 0, 60 / 255, 0.54]');
+    expect(plumeUi).toContain('return [1, 120 / 255, 0, 0.4]');
+    expect(plumeUi).toContain('return [238 / 255, 1, 65 / 255, 0.29]');
   });
 
   it("preserves the verified master chemical link and live observation timestamp for plotting", () => {
@@ -347,7 +363,8 @@ describe("plume map views", () => {
     expect(plumeUi).toContain("function ergOverlayToGeoJson(result, origin)");
     expect(plumeUi).toContain("overlayMode: 'erg-protective-action'");
     expect(plumeUi).toContain("overlayMode: 'erg-initial-isolation'");
-    expect(plumeUi).toContain("color: '#ff7a00'");
+    expect(plumeUi).toContain("const ERG_PROTECTIVE_ACTION_COLOR = '#00D4FF'");
+    expect(plumeUi).toContain("const ERG_INITIAL_ISOLATION_COLOR = '#B86BFF'");
     expect(plumeUi).toContain('ERG Initial Isolation / Protective Action Overlay — not a modeled plume or AEGL zone.');
     expect(plumeUi).toContain('Bright orange circle: ERG Initial Isolation. Any protective-action guide area is separate; neither is a toxic concentration zone.');
     expect(plumeUi).toContain('function renderErgOverlay(geojson, label)');
@@ -454,6 +471,14 @@ describe("plume map views", () => {
     expect(plumeHtml).not.toMatch(/plume-weather-verification[\s\S]*<details class="plume-input-review plume-weather-review"/);
   });
 
+  it('keeps weather verification source rows readable and timezone-aware across the control width', () => {
+    expect(plumeHtml).toContain('id="plume-weather-station-name"');
+    expect(plumeHtml).toContain('id="plume-weather-local-time"');
+    expect(plumeUi).toContain('function formatLocalWeatherObservation');
+    expect(plumeStyles).toContain('grid-column: 1 / -1 !important;');
+    expect(plumeStyles).toContain('.plume-weather-review .plume-weather-verification > small');
+  });
+
   it("coalesces live-weather requests and retains a current location-matched observation during provider failures", () => {
     expect(plumeUi).toContain("async function fetchWeatherSources(lat, lon, { force = false } = {})");
     expect(plumeUi).toContain("fetchJson(`/api/weather/current?${proxyQuery}`");
@@ -483,7 +508,7 @@ describe("plume map views", () => {
   });
 
   it("renders AEGL zones by numeric LOC with tactical colors, labels, and restrained release emphasis", () => {
-    expect(plumeUi).toContain("const threatZoneColors = { 3: '#d71920', 2: '#f28c18', 1: '#ffd323' }");
+    expect(plumeUi).toContain("const threatZoneColors = Object.freeze({ 3: '#FF003C', 2: '#FF7800', 1: '#EEFF41' })");
     expect(plumeUi).toContain("'fill-opacity'");
     expect(plumeUi).toContain("'line-width': 8");
     expect(plumeUi).toContain("'Red: AEGL-3 · Orange: AEGL-2 · Yellow: AEGL-1'");

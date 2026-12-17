@@ -1639,6 +1639,21 @@ h1 { font-weight: 800; }
   width: 100%;
 }
 
+.ics-form-field:has(input[type="checkbox"]) {
+  display: flex;
+  grid-template-columns: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #8da7ba;
+  border-radius: 4px;
+  background: #fff;
+}
+
+.ics-form-field:has(input[type="checkbox"]) span { order: 2; color: #172c3e; }
+.ics-form-field input[type="checkbox"] { width: 18px; height: 18px; }
+
 .ics-form-field input:disabled,
 .ics-form-field textarea:disabled {
   color: var(--text);
