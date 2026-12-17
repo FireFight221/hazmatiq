@@ -68,6 +68,15 @@ describe('secure Platform Owner administrator access code', () => {
     const trustedLogin = await app.request('/api/auth/admin-code', { method: 'POST', headers: { Cookie: 'emergenz_admin_trusted=' + trustedDevice, 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '9876543210', remember: true }) });
     expect(trustedLogin.status).toBe(200);
     expect(await trustedLogin.json()).toMatchObject({ trustedDevice: true, user: { role: 'owner' } });
-    expect((await app.request('/api/auth/admin-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '9876543210' }) })).status).toBe(502);
+    const newDeviceLogin = await app.request('/api/auth/admin-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '9876543210' }) });
+    expect(newDeviceLogin.status).toBe(200);
+    const loginBody = await newDeviceLogin.json();
+    expect(loginBody).toMatchObject({ trustedDevice: false, user: { role: 'owner' } });
+    expect(loginBody.mfaRequired).toBeUndefined();
+    expect(newDeviceLogin.headers.get('set-cookie')).toContain('emergenz_session=');
+    expect(newDeviceLogin.headers.get('set-cookie')).toContain('HttpOnly');
+    const rejected = await app.request('/api/auth/admin-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '0123456789' }) });
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('set-cookie')).toBeNull();
   });
 });
