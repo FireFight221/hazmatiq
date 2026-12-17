@@ -1801,7 +1801,6 @@ const icsFormCatalog = [
   ['214', 'ICS 214 Activity Log'],
   ['215', 'ICS 215 Operational Planning Worksheet'],
   ['215A', 'ICS 215A IAP Safety Analysis'],
-  ['NOTES', 'Command Notes'],
 ];
 let incidentTimerInterval = null;
 let incidentSyncTimer = null;
@@ -3987,24 +3986,13 @@ function renderActiveIcsFormList() {
   document.getElementById('open-current-incident-summary-btn')?.toggleAttribute('hidden', !incident);
   icsFormCatalog.forEach(([id, title]) => {
     const tile = document.createElement('a');
-    const isLocalSheet = id === 'NOTES';
-    const formNumber = isLocalSheet ? 'Command Notes' : `ICS ${id.replace(/^213RR$/, '213 RR')}`;
-    const description = isLocalSheet ? (incident ? 'Auto-filled Incident Notes' : 'Incident Notes Sheet') : title.replace(/^ICS\s+\S+\s+/, '');
+    const formNumber = `ICS ${id.replace(/^213RR$/, '213 RR')}`;
+    const description = title.replace(/^ICS\s+\S+\s+/, '');
     tile.className = 'report-form-tile';
     tile.href = `/api/ics-forms/${encodeURIComponent(id)}/original`;
     tile.target = '_blank';
     tile.rel = 'noopener';
-    if (isLocalSheet && incident) {
-      // With an active incident, Command Notes opens auto-filled with every
-      // note saved from Command > Add Incident Note.
-      tile.removeAttribute('target');
-      tile.dataset.autofill = 'incident';
-      tile.addEventListener('click', (event) => {
-        event.preventDefault();
-        void openIncidentIcsForm(incident.incidentId, id);
-      });
-    }
-    tile.setAttribute('aria-label', isLocalSheet ? (incident ? 'Command Notes auto-filled from incident notes' : 'Command Notes fillable PDF') : `${formNumber} ${description} original government-issued PDF`);
+    tile.setAttribute('aria-label', `${formNumber} ${description} original government-issued PDF`);
     const number = document.createElement('strong');
     number.className = 'report-form-number';
     number.textContent = formNumber;
@@ -4256,10 +4244,23 @@ function incidentClientTimeZone() {
 
 function incidentIcsRecord(incident) {
   if (!incident) return incident;
-  // Command Notes timestamps print in the responder's local time zone.
+  const incidentId = incident.incidentId;
+  const incidentScoped = (key) => {
+    const values = readIncidentCommandStorage(key, []);
+    return Array.isArray(values) ? values.filter((item) => !item?.incidentId || item.incidentId === incidentId) : [];
+  };
+  // Monitoring is stored in the existing incident-scoped local workspace. It
+  // is copied into the report payload only; the monitoring logic is unchanged.
   const clientTimeZone = incident.clientTimeZone || incidentClientTimeZone();
-  if (incident.status === 'Completed') return { ...incident, clientTimeZone };
-  return { ...incident, clientTimeZone, operationalActionPlan: buildIncidentActionPlan(incident) };
+  const enriched = {
+    ...incident,
+    clientTimeZone,
+    monitoringActivity: incidentScoped('hazmatiq_monitor_activity_log'),
+    monitoringReadings: incidentScoped('hazmatiq_monitor_readings'),
+    monitoringAssignments: incidentScoped('hazmatiq_incident_monitor_assignments'),
+  };
+  if (incident.status === 'Completed') return enriched;
+  return { ...enriched, operationalActionPlan: buildIncidentActionPlan(incident) };
 }
 
 async function openIncidentIcsForm(incidentId, formId) {
@@ -4286,7 +4287,7 @@ async function openIncidentIcsForm(incidentId, formId) {
   fieldsContainer.replaceChildren();
   status.textContent = 'Preparing auto-filled worksheet…';
   document.getElementById('ics-original-download').href = `/api/ics-forms/${encodeURIComponent(formId)}/original`;
-  setText('ics-original-download', formId === 'NOTES' ? 'Blank Command Notes sheet' : 'Original FEMA form & instructions');
+  setText('ics-original-download', 'Original FEMA form & instructions');
 
   try {
     const response = await fetch(`/api/ics-forms/${encodeURIComponent(formId)}/prepare`, {
@@ -4306,11 +4307,14 @@ async function openIncidentIcsForm(incidentId, formId) {
       label.className = 'ics-form-field';
       const caption = document.createElement('span');
       caption.textContent = formatIcsFieldLabel(field.name);
-      const control = document.createElement(field.multiline ? 'textarea' : 'input');
-      if (!field.multiline) control.type = 'text';
+      const isCheckbox = field.type === 'checkbox';
+      const control = document.createElement(isCheckbox ? 'input' : field.multiline ? 'textarea' : 'input');
+      if (isCheckbox) control.type = 'checkbox';
+      else if (!field.multiline) control.type = 'text';
       else control.rows = 3;
       control.name = field.name;
-      control.value = field.value || '';
+      if (isCheckbox) control.checked = field.value === true;
+      else control.value = field.value || '';
       control.dataset.source = field.source;
       control.addEventListener('input', () => { control.dataset.dirty = 'true'; });
       label.append(caption, control);
@@ -4337,9 +4341,9 @@ function saveOpenIcsForm() {
   const existing = incident.icsForms?.[openIcsForm.formId] || { fields: {} };
   const fields = { ...(existing.fields || {}) };
   document.querySelectorAll('#ics-form-fields input[data-dirty="true"], #ics-form-fields textarea[data-dirty="true"]').forEach((control) => {
-    fields[control.name] = control.value; // An intentionally cleared field must stay blank.
+    fields[control.name] = control.type === 'checkbox' ? control.checked : control.value; // An intentionally cleared field must stay blank.
     delete control.dataset.dirty;
-    control.dataset.source = control.value.trim() ? 'manual' : 'blank';
+    control.dataset.source = control.type === 'checkbox' ? 'manual' : control.value.trim() ? 'manual' : 'blank';
   });
   const now = new Date().toISOString();
   incidents[index] = {
@@ -4436,7 +4440,11 @@ async function refreshOpenIcsForm() {
     const values = new Map(prepared.fields.map((field) => [field.name, field]));
     document.querySelectorAll('#ics-form-fields input, #ics-form-fields textarea').forEach((control) => {
       const field = values.get(control.name);
-      if (field && control.dataset.dirty !== 'true') { control.value = field.value || ''; control.dataset.source = field.source; }
+      if (field && control.dataset.dirty !== 'true') {
+        if (control.type === 'checkbox') control.checked = field.value === true;
+        else control.value = field.value || '';
+        control.dataset.source = field.source;
+      }
     });
     await refreshIcsPdfPreview(incident, selection);
   } catch {

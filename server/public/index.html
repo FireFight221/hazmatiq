@@ -2062,12 +2062,12 @@
             <header class="reports-heading"><div><h1>Reports &amp; ICS Forms</h1><p class="reports-subtitle">COMMAND WORKSHEETS</p></div><span class="reports-auto-badge">Auto-filled from saved incident data</span></header>
             <div class="panel-card report-center">
               <nav class="report-tabs" aria-label="Reports workspace">
-                <button class="report-workspace-card primary-btn" type="button" data-report-tab="library" aria-pressed="true"><span aria-hidden="true">▤</span><strong>ICS Forms Library</strong><small>Original government-issued fillable PDFs</small><b id="report-library-count">15 forms</b></button>
+                <button class="report-workspace-card primary-btn" type="button" data-report-tab="library" aria-pressed="true"><span aria-hidden="true">▤</span><strong>ICS Forms Library</strong><small>Original FEMA fillable PDFs</small><b id="report-library-count">14 forms</b></button>
                 <button class="report-workspace-card ghost-btn" type="button" data-report-tab="current" aria-pressed="false"><span aria-hidden="true">◷</span><strong>Active Incident Report</strong><small>Live incident brief and auto-filled ICS forms</small><b id="report-active-count">No active incident</b></button>
                 <button class="report-workspace-card ghost-btn" type="button" data-report-tab="previous" aria-pressed="false"><span aria-hidden="true">✓</span><strong>Completed Incidents</strong><small>Review closed incidents and their saved forms</small><b id="report-completed-count">0 completed</b></button>
               </nav>
               <section id="report-library-section" class="report-section">
-                <div class="reports-section-heading"><div><h2>ICS Forms Library</h2><p>Original FEMA fillable forms. Recorded updates flow into incident forms; manual corrections stay saved.</p></div><a href="https://training.fema.gov/emiweb/is/icsresource/icsforms/" target="_blank" rel="noopener noreferrer">FEMA originals &amp; instructions ↗</a></div>
+                <div class="reports-section-heading"><div><h2>ICS Forms Library</h2><p>Original FEMA fillable forms. Open an active incident to start with its populated ICS 201; manual field and checkbox corrections stay saved.</p></div><a href="https://training.fema.gov/emiweb/is/icsresource/icsforms/" target="_blank" rel="noopener noreferrer">FEMA originals &amp; instructions ↗</a></div>
                 <div id="ics-form-library-list" class="incident-ics-form-list"></div>
                 <p class="muted">Original FEMA layouts and pages are preserved.</p>
               </section>
@@ -2075,7 +2075,7 @@
                 <h2>Active Incident Report</h2><p class="muted">The incident brief and worksheets update as incident information is saved.</p>
                 <div id="current-incident-list" class="report-incident-list"></div>
                 <div id="current-incident-options" class="report-form-options" tabindex="-1">
-                  <button class="ghost-btn" id="open-current-incident-summary-btn" type="button">Open / Edit Incident Brief</button>
+                  <button class="ghost-btn" id="open-current-incident-summary-btn" type="button">Open Populated ICS 201</button>
                   <div id="active-ics-form-list" class="incident-ics-form-list"></div>
                 </div>
               </section>
@@ -2130,8 +2130,8 @@
                 </div>
                 <p class="muted" id="ics-form-editor-status" role="status" aria-live="polite"></p>
                 <div class="ics-pdf-actions"><a id="ics-pdf-download" class="ghost-btn" hidden>Download Editable PDF</a><a id="ics-original-download" target="_blank" rel="noopener">Original FEMA form &amp; instructions</a></div>
-                <iframe id="ics-pdf-preview" class="ics-pdf-preview" title="Auto-filled editable ICS worksheet"></iframe>
-                <details id="ics-form-corrections"><summary>Saved Field Corrections (Optional)</summary><p>These changes are saved with the incident. The preview refreshes after saving. PDF viewer edits must be downloaded to retain them.</p><div id="ics-form-fields" class="ics-form-fields"></div></details>
+                <iframe id="ics-pdf-preview" class="ics-pdf-preview" title="Official FEMA ICS form populated from the incident"></iframe>
+                <details id="ics-form-corrections"><summary>Complete or correct fields in EMERGENZ</summary><p>These text fields and checkboxes save directly to the incident and take precedence over future automatic refreshes. The PDF preview and download use the same generated document.</p><div id="ics-form-fields" class="ics-form-fields"></div></details>
               </section>
             </div>
           </section>

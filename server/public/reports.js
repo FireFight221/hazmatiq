@@ -40,7 +40,7 @@
       api.prepareCompletedIncidentDeletion?.(target.dataset.deleteIncident);
     } else if (target.id === 'open-current-incident-summary-btn') {
       const activeId = api.getActiveIncidentId();
-      if (activeId) api.openIncidentSummary(activeId);
+      if (activeId) void api.openIncidentIcsForm(activeId, '201');
     } else if (target.id === 'back-to-incident-reports-btn') {
       api.closeIncidentSummary();
     } else if (target.id === 'edit-incident-summary-btn') {
@@ -94,10 +94,20 @@
     }
     root.dataset.lifecycleContext = context.sourcePage || 'navigation';
     if (context.incidentId) root.dataset.activeIncidentId = context.incidentId;
-    const incident = context.incidentId ? reportsApi()?.getIncidentById?.(context.incidentId) : null;
+    const api = reportsApi();
+    const activeId = context.incidentId || api?.getActiveIncidentId?.();
+    const incident = activeId ? api?.getIncidentById?.(activeId) : null;
     const prefill = window.HazMatIQ.buildIcsPrefill?.(incident || undefined);
     if (prefill?.incidentId) root.dataset.icsPrefillIncidentId = prefill.incidentId;
-    reportsApi()?.renderIncidentLists?.();
+    api?.renderIncidentLists?.();
+    if (incident && root.dataset.defaultIcsIncident !== incident.incidentId) {
+      root.dataset.defaultIcsIncident = incident.incidentId;
+      const currentTab = root.querySelector('[data-report-tab="current"]');
+      if (currentTab) selectReportTab(currentTab);
+      window.setTimeout(() => {
+        if (document.getElementById('report')?.classList.contains('active')) api?.openIncidentIcsForm?.(incident.incidentId, '201');
+      }, 0);
+    }
   }
 
   window.HazMatIQ ||= {};
