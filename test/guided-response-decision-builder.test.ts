@@ -5,6 +5,8 @@ import { queryChemicalProfile } from "../server/src/chemical-companion.js";
 import "../server/public/guided-response-decision-builder.js";
 
 type BuilderApi = {
+  publicCareRecords: (profile: Record<string, unknown>) => Record<string, any[]>;
+  buildPhaseActionPlan: (input: Record<string, unknown>) => Record<string, any>[];
   buildGuidedResponseDecisions: (
     selectedChemical: Record<string, unknown>,
     linkedSources?: Record<string, unknown>,
@@ -297,6 +299,21 @@ describe("Guided Response tactical decision builder", () => {
     expect(flow.medical.criticalFacts.map((fact: Record<string, string>) => fact.value).join(" ")).toMatch(/fresh air|medical|oxygen/i);
     expect(flow.protectiveActions.criticalFacts.map((fact: Record<string, string>) => fact.label).join(" ")).toMatch(/ERG initial isolation|HAZSCOPE plume estimate/);
     expect(flow.sequence.every((stage: Record<string, any>) => stage.sources.length > 0)).toBe(true);
+  });
+
+  it("replaces undefined exposure-band codes with verified identity-specific public care references", () => {
+    const profile={header:{name:"Ammonia (anhydrous)",cas:"7664-41-7",un:"1005"}, decon:{preferredMethod:["Gas (<b1) — People: Air","Gas (b1-b2) — Water/Detergent"]}};
+    const care=builder.publicCareRecords(profile);
+    expect(care.decon).toHaveLength(2);
+    expect(care.decon.some((r:any)=>r.sourceName==="CDC / ATSDR")).toBe(true);
+    expect(care.medical[0].sourceName).toBe("EPA / NRT");
+    expect(care.framework.some((r:any)=>r.sourceName==="OSHA HAZWOPER")).toBe(true);
+    expect(care.references.some((r:any)=>r.sourceName==="HHS CHEMM" && r.kind==="reference")).toBe(true);
+    expect(builder.publicCareRecords({...profile,header:{...profile.header,un:"2672"}}).decon).toHaveLength(0);
+    const plan=builder.buildPhaseActionPlan({phaseId:"withdraw-decon-rehab",profile,masterId:10});
+    expect(plan).toHaveLength(4);
+    expect(JSON.stringify(plan)).not.toMatch(/\bb[12]\b/i);
+    expect(JSON.stringify(plan)).toContain("CDC / NIOSH");
   });
 
   it("fails closed in the canonical flow when source sections are missing", () => {

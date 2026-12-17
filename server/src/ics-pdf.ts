@@ -163,7 +163,7 @@ export async function fillIcsPdf(pdf: PDFDocument, id: string, incident: Inciden
   const continuationPages = await appendContinuations(pdf, id, incident, continuationSections);
   overflowFields.forEach(({ field }, index) => {
     const page = continuationPages[index];
-    const references = page ? [`Continued on Page ${page}`, `See Page ${page}`, `C${page}`] : [];
+    const references = page ? [`See C${index + 1}`, `C${index + 1}`, `Continued on Page ${page}`, `See Page ${page}`] : [];
     const marker = references.find((candidate) => fitsField(field, candidate, font, MIN_FONT_SIZE)) || '';
     field.setFontSize(MIN_FONT_SIZE);
     field.setText(marker);

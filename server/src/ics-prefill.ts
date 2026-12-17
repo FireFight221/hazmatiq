@@ -100,10 +100,25 @@ export function incidentActivity(incident: RecordValue): Array<{ time: string; d
     timeline.push({ type: 'decontamination-activity', changedAt: entry.changedAt || entry.createdAt || entry.timestamp, label: [entry.action, entry.method, entry.location, entry.status, entry.notes].map(text).filter(Boolean).join(' | '), changedBy: entry.changedBy || entry.enteredBy });
   });
   timeline.sort((a, b) => text((a as RecordValue)?.changedAt).localeCompare(text((b as RecordValue)?.changedAt)));
-  return timeline.filter((item): item is RecordValue => Boolean(item && typeof item === 'object')).map((item) => ({
-    time: text(item.changedAt || item.createdAt || item.timestamp),
-    detail: [item.type, item.label || item.message || item.action, item.from && `from ${text(item.from)}`, item.to && `to ${text(item.to)}`, item.evidence, item.changedBy].map(text).filter(Boolean).join(' | '),
-  }));
+  const phaseStatus = new Map<string,string>();
+  const phaseEvidence = new Map<string,string>();
+  return timeline.filter((item): item is RecordValue => Boolean(item && typeof item === 'object')).flatMap((item) => {
+    const phaseId = text(item.phaseId);
+    const status = text(item.status);
+    let label = text(item.label || item.message || item.action);
+    const evidence = text(item.evidence);
+    if (item.type === 'guided-response-phase' && phaseId && status && label.endsWith(': ' + status)) {
+      if (phaseStatus.get(phaseId) === status) {
+        if (!evidence || phaseEvidence.get(phaseId) === evidence) return [];
+        label = label.slice(0,-status.length-2) + ': Commander observation';
+      }
+      phaseStatus.set(phaseId,status);
+      phaseEvidence.set(phaseId,evidence);
+    }
+    return [{time:text(item.changedAt || item.createdAt || item.timestamp),
+      detail:[label || item.type, item.from && `from ${text(item.from)}`, item.to && `to ${text(item.to)}`, evidence, item.changedBy].map(text).filter(Boolean).join(' | ')}];
+  });
+
 }
 
 /** Fixed FEMA row limits must not hide recorded activity or roster entries. */
@@ -111,7 +126,7 @@ export function recordedIcsContinuations(formId: string, incident: RecordValue):
   const activity = incidentActivity(incident);
   const saved = (incident.icsForms as Record<string, { fields?: RecordValue }> | undefined)?.[formId]?.fields || {};
   const entries: Array<{ label: string; value: string }> = [];
-  const activityLimit = formId === '201' ? 22 : formId === '214' ? 60 : 0;
+  const activityLimit = formId === '201' ? 22 : formId === '214' ? 48 : 0;
   if (activityLimit && activity.length > activityLimit) {
     entries.push({
       label: `ICS ${formId} recorded incident activity beyond available rows`,
@@ -156,10 +171,10 @@ export function recordedIcsValue(formId: string, fieldName: string, incident: Re
   const plan = (incident.operationalActionPlan || {}) as RecordValue;
   const phases = (Array.isArray(plan.phases) ? plan.phases : []).filter((phase): phase is RecordValue => Boolean(phase && typeof phase === 'object'));
   const lines = (value: unknown) => (Array.isArray(value) ? value : []).map(text).filter(Boolean);
-  const goals = phases.map((phase) => `${text(phase.number)}. ${text(phase.goal)}`).join('\n');
-  const planTasks = phases.map((phase) => `${text(phase.number)}. ${text(phase.title)} [${text(phase.status) || 'Not Started'}]\n${lines(phase.objectives).map((task, index) => `  ${index + 1}. ${task}`).join('\n')}`).join('\n');
+  const goals = phases.map((phase) => `${text(phase.number)}. ${text(phase.goal)} [${text(phase.status) || 'Not Started'}${phase.status === 'Accomplished' && phase.completedAt ? ' — recorded ' + text(phase.completedAt) : ''}]`).join('\n');
+  const planTasks = phases.map((phase) => `${text(phase.number)}. ${text(phase.title)} [${text(phase.status) || 'Not Started'}${phase.status === 'Accomplished' && phase.completedAt ? ' — recorded ' + text(phase.completedAt) : ''}]\n${lines(phase.objectives).map((task, index) => `  ${index + 1}. ${task}`).join('\n')}`).join('\n');
   if (phases.length && ((formId === '202' && n === '3objectives') || (formId === '201' && n === '7currentandplannedobjectives'))) {
-    return [text(incident.objectives), `Planned response objectives (${text(plan.strategy)}):\n${goals}`].filter(Boolean).join('\n');
+    return [text(incident.objectives), `Planned response objectives and recorded phase status (${text(plan.strategy)}):\n${goals}`].filter(Boolean).join('\n');
   }
   const assignments = incidentAssignments(incident);
   const equipment = incidentEquipmentSummary(incident);
@@ -224,7 +239,7 @@ export function recordedIcsValue(formId: string, fieldName: string, incident: Re
     // Critical resource needs are a Planning/Logistics decision, not the
     // incident objectives; leave blank unless a request is recorded.
     if (n.startsWith('39criticalresourceneeds')) return '';
-    if (n.startsWith('29primarymaterials')) return [incident.chemicalName, incident.casNumber, incident.unNumber, incident.quantity, incident.containerType].map(text).filter(Boolean).join(' | ');
+    if (n.startsWith('29primarymaterials')) return [incident.chemicalName, incident.unNumber && `UN/NA ${text(incident.unNumber)}`].map(text).filter(Boolean).join(' | ');
   }
   if (formId === '206' && /^namerow/.test(n)) {
     const medical = assignments.filter((a) => /medical|rehab|ems/i.test(text(a.role)))[index];

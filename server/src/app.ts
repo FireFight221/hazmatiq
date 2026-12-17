@@ -30,11 +30,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createIcsTemplate, fillIcsPdf } from './ics-pdf.js';
 import { commandNotesText, formatNoteTimestamp } from './command-notes.js';
-import { recordedIcsValue } from "./ics-prefill.js";
-import { PDFCheckBox, PDFTextField } from "pdf-lib";
+import { recordedIcsValue, recordedIcsContinuations } from "./ics-prefill.js";
+import { PDFTextField } from "pdf-lib";
 import { getDb } from "./db.js";
 import * as schema from "./schema.js";
-import { NIOSH_IDENTITY_STATUS, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
+import { NIOSH_IDENTITY_STATUS, listCompanionCatalog, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
+import { listOfficialCameo, officialCameoProfile, listOfficialNiosh, officialNioshProfile, referenceLibrarySummary } from "./chemical-reference-library.js";
 import { reviewedSourceLinksForMaster } from "./chemical-companion/reviewed-source-links.js";
 import { plumeConfidenceHalfAngleDeg, runPlume } from "../../src/lib/model/plume.js";
 import { ALOHA_ROUGHNESS_PRESETS_M, ALOHA_TECH_DOC_REFERENCE, ALOHA_MIN_RELEASE_DURATION_SEC, alohaStabilityClass, clampReleaseDuration, type StabilityDetermination } from "../../src/lib/model/alohaMethod.js";
@@ -56,7 +57,8 @@ import { searchStarterHazards } from "../../src/lib/hazard-id/hazardSearch.js";
 import { UNKNOWN_SUBSTANCE_ID, matchesUnknownSubstanceQuery, unknownSubstanceProfile, unknownSubstanceSearchResult } from "../../src/lib/hazard-id/unknownSubstanceProtocol.js";
 import { starterHazardProfile } from "../../src/lib/hazard-id/hazardProfileAdapter.js";
 import type { HazardIdLane } from "../../src/lib/hazard-id/hazardTypes.js";
-import { lookupCriticalInfrastructure, type ThreatZoneFeature } from "./critical-infrastructure.js";
+import { lookupStructures } from "./structure-exposure.js";
+import { lookupCriticalInfrastructure, classifyFacilitiesByThreatZone, type CriticalFacility, type ThreatZoneFeature } from "./critical-infrastructure.js";
 import { findTier2FacilitiesInBounds, TIER2_SOURCE_SYSTEM, validateMapBounds } from "./tier2/importer.js";
 import { tier2ChildCounts } from "./tier2/verify-links.js";
 import { queryFirms } from "./wildfire/firms.js";
@@ -1014,9 +1016,11 @@ const icsForms = [
   ["215", "ICS 215 Operational Planning Worksheet", "ics-215.pdf"],
   ["215A", "ICS 215A IAP Safety Analysis", "ics-215a.pdf"],
 ] as const;
-// Retain the legacy local sheet for existing direct links, but never expose it
-// as an ICS form in Reports or the official FEMA catalog.
-const legacyIcsForms = [["NOTES", "Command Notes", "command-notes.pdf"]] as const;
+
+const legacyIcsForms = [
+  // Retained for existing command-note records, but not presented as an official FEMA form.
+  ["NOTES", "Command Notes", "command-notes.pdf"],
+] as const;
 
 function getIcsForm(formId: string) {
   return [...icsForms, ...legacyIcsForms].find(([id]) => id.toLowerCase() === formId.toLowerCase());
@@ -1024,11 +1028,6 @@ function getIcsForm(formId: string) {
 
 function textValue(value: unknown) {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
-}
-
-function checkboxValue(value: unknown) {
-  if (value === true || value === 1) return true;
-  return typeof value === "string" && /^(?:true|yes|checked|on|1)$/i.test(value.trim());
 }
 
 function incidentContainerSummary(incident: Record<string, unknown>, detailed = false) {
@@ -1137,21 +1136,28 @@ function protectionLevelForIcs(incident: Record<string, unknown>, profile: Recor
 
 function chemicalMitigationsForIcs(incident: Record<string, unknown>) {
   const profile = incidentChemicalProfile(incident);
-  const ppe = profileSection(profile, "ppeRespiratory");
-  const decon = profileSection(profile, "decon");
-  const medical = profileSection(profile, "medical");
+  const header = profileSection(profile, "header");
+  const recommendation = profileSection(profile, "ppeRecommendation");
+  const exposure = profileSection(profile, "exposures");
   const level = protectionLevelForIcs(incident, profile);
+  const scba = recommendation.scbaRequired === true || /\bSCBA\b|\bLevel\s+A\b/i.test(level);
+  const ammonia = String(header.cas || incident.casNumber || '') === '7664-41-7'
+    && String(header.un || incident.unNumber || '') === '1005'
+    && /ammonia/i.test(String(header.name || incident.chemicalName || ''));
+  const approvedDecon = textValue(incident.deconPlan || incident.decontaminationPlan).trim();
+  // A source product or method list is NOT an approved equipment or decon plan.
+  // Never promote cartridge recommendations or unrelated imported decon methods.
   return [
-    level && `Required protection level: ${level}`,
-    profileText(ppe.bestMatch) && `PPE best match: ${profileText(ppe.bestMatch)}`,
-    // Source product lists can include air-purifying cartridges; the
-    // protection level above governs whether any APR may be used.
-    profileText(ppe.respiratorRecommendations) && `Respirator products listed in source (use only as permitted by the protection level): ${profileText(ppe.respiratorRecommendations, 450)}`,
-    profileText(decon.preferredMethod) && `Decon: ${profileText(decon.preferredMethod, 350)}`,
-    profileText(decon.patientVictimDecon) && `Patient decon: ${profileText(decon.patientVictimDecon, 500)}`,
-    profileText(decon.runoffContainment) && `Runoff: ${profileText(decon.runoffContainment, 300)}`,
-    profileText(medical.firstAid) && `First aid: ${profileText(medical.firstAid, 450)}`,
-  ].filter(Boolean).join("\n").slice(0, 1800);
+    level ? `Required protection level: ${level}` : 'PPE: Confirm chemical, exposure conditions and protection requirements with Incident Command before entry.',
+    scba ? 'Respiratory protection: SCBA as required; do not substitute air-purifying respirators or cartridges.' : 'Respiratory and suit selection: verify task, measured conditions, compatibility and agency respiratory protection requirements.',
+    profileText(exposure.idlh || header.idlh) ? `IDLH reference: ${profileText(exposure.idlh || header.idlh)}. Not an entry clearance.` : '',
+    'Safety: Confirm zones, monitoring, backup, withdrawal criteria, communications and decon readiness before any authorized task.',
+    approvedDecon ? `Recorded decontamination plan (review applicability): ${approvedDecon}` : ammonia
+      ? 'Decontamination reference (NIOSH ammonia emergency response card): soap and water for contaminated personnel/PPE as applicable to the approved plan. Distinguish personal decon from source control; do not direct water at the spill or leak. Control contaminated runoff.'
+      : 'Decontamination: Confirm an incident-specific personnel, equipment and patient plan with the qualified specialist; verify compatibility and runoff controls. No medium selected automatically.',
+    ammonia ? 'Reference: CDC/NIOSH Emergency Response Safety and Health Database — Ammonia, anhydrous (CDC emergency response card 29750013).' : '',
+    'Incident Command / Safety Officer review required. Do not interpret this draft as authorization to enter or execute a control task.',
+  ].filter(Boolean).join("\n");
 }
 
 function guidedAssignmentsForIcs(incident: Record<string, unknown>) {
@@ -1285,18 +1291,29 @@ function automaticIcsValue(fieldName: string, incident: Record<string, unknown>,
       .filter(Boolean)
       .join(" · ");
   }
-  if (/^containertyperow1$/.test(normalized)) {
-    return incidentContainerSummary(incident, true);
+  if (formId === "208HM") {
+    const header = profileSection(profile, "header");
+    if (normalized === "19materialrow1") return textValue(header.name || incident.chemicalName);
+    if (normalized === "containertyperow1") {
+      const container = textValue(incident.containerType);
+      return container.match(/^MC[- ]?\d{3}(?:\b|$)/i)?.[0] || container;
+    }
+    if (normalized === "qtyrow1") {
+      const quantity = textValue(incident.quantity || incident.amountReleased);
+      const unit = textValue(incident.releaseQuantityUnit || incident.quantityUnit);
+      return quantity ? [quantity,unit || '(unit not recorded)'].join(' ') : '';
+    }
+    if (normalized === "phrow1") return profileText(properties.pH || properties.ph);
+    if (normalized === "comment") return [
+      header.cas || incident.casNumber ? `CAS: ${profileText(header.cas || incident.casNumber)}` : '',
+      header.un || incident.unNumber ? `UN/NA: ${profileText(header.un || incident.unNumber)}` : '',
+      header.ergGuide || incident.ergGuide ? `ERG guide: ${profileText(header.ergGuide || incident.ergGuide)}` : '',
+      header.hazard ? `Hazard class: ${profileText(header.hazard)}` : '',
+      incidentContainerSummary(incident,true),
+    ].filter(Boolean).join(' | ');
   }
-  if (normalized.includes("primarymaterialsorhazards") || /^19materialrow1$/.test(normalized)) {
-    return [
-      chemicalIdentityForIcs(incident),
-      incident.quantity,
-      incidentContainerSummary(incident),
-    ]
-      .map(textValue)
-      .filter(Boolean)
-      .join(" · ");
+  if (normalized.includes("primarymaterialsorhazards")) {
+    return chemicalIdentityForIcs(incident);
   }
   if (normalized.startsWith("5situationsummary")) {
     return [
@@ -1355,6 +1372,7 @@ app.get("/api/manifest", async (c) => {
   return c.json({
     version,
     generatedAt: new Date().toISOString(),
+    chemicalLibrary: referenceLibrarySummary(),
     sources: Object.fromEntries(
       rows.map((r) => [
         r.key,
@@ -1388,11 +1406,50 @@ app.get("/api/hazards/:lane/:id/profile", (c) => {
   return profile ? c.json(profile) : c.json({ error: "not found" }, 404);
 });
 
+// Source-specific read-only browse endpoints preserve the legacy application API
+// and never turn a raw source record into an operational master chemical.
+function referencePage(c: Context) {
+  const offset = Number(c.req.query("offset") ?? 0);
+  const limit = Number(c.req.query("limit") ?? 50);
+  return Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 500
+    ? { offset, limit } : null;
+}
+
+app.get("/api/chemicals/library", (c) => c.json(referenceLibrarySummary()));
+
+app.get("/api/chemicals/catalog", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid catalogue pagination" }, 400);
+  return c.json(listCompanionCatalog(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/cameo/reference", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid reference pagination" }, 400);
+  return c.json(listOfficialCameo(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/cameo/reference/:id", (c) => {
+  const profile = officialCameoProfile(c.req.param("id"));
+  return profile ? c.json(profile) : c.json({ error: "CAMEO reference record not found" }, 404);
+});
+
+app.get("/api/niosh/reference", (c) => {
+  const page = referencePage(c);
+  if (!page) return c.json({ error: "Invalid reference pagination" }, 400);
+  return c.json(listOfficialNiosh(c.req.query("q") ?? "", page.offset, page.limit));
+});
+
+app.get("/api/niosh/reference/:id", (c) => {
+  const profile = officialNioshProfile(c.req.param("id"));
+  return profile ? c.json(profile) : c.json({ error: "NIOSH reference record not found" }, 404);
+});
+
 app.get("/api/chemicals", async (c) => {
   const db = getDb();
   const q = c.req.query("q");
   const hazClass = c.req.query("class");
-  const rows = await db.select().from(schema.chemicals).limit(500);
+  const rows = await db.select().from(schema.chemicals);
   const filtered = rows.filter((r) => {
     const hazardClass = JSON.parse(r.hazardClass as unknown as string) as string[];
     if (hazClass && !hazardClass.includes(hazClass)) return false;
@@ -1409,7 +1466,7 @@ app.get("/api/chemicals", async (c) => {
       casList.some((u) => u.includes(q))
     );
   });
-  return c.json({ chemicals: filtered });
+  return c.json({ chemicals: filtered, source: "CAMEO-derived application subset", masterCatalogue: "/api/chemicals/catalog", libraryCoverage: "/api/chemicals/library" });
 });
 
 app.get("/api/chemicals/search", async (c) => {
@@ -3121,8 +3178,46 @@ app.post("/api/threat-zones/facilities", async (c) => {
     return c.json({ error: "threat-zone polygon geometry is required", status: "error" }, 400);
   }
   try {
-    const result = await lookupCriticalInfrastructure(zones);
-    return c.json(result, result.status === "error" ? 502 : 200);
+    const [result, structures] = await Promise.all([
+      lookupCriticalInfrastructure(zones),
+      Promise.allSettled(zones.map(zone => lookupStructures(zone))),
+    ]);
+    // Tier II follows the existing account restriction; do not return contacts,
+    // inventory quantities, or other private filing fields here.
+    const account = accountForRequest(c);
+    let tier2Available = false;
+    let tier2: CriticalFacility[] = [];
+    if (account && account.plan !== "commander_trial") {
+      try {
+        const rows = await getDb().select().from(schema.tier2Facilities);
+        tier2 = rows.filter(row => row.latitude != null && row.longitude != null
+          && Number.isFinite(row.latitude) && Number.isFinite(row.longitude)
+          && Math.abs(row.latitude) <= 90 && Math.abs(row.longitude) <= 180
+          && !row.deRegistrationDate).map(row => ({
+          id: `tier2:${row.id}`, name: row.facilityName || row.companyName || "Unnamed Tier II facility",
+          category: "tier2", latitude: row.latitude!, longitude: row.longitude!,
+          source: "EMERGENZ imported Tier II", sourceUpdatedAt: row.lastModifiedDate || row.filingYear,
+          retrievedAt: row.importedAt, metadata: { filingYear: row.filingYear, coordinateSource: row.coordinateSource },
+        }));
+        tier2Available = true;
+      } catch { /* Keep external results available when local inventory is unavailable. */ }
+    }
+    const local = classifyFacilitiesByThreatZone(zones, tier2);
+    const enriched = result.zones.map((zone, index) => {
+      const structureResult = structures[index];
+      return { ...zone, structures: structureResult?.status === "fulfilled" ? structureResult.value : null,
+        structureStatus: structureResult?.status === "fulfilled" ? "available" : "unavailable",
+        tier2Count: tier2Available ? local.zones[index].facilities.length : null,
+        facilities: [...zone.facilities, ...local.zones[index].facilities],
+        facilityCounts: { ...zone.facilityCounts, tier2: local.zones[index].facilities.length },
+      };
+    });
+    const partial = result.status !== "available" || structures.some(row => row.status === "rejected") || !tier2Available;
+    const anyAvailable = result.status !== "error" || structures.some(row => row.status === "fulfilled") || tier2Available;
+    return c.json({ ...result, status: anyAvailable ? partial ? "stale" : "available" : "error", zones: enriched,
+      affectedFacilities: [...result.affectedFacilities, ...local.affectedFacilities],
+      coverageGaps: ["Building footprint counts are cumulative within each contour; smaller or unmapped structures may be absent.", "Tier II counts cover only authorized imported records with valid coordinates.", ...result.coverageGaps],
+    }, anyAvailable ? 200 : 502);
   } catch (error) {
     return c.json({
       status: "error",
@@ -3241,21 +3336,20 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
   const fields = loaded.pdf
     .getForm()
     .getFields()
-    .filter((field): field is PDFTextField | PDFCheckBox => field instanceof PDFTextField || field instanceof PDFCheckBox)
+    .filter((field): field is PDFTextField => field instanceof PDFTextField)
     .map((field) => {
       const hasSaved = Object.prototype.hasOwnProperty.call(savedFields, field.getName());
-      const saved = field instanceof PDFCheckBox ? checkboxValue(savedFields[field.getName()]) : textValue(savedFields[field.getName()]);
-      const automatic = field instanceof PDFTextField ? automaticIcsValue(field.getName(), incident, loaded.definition[0]) : '';
+      const saved = textValue(savedFields[field.getName()]);
+      const automatic = automaticIcsValue(field.getName(), incident, loaded.definition[0]);
       return {
         name: field.getName(),
-        type: field instanceof PDFCheckBox ? "checkbox" : "text",
         value: hasSaved ? saved : automatic,
         source: hasSaved ? "manual" : automatic ? "automatic" : "blank",
-        multiline: field instanceof PDFTextField ? field.isMultiline() : false,
+        multiline: field.isMultiline(),
       };
     });
   return c.json({ id: loaded.definition[0], title: loaded.definition[1], pages: loaded.pdf.getPageCount(),
-    format: loaded.definition[0] === "NOTES" ? 'EMERGENZ fillable notes sheet' : 'Original FEMA fillable form', fields });
+    format: loaded.definition[0] === "NOTES" ? 'EMERGENZ notes worksheet' : 'Incident worksheet mapped to original FEMA form', fields, continuations: recordedIcsContinuations(loaded.definition[0],incident) });
 });
 
 app.post("/api/ics-forms/:formId/pdf", async (c) => {

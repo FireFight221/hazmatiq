@@ -434,6 +434,35 @@
     });
   }
 
+  // Curated, narrowly identity-matched public guidance. A reference index is
+  // not represented as a chemical-data import. Never interpret legacy b1/b2
+  // exposure-band codes as a responder procedure without a verified legend.
+  function codedDecon(value) {
+    return /(?:[<>]\s*)?\bb[12]\b/i.test(String(value || ''));
+  }
+  function publicCareRecords(profile = {}) {
+    const header=profile.header || {};
+    const exactAmmonia=text(header.cas)==='7664-41-7' && text(header.un)==='1005' && /ammonia/i.test(text(header.name));
+    const exactChlorine=text(header.cas)==='7782-50-5' && text(header.un)==='1017' && /chlorine/i.test(text(header.name));
+    const record=(label,value,sourceName,sourceRecordId,sourceLocator,sourceUrl,sourceVersion,kind='published')=>({label,value,sourceName,sourceRecordId,sourceLocator,sourceUrl,sourceVersion,kind});
+    const osha=record('Emergency response framework','Confirm assigned decon responsibilities, written procedures, monitoring, backup, PPE and emergency medical support.','OSHA HAZWOPER','29 CFR 1910.120(q)','(q)(2), (q)(3), including emergency decontamination','https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.120/','Checked 2026-12-14');
+    const chemm=record('Patient decontamination reference','Use the patient-specific decontamination pathway; keep patient care separate from responder and equipment decon.','HHS CHEMM','Patient Decontamination','Patient decontamination framework','https://chemm.hhs.gov/incident-primer/decontamination','Checked 2026-12-14');
+    const medicalIndex=record('Medical reference','Look up the confirmed chemical in CHEMM and review with medical control.','HHS CHEMM','Patient Care index','Searchable chemical medical reference; link, not imported clinical instructions','https://chemm.hhs.gov/patient-care','Checked 2026-12-14','reference');
+    const nrtIndex=record('Agent guide index','Review an applicable NRT guide for first-phase consequence management; use with agency procedures.','EPA / NRT','CBRN QRG index','Official agent-guide index; reference link only','https://www.epa.gov/emergency-response/chemical-biological-radiological-and-nuclear-quick-reference-guides','Checked 2026-12-14','reference');
+    const decon=[],medical=[];
+    if(exactAmmonia) {
+      decon.push(record('Responder / equipment decon','Confirm an ammonia-compatible technical decon plan; soap and water for contaminated PPE/personnel as applicable. Do not direct water at the leak; contain contaminated runoff.','CDC / NIOSH','ERSH-DB Ammonia 29750013','Decontamination and emergency response','https://www.cdc.gov/niosh/ershdb/emergencyresponsecard_29750013.html','Checked 2026-12-14'));
+      const mmg='https://wwwn.cdc.gov/TSP/MMG/MMGDetails.aspx?mmgid=7&toxid=2';
+      decon.push(record('Patient decon','Distinguish gas-only exposure without skin/eye irritation from liquid contamination or symptomatic exposure. Review prompt clothing removal and skin/eye irrigation under medical direction.','CDC / ATSDR','Ammonia MMG (archived)','Prehospital Management / Decontamination Zone',mmg,'Archive; checked 2026-12-14'));
+      medical.push(record('Clinical priorities','Assess respiratory distress, airway injury, eye/skin burns and possible delayed lung injury. No specific antidote; obtain medical direction and arrange appropriate evaluation.','EPA / NRT','Anhydrous Ammonia QRG','Personnel Safety / First Aid','https://nrt.response.epa.gov/sites/2/files/NRT%20CBRN%20CHEM%20Ammonia%20NH3%20QRG%20FINAL%202020%2004%2006.pdf','2020-04-06; checked 2026-12-14'));
+    } else if(exactChlorine) {
+      const mmg='https://wwwn.cdc.gov/TSP/MMG/MMGDetails.aspx?mmgid=198&toxid=36';
+      decon.push(record('Patient decon','Distinguish gas-only exposure without skin/eye irritation from contaminated clothing or symptomatic exposure; review removal of contaminated clothing and appropriate skin/eye irrigation with medical control.','CDC / ATSDR','Chlorine MMG (archived)','Prehospital Management / Decontamination Zone',mmg,'Archive; checked 2026-12-14'));
+      medical.push(record('Clinical priorities','Assess airway and breathing, eye/skin injury and delayed pulmonary symptoms. Treatment is supportive; no specific antidote. Refer to medical direction.','CDC / ATSDR','Chlorine MMG (archived)','Prehospital Management',mmg,'Archive; checked 2026-12-14'));
+    }
+    return {decon,medical,framework:[osha,chemm],references:[medicalIndex,nrtIndex]};
+  }
+
   function buildOperationalRecommendations(selectedChemical, linkedSources, decisions) {
     const profile = linkedSources.profile || {};
     const incident = linkedSources.incidentConditions || {};
@@ -461,12 +490,11 @@
       ...operationalFacts(profile.detectors?.lelMeterRelevance, 'Chemical Companion', 'lelMeterRelevance'),
       ...operationalFacts(profile.exposures?.monitoringConcerns, 'NIOSH', 'monitoringConcerns'),
       ...operationalFacts(profile.exposures?.routes, 'NIOSH', 'exposureRoutes'),
-      ...operationalFacts(profile.decon?.preferredMethod, 'Chemical Companion', 'preferredMethod'),
       ...operationalFacts(profile.decon?.hazmatPersonnelProcedure, 'Chemical Companion', 'hazmatPersonnelProcedure'),
       ...operationalFacts(profile.decon?.waterReactiveCautions, 'Chemical Companion', 'waterReactiveCautions'),
       ...operationalFacts(profile.decon?.runoffContainment, 'Chemical Companion', 'runoffContainment'),
-      ...operationalFacts(profile.medical?.firstAid, 'CHEMM / NIOSH', 'firstAid'),
-      ...operationalFacts(profile.medical?.treatmentNotes, 'CHEMM / NIOSH', 'treatmentNotes'),
+      ...operationalFacts(profile.medical?.firstAid, 'Chemical Companion', 'firstAid'),
+      ...operationalFacts(profile.medical?.treatmentNotes, 'Chemical Companion', 'treatmentNotes'),
       ...operationalFacts(reactivity.incompatibilities, 'Chemical Companion', 'incompatibilities'),
       ...operationalFacts(reactivity.oxidizerReducerConcerns, 'Chemical Companion', 'oxidizerReducerConcerns'),
       ...operationalFacts(reactivity.stabilityNotes, 'Chemical Companion', 'stabilityNotes'),
@@ -486,7 +514,6 @@
     const spill = evaluatedFacts.filter((fact) => /stop leak|contain|dike|dyke|absorb|collect|cover|recover|release|spill|leak/i.test(fact.text));
     const vapor = evaluatedFacts.filter((fact) => /vapor|vapour|mist|fog|spray|cloud|ventilat|dispers/i.test(fact.text));
     const fireFacts = evaluatedFacts.filter((fact) => /fire|flame|ignit|extinguish|foam|water spray|fog/i.test(`${fact.text} ${fact.field}`));
-    const deconFacts = evaluatedFacts.filter((fact) => /decon|contamin|remove.*cloth|cloth.*remove|flush|wash|rinse|shower|skin|eye/i.test(`${fact.text} ${fact.field}`));
     const reactivityFacts = [
       ...operationalFacts(reactivity.waterReactivity, 'Chemical Companion', 'waterReactivity'),
       ...operationalFacts(decon.waterReactiveCautions, 'Chemical Companion', 'waterReactiveCautions'),
@@ -548,14 +575,17 @@
     const flammabilityMonitoring = flammabilitySupported
       ? [operationalRecommendation('FLAMMABILITY MONITORING REQUIRED', 'Derived rule', 'flammabilityMonitoring', 'Source-backed flammability or LEL evidence activates this monitoring requirement.')]
       : [];
-    const measuredLel = text(incident.measuredLel || incident.percentLel || incident.lelReading);
+    const measuredLel = text(incident.measuredLel ?? incident.percentLel ?? incident.lelReading);
     const controlMonitoring = uniqueRecommendations([
       ...flammabilityMonitoring,
       measuredLel ? operationalRecommendation(`Measured LEL / %LEL: ${measuredLel}`, 'Incident record', 'measuredLel', 'Operator-entered measurement is displayed as incident data; it is not a universal threshold.') : null,
       ...monitors.slice(0, 3).map((fact) => operationalRecommendation(fact.text, fact.source, fact.field, 'Direct source-backed monitoring capability.')),
     ]);
-    const deconActions = uniqueRecommendations([
-      ...deconFacts.slice(0, 5).map((fact) => operationalRecommendation(fact.text, fact.source, fact.field, 'Direct source-backed contamination-control or decon fact.')),
+    const care=publicCareRecords(profile);
+    const deconActions=uniqueRecommendations([
+      ...care.decon.map(r=>operationalRecommendation(r.value,r.sourceName,r.sourceLocator,'Verify applicability with qualified personnel.')),
+      ...care.framework.map(r=>operationalRecommendation(r.value,r.sourceName,r.sourceLocator,'Framework only, not chemical-specific medium selection.')),
+      ...operationalFacts(decon.waterReactiveCautions,'Chemical Companion','waterReactiveCautions').filter(f=>!codedDecon(f.text)),
     ]);
     const notifyRegulatory = profile.regulatory || profile.regulatoryData || profile.reportableQuantity || {};
     const rq = notifyRegulatory.rq ?? notifyRegulatory.reportableQuantity ?? notifyRegulatory.cercla?.rq ?? notifyRegulatory.cercla?.RQ;
@@ -643,7 +673,7 @@
         why: why.notify,
       },
       supporting: {
-        medical: operationalFacts(profile.medical?.firstAid || profile.medical?.treatmentNotes, 'CHEMM / NIOSH', 'medical'),
+        medical: operationalFacts(profile.medical?.firstAid || profile.medical?.treatmentNotes, 'Chemical Companion', 'medical'),
         monitoring: controlMonitoring.slice(0, 6),
         checkpoints: resources.slice(0, 6),
       },
@@ -737,12 +767,11 @@
       profile.medical?.emsConsiderations,
       ergEmergency.firstAid,
     ]);
-    const firstAidFacts = unique([profile.medical?.firstAid, ergEmergency.firstAid]);
     const publicSafetyFacts = unique([profile.response?.publicSafety, ergPublicSafety.general]);
     const clothingFacts = unique([profile.response?.protectiveClothing, ergPublicSafety.protectiveClothing]);
     const evacuationFacts = unique([profile.response?.evacuation, ergPublicSafety.evacuation]);
-    const deconPreferredMethods = unique(profile.decon?.preferredMethod);
-    const deconSourceBasis = unique(profile.decon?.sourceBasis);
+    const care=publicCareRecords(profile);
+    const deconPreferredMethods = care.decon.map(r=>r.value);
     const antidotes = unique(profile.medical?.antidotes);
     const plumeFacts = plumeState?.endpointSelected
       ? [`${plumeState.endpointSelected} · ${plumeState.zoneMeaning || 'Planning zones available'}`, plumeState.status]
@@ -899,18 +928,14 @@
         status: deconPreferredMethods.length ? 'SOURCE-BACKED' : 'VERIFY',
         action: deconPreferredMethods.length ? deconPreferredMethods.join(' · ') : 'Verify a chemical-compatible decontamination method before use.',
         criticalFacts: [
-          { label: 'Initial decon method', value: itemList(deconPreferredMethods).join(' · '), emphasis: true },
-          { label: 'Water reactivity warning', value: itemList(profile.decon?.waterReactiveCautions) },
-          { label: 'Remove clothing?', value: itemList(firstAidFacts.filter((item) => /remove.*clothing|clothing.*remove/i.test(item))) },
-          { label: 'Skin / eye flush', value: itemList(firstAidFacts.filter((item) => /flush|wash|eye|skin/i.test(item))) },
-          { label: 'Runoff control', value: itemList(profile.decon?.runoffContainment) },
+          ...care.decon.map(r=>({label:r.label,value:r.value,emphasis:true})),
+          ...(!care.decon.some(r=>r.label==='Responder / equipment decon')?[{label:'Responder / equipment decon',value:'Verify a chemical-compatible decon process and PPE with the HazMat specialist; do not automatically select a medium from coded records.'}]:[]),
+          {label:'Water reactivity warning',value:unique(profile.decon?.waterReactiveCautions).filter(v=>!codedDecon(v)).join(' · ') || 'No verified warning recorded; this does not establish water compatibility.'},
+          {label:'Runoff control',value:'Establish containment and disposal arrangements; verify compatibility and applicable site controls.'},
         ],
-        verificationItems: checkItems([
-          ...profile.decon?.waterReactiveCautions || [],
-          deconPreferredMethods.length ? 'Confirm method matches chemical, physical state, PPE, and runoff controls' : 'Chemical-compatible method not available',
-        ]),
-        sources: sourceDetails(profile, deconSourceBasis.length ? ['Chemical Companion', 'ERG'] : sources, 'Decontamination method and contamination-control records'),
-        why: 'Decontamination remains tied to the physical-state method matrix and source first-aid contamination-control guidance; water use is not assumed.',
+        verificationItems: checkItems(['Confirm contamination type, compatible decon method, PPE, monitoring and runoff controls']),
+        sources: [...care.decon,...care.framework,...care.references].map(r=>({label:r.sourceName,title:r.sourceRecordId,basis:r.sourceLocator,sourceUrl:r.sourceUrl,sourceName:r.sourceName,sourceRecordId:r.sourceRecordId,sourceVersion:r.sourceVersion})),
+        why: 'Patient and responder/equipment decontamination are distinct. Legacy exposure-band labels are not actionable procedures; medium selection requires verification.',
         requiresICApproval: true,
       }),
       stage({
@@ -920,17 +945,15 @@
         criticalFacts: [
           { label: 'Primary exposure routes', value: itemList(profile.exposures?.routes).join(' · '), emphasis: true },
           { label: 'Expected acute effects', value: itemList(profile.medical?.signsSymptoms || profile.exposures?.symptoms).join(' · '), emphasis: true },
-          { label: 'Source-backed treatment', value: itemList(profile.medical?.treatmentNotes) },
-          { label: 'Supportive care', value: itemList(profile.medical?.firstAid) },
-          { label: 'Treatment status', value: antidotes.length ? 'SOURCE-BACKED TREATMENT · MEDICAL-DIRECTION REQUIRED' : 'SUPPORTIVE CARE · MEDICAL-DIRECTION REQUIRED' },
-          { label: 'Antidote status', value: antidotes.length ? antidotes.join(' · ') : 'No source-backed antidote listed' },
-          { label: 'Transport priority', value: itemList(profile.medical?.emsConsiderations).join(' · ') },
+          ...care.medical.map(r=>({label:r.label,value:r.value,emphasis:true})),
+          ...(!care.medical.length?[{label:'Medical direction',value:'Review chemical-specific exposure effects and treatment with medical control using CHEMM; imported medications and dosages are not operational instructions.'}]:[]),
+          {label:'Transport / rehab',value:'Record contamination status, exposure concerns and patient or responder handoff; coordinate with receiving medical personnel.'},
         ],
         verificationItems: checkItems([
           antidotes.length ? 'Confirm treatment with medical direction' : 'Medical-direction required; no antidote is inferred',
           'Protect receiving medical personnel from contamination',
         ]),
-        sources: companionSources,
+        sources: [...care.medical,...care.references].map(r=>({label:r.sourceName,title:r.sourceRecordId,basis:r.sourceLocator,sourceUrl:r.sourceUrl,sourceName:r.sourceName,sourceRecordId:r.sourceRecordId,sourceVersion:r.sourceVersion})),
         why: 'Medical labels distinguish source-backed treatment, supportive care, and medical-direction requirements without inventing an antidote.',
       }),
       stage({
@@ -1108,11 +1131,170 @@
     };
   }
 
+
+  // Phase objectives are grouped by operational decision, not by number of
+  // imported facts. Keep source evidence separate from commands and never
+  // turn a linked reference or an unconfirmed incident field into authorization.
+  function buildPhaseActionPlan({ phaseId, profile = {}, incident = {}, strategy = '', masterId = '', plume = null } = {}) {
+    const present = (v) => {
+      const x = v && typeof v === "object" ? "" : text(v);
+      return x && !/^(?:no current data exists|not available|not recorded|not listed.*|data unavailable.*|unknown|n\/a|none|requires verification|not established)$/i.test(x) ? x : '';
+    };
+    const clean = (v) => [...new Set((Array.isArray(v) ? v.flat(Infinity) : [v]).map(present).filter(Boolean))];
+    const header = profile.header || {};
+    const identity = present(header.name);
+    const id = masterId || profile.selectedChemicalId || '';
+    const linked = Boolean(id && identity);
+    const records = (profile.safetyCritical?.records || []).filter(r => r && r.approved === true && present(r.value));
+    const name = linked ? identity : 'the identified product';
+    const companion = (label, value, field) => linked ? clean(value).slice(0, 8).map(value => ({
+      label, value, kind: 'imported', sourceName: 'Chemical Companion profile', sourceRecordId: String(id),
+      sourceLocator: field, sourceUrl: '/api/chemicals/' + encodeURIComponent(id) + '/profile',
+      sourceVersion: 'Imported master; verify original edition',
+    })) : [];
+    const officialLink = (record, sourceName) => (profile.sourceLinks || []).find(l =>
+      canonicalSource(sourceName) && canonicalSource(l?.sourceName) === canonicalSource(sourceName) && l.sourceRecordId && (!record || String(record.sourceRecordId) === String(l.sourceRecordId)));
+    const safety = (field, label) => linked ? records.filter(r => r.field === field).slice(0, 8).map(r => {
+      const sourceName = r.sourceName || 'Chemical Companion';
+      const link = officialLink(r, sourceName);
+      return {
+        label, value: present(r.value), kind: 'imported', sourceName,
+        sourceRecordId: r.sourceRecordId || String(id), sourceLocator: r.sourceLocator || field,
+        sourceUrl: link?.sourceUrl || r.sourceUrl || (sourceName === 'Chemical Companion' ? '/api/chemicals/' + encodeURIComponent(id) + '/profile' : ''),
+        sourceVersion: r.sourceVersion || link?.sourceVersion || 'Edition not retained; verify original source',
+      };
+    }) : [];
+    const erg = (field, label) => {
+      if (!linked || profile.response?.source !== 'ERG 2024' || !present(header.ergGuide)) return [];
+      return clean(profile.response[field]).slice(0, 8).map(value => ({
+        label, value, kind: 'published', sourceName: 'PHMSA ERG 2024', sourceRecordId: 'UN ' + (present(header.un) || 'unverified') + ' / Guide ' + header.ergGuide,
+        sourceLocator: field, sourceVersion: '2024', sourceUrl: 'https://www.phmsa.dot.gov/training/hazmat/erg/emergency-response-guidebook-erg',
+      }));
+    };
+    const field = (label, v) => present(v) ? [{ label, value: present(v), kind: 'incident', sourceName: 'Incident record', sourceLocator: label }] : [];
+    const fact = (label, v, kind, sourceName, sourceLocator) => present(v) ? [{label,value:present(v),kind,sourceName,sourceLocator}] : [];
+    const weather = guidedIncidentWeather(incident, plume);
+    const monitoring = present(incident.monitoringStatus);
+    const quantity = [present(incident.quantity || incident.amountReleased), present(incident.releaseQuantityUnit || incident.quantityUnit || incident.amountReleasedUnit)].filter(Boolean).join(' ');
+    const hasQtyUnit = /\b(?:kg|lb|lbs|gallons?|gal|liters?|litres?|l|tons?|tonnes?|m3)\b/i.test(quantity);
+    const weatherFacts = fact('Recorded weather', weather.summary, 'incident', 'Incident / plume weather', weather.basis);
+    const monitoringFacts = field('Monitoring status', monitoring);
+    const actualReading = field('Recorded %LEL (verify units and instrument)', incident.measuredLel ?? incident.percentLel ?? incident.lelReading);
+    const plumeFacts = plume?.endpoint?.endpointSource ? fact('Planning endpoint', [plume.endpoint.endpointSource, plume.endpoint.selectedDuration ? plume.endpoint.selectedDuration + ' minutes' : '', plume.model?.confidenceStatus].filter(Boolean).join(' · '), 'model', 'EMERGENZ plume estimate', 'Saved incident-specific result; not field measurement') : [];
+    const identityFacts = companion('Identity', [identity, header.un ? 'UN ' + header.un : '', header.cas ? 'CAS ' + header.cas : '', header.hazard].filter(Boolean).join(' · '), 'header');
+    const containerFacts = [...field('Container', incident.containerType), ...field('Release phase', incident.containerReleasePhase), ...field('Quantity', quantity), ...field('Release status', incident.releaseStatus)];
+    const protect = [...erg('publicSafety','Public safety'), ...erg('evacuation','Protective action')];
+    const isolation = [...safety('isolation_distance','Imported isolation reference'), ...safety('protective_action_distance','Imported protective-action reference')];
+    const exposure = [...safety('idlh','IDLH'), ...safety('exposure_limit','Exposure reference')];
+    const ppe = [...erg('protectiveClothing','Protective clothing'), ...safety('respiratory_protection','Respiratory compatibility'), ...safety('suit_compatibility','Suit compatibility')];
+    const detectors = [...companion('Detector reference', profile.detectors?.items, 'detectors.items'), ...companion('Monitoring concerns', profile.exposures?.monitoringConcerns, 'exposures.monitoringConcerns')];
+    const care=linked?publicCareRecords(profile):publicCareRecords({});
+    const decon=[...care.decon,...care.framework,...companion('Decon compatibility', profile.decon?.waterReactiveCautions, 'decon.waterReactiveCautions').filter(r=>!codedDecon(r.value))];
+
+    // Medical records from the local master remain attributed to that record.
+    // A CHEMM/ATSDR link alone is not proof of a specific treatment recommendation.
+    const medical = [...care.medical,...care.references,...safety('medical','Imported medical reference').map(item => ({ ...item, value: 'Consult the linked chemical-specific medical record and medical control.' }))];
+    const compatibility = [...companion('Incompatibilities', profile.reactivity?.incompatibilities, 'reactivity.incompatibilities'), ...companion('Water reactivity', profile.reactivity?.waterReactivity, 'reactivity.waterReactivity')];
+    const fireStatus = text(incident.fireStatus);
+    const reportedFire = /^(?:yes|fire present|involved|burning)$/i.test(fireStatus);
+    const reportedNoFire = /^(?:no|none|no fire|not involved)$/i.test(fireStatus);
+    const conflictingFire = (incident.firePresent === false && reportedFire) || (incident.firePresent === true && reportedNoFire);
+    const fireKnown = !conflictingFire && (incident.firePresent === true || reportedFire);
+    const fireAbsent = !conflictingFire && (incident.firePresent === false || reportedNoFire);
+    const releaseGuidance = fireKnown ? erg('fire','Fire branch reference') : fireAbsent ? erg('spillOrLeak','Non-fire release reference') : [];
+    const mode = ['Offensive','Defensive','Non-Intervention'].includes(strategy) ? strategy : 'Not selected';
+    const tasks = [];
+    const add = (key, objective, evidence = [], note = '', fallback = false) => {
+      const seen = new Set();
+      const uniqueEvidence = evidence.filter(e => { const k = [e.sourceName,e.sourceRecordId,e.value].join('|').trim().toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+      // Keep the primary action list compact; retain specific field evidence
+      // in the expandable reference and preserve all other existing source UI.
+      tasks.push({ id: phaseId + '-task-' + key, text: objective, evidence: uniqueEvidence, note,
+        status: uniqueEvidence.some(e => e.kind === 'published' || e.kind === 'imported') ? 'Reference available' : uniqueEvidence.length ? 'Incident / planning data' : fallback ? 'Verification required' : 'Command workflow' });
+    };
+    const sourceTask = (key, objective, evidence, missing, note='') => add(key, evidence.length ? objective : missing, evidence, note, true);
+    switch (phaseId) {
+      case 'identify-isolate-notify':
+        sourceTask('identity', 'Confirm ' + name + (present(header.un) ? ' (UN ' + header.un + ')' : '') + ' and hazard classification.', identityFacts, 'Verify chemical identity and obtain its master record.', 'Confirm the actual material and concentration against site or shipping information.');
+        sourceTask('perimeter', 'Review applicable initial isolation and public protective-action references.', [...protect,...isolation], 'Obtain applicable initial isolation and public safety guidance.', 'Confirm transport applicability, spill size, conditions and IC decision; imported distances are not automatically applied.');
+        add('scene', 'Record release, container, location and current weather; resolve missing scene facts.', [...containerFacts,...weatherFacts], '', true);
+        add('notify', 'Record required notifications and resource requests; verify jurisdiction and reporting triggers.', field('Quantity',quantity), hasQtyUnit ? 'Verify applicable regulatory criteria before determining reportability.' : 'Quantity/units unverified; do not determine reportability from this value.', true);
+        break;
+      case 'zones-resources':
+        sourceTask('zones', 'Confirm controlled zones using applicable ERG references and separate plume planning data.', [...isolation,...plumeFacts], 'Verify controlled zones with published guidance and field conditions.', 'Plume geometry is an estimate, not confirmed boundaries.');
+        sourceTask('ppe', 'Review product-specific PPE and respiratory compatibility; obtain commander approval.', [...ppe,...exposure.slice(0,2)], 'Verify appropriate PPE and respiratory protection before any assignment.', 'Source listings do not establish equipment suitability or authorize entry.');
+        sourceTask('monitor', 'Confirm appropriate monitoring capability, calibration and communications.', detectors, 'Obtain suitable monitoring capability and verify calibration.', 'Detector listings do not establish measured concentration.');
+        add('resources','Confirm team assignments, backup, decon and medical/rehab readiness.',care.framework.filter(r=>r.sourceName==='OSHA HAZWOPER'), 'Record actual readiness in Command; do not infer readiness from the source.');
+        break;
+      case 'recon-assessment':
+        add('container','Verify the recorded container, release condition and actual task limits.',containerFacts,'No entry or control task is authorized by these facts.',true);
+        sourceTask('monitor','Review ' + name + ' monitoring and exposure references; record field readings.', [...detectors,...exposure,...actualReading,...monitoringFacts], 'Confirm appropriate monitoring and record actual field readings.', 'Distinguish exposure references from instrument-specific alarms and actual readings.');
+        add('weather','Confirm incident weather and reassess any valid plume planning estimate.',[...weatherFacts,...plumeFacts],'Weather and modeling do not replace field measurements.',true);
+        add('report','Report confirmed findings, unresolved risks and feasible objectives to Command.',[],'Obtain the commander’s decision before changing task or strategy.');
+        break;
+      case 'mitigation-strategy':
+        add('strategy',mode === 'Not selected' ? 'Obtain a recorded commander strategy before proposing an execution task.' : 'Confirm the selected ' + mode + ' strategy matches verified conditions for ' + name + '.',[...containerFacts], 'Selected strategy is a commander decision, not permission to execute.', true);
+        if (mode !== 'Non-Intervention') sourceTask('branch',fireKnown ? 'Review applicable published fire-incident references with the qualified specialist.' : 'Review applicable product-specific release-control references with the qualified specialist.',releaseGuidance,'Verify fire involvement and release conditions; obtain the matching source-backed control branch.', 'Reference facts require applicability and equipment review; no technique is selected automatically.');
+        else add('hold','Maintain the approved non-intervention posture and document specialist support and reassessment needs.',[],'Do not infer source-control authorization.');
+        sourceTask('compatibility','Review chemical incompatibilities and proposed equipment compatibility.',compatibility,'Obtain product-specific compatibility verification before selecting equipment.', 'Imported reference does not establish compatibility for the selected equipment.');
+        sourceTask('monitor','Verify monitoring requirements against the product exposure references and actual readings.',[...exposure,...monitoringFacts,...actualReading],'Verify appropriate monitoring and record actual readings.','No source threshold is an automatic withdrawal/entry clearance.');
+        add('approval', mode === 'Non-Intervention' ? 'Record protective actions, changes in conditions and next reassessment.' : 'Confirm commander-approved task, assigned teams, safeguards and withdrawal criteria; document outcomes.',[],'Record the decision and actual progress separately.');
+        break;
+      case 'withdraw-decon-rehab':
+        add('account','Account for assigned personnel and document withdrawal and handoff.',[],'Use agency procedures and actual team status.');
+        sourceTask('decon',care.decon.length?'Review the matched responder and patient decontamination references; verify compatibility.':'Verify chemical-specific decon with the HazMat specialist before selecting a method.',decon,'Obtain chemical-compatible decontamination guidance.', 'Do not infer a preferred medium or apply a method without verified applicability.');
+        sourceTask('medical','Review chemical-specific medical references with medical control and record patient/rehab handoff.',medical,'Obtain medical direction and record patient/rehab handoff.', 'Imported medical records are not autonomous treatment instructions.');
+        add('runoff','Confirm decon area, equipment and waste/runoff accountability before transfer.',companion('Runoff reference',profile.decon?.runoffContainment,'decon.runoffContainment'),'Record site-specific controls.');
+        break;
+      case 'verify-recovery':
+        add('control','Verify the recorded control objective and actual release status.',containerFacts,'Do not declare control based on an unconfirmed condition.',true);
+        sourceTask('readings','Compare documented field readings with applicable chemical exposure references.',[...exposure,...monitoringFacts,...actualReading],'Obtain appropriate monitoring and record field readings before a recovery decision.','No modeled value or exposure reference alone establishes safety.');
+        add('perimeter','Reassess protective actions using field conditions and the separately labeled planning estimate.',[...weatherFacts,...plumeFacts],'Do not treat the estimate as a measured perimeter.',true);
+        add('transfer','Document remaining hazards, responsible recovery authority and approved transfer.',[],'Record actual acceptance and outstanding restrictions.');
+        break;
+      case 'notifications-documentation':
+        add('notify','Verify reporting and notification requirements against recorded quantity, units and jurisdiction.',field('Quantity',quantity),hasQtyUnit ? 'Verify applicable regulatory criteria; do not infer reportability.' : 'Quantity or units are unverified; reportability is not calculated.',true);
+        add('identity','Confirm incident identity, source references and commander decisions in the incident record.',identityFacts,'Retain the source edition and any unresolved uncertainty.');
+        add('activity','Review confirmed activities, remaining verification items and assignments; update ICS drafts.',[],'Planned tasks are not confirmed work.');
+        add('review','Review and finalize documentation with the authorized incident commander.',[],'Draft forms remain unsigned until approved.');
+        break;
+      default: return [];
+    }
+    return tasks;
+  }
+
+  function guidedIncidentWeather(incident = {}, plume = null) {
+    const numeric = v => v === '' || v === null || v === undefined ? null : Number.isFinite(Number(v)) ? Number(v) : null;
+    const inputs = plume?.submittedInputs || plume?.inputs || {};
+    const speedMps = numeric(inputs.windSpeedMps);
+    const candidates = [
+      { data: incident.weatherSnapshot, basis: 'Saved incident weather snapshot' },
+      { data: plume?.weather, basis: 'Saved plume weather snapshot (planning data)' },
+      { data: { windSpeedMph: speedMps === null ? null : speedMps / .44704, windDirDeg: inputs.windDirDeg, source: inputs.weatherSource, observationTime: inputs.weatherObservationTime }, basis: 'Saved plume model inputs (planning data)' },
+      { data: { windSpeedMph: incident.windSpeed, windDirDeg: incident.windDirection, source: incident.weatherSource, observationTime: incident.weatherObservationTime }, basis: 'Recorded incident weather' },
+    ].map(({ data, basis }) => {
+      const speed = numeric(data?.windSpeedMph);
+      const direction = numeric(data?.windDirDeg ?? data?.windDirectionDeg);
+      return { data, basis, speed: speed !== null && speed >= 0 ? speed : null, direction: direction !== null && direction >= 0 && direction <= 360 ? direction : null };
+    });
+    const selected = candidates.find(c => c.speed !== null && c.direction !== null) || candidates.find(c => c.speed !== null || c.direction !== null);
+    if (!selected) return { summary: '', basis: 'No recorded weather' };
+    const {data,basis,speed,direction} = selected;
+    const source = text(data?.sourceLabel || data?.source);
+    const time = text(data?.observationTime || data?.observationTimestamp || data?.observedAt);
+    const parts = [speed !== null ? speed.toFixed(1) + ' mph wind' : 'Wind speed unverified', direction !== null ? 'from ' + Math.round(direction) + '°' : 'Wind direction unverified', source || 'Source unverified', time ? 'observed ' + time : 'Observation time unknown', 'Verify observation age'];
+    return { summary: parts.join(' · '), basis };
+
+  }
+
   global.HazMatIQGuidedResponse = Object.freeze({
     NO_DATA,
     REVIEW,
     APPROVED_SOURCES: Object.freeze([...APPROVED_SOURCES]),
     buildCanonicalGuidedResponseModel,
     buildGuidedResponseDecisions,
+    buildPhaseActionPlan,
+    guidedIncidentWeather,
+    publicCareRecords,
   });
 })(globalThis);

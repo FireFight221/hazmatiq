@@ -11,6 +11,9 @@ class Element {
   prepend(e: Element) { e.parent = this; this.children.unshift(e); }
   setAttribute(name: string, value: string) { if (name.startsWith('data-')) this.dataset[name.slice(5)] = value; }
   addEventListener(name: string, callback: () => void) { this.handlers[name] = callback; }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
+  showModal() { /* test dialog */ }
+  close() { this.handlers.close?.(); }
 }
 interface FixtureOptions { pageBuild?: string | null; deployedBuild?: string; autoUpdate?: 'on' | 'off' }
 async function fixture(available = true, waiting = false, options: FixtureOptions = {}) {
@@ -20,7 +23,7 @@ async function fixture(available = true, waiting = false, options: FixtureOption
   const registration = { waiting: waiting ? worker : null, addEventListener: vi.fn(), update: vi.fn(async () => {}) };
   const register = vi.fn(async () => registration);
   const navigator = { onLine: true, serviceWorker: { register, addEventListener: vi.fn() } };
-  let pending = 0;
+  let pending = 0, activeBlocked = 0;
   const storage: Record<string, string> = options.autoUpdate ? { 'emergenz.autoUpdate': options.autoUpdate } : {};
   const pageBuild = options.pageBuild === undefined ? 'build-a' : options.pageBuild;
   const deployedBuild = options.deployedBuild ?? pageBuild ?? 'build-a';
@@ -30,7 +33,7 @@ async function fixture(available = true, waiting = false, options: FixtureOption
     return { ok: true, json: async () => ({ required: false, user: null }) };
   }), matchMedia: () => ({ matches: false }), addEventListener: (name: string, callback: () => void) => { listeners[name] = callback; },
     localStorage: { getItem: (key: string) => storage[key] ?? null, setItem: (key: string, value: string) => { storage[key] = value; } },
-    EMERGENZPendingIncidentCount: () => pending, confirm: () => true, alert: vi.fn() };
+    EMERGENZPendingIncidentCount: () => pending, EMERGENZActiveBlockedIncidentCount: () => activeBlocked, confirm: () => true, alert: vi.fn() };
   const intervals: Array<() => void> = [], timeouts: Array<() => void> = [];
   const meta = { getAttribute: (name: string) => (name === 'content' ? pageBuild : null) };
   const location = { href: 'https://emergenz.invalid', origin: 'https://emergenz.invalid', reload: vi.fn() };
@@ -44,7 +47,7 @@ async function fixture(available = true, waiting = false, options: FixtureOption
   const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
   // Run the deferred first version check.
   const runVersionCheck = async () => { for (const callback of timeouts.splice(0)) callback(); await flush(); };
-  return { api, created, grid, body, navigator, listeners, worker, window, location, intervals, storage, registration, runVersionCheck, flush, setPending: (n: number) => { pending = n; } };
+  return { api, created, grid, body, navigator, listeners, worker, window, location, intervals, storage, registration, runVersionCheck, flush, setPending: (n: number) => { pending = n; }, setActiveBlocked: (n: number) => { activeBlocked = n; } };
 }
 const findText = (root: Element, pattern: RegExp): Element | undefined => {
   if (pattern.test(root.textContent)) return root;
@@ -65,6 +68,45 @@ describe('compact platform status and Settings actions', () => {
     expect(script).toContain('Keep My Changes');
     expect(script).toContain('Technical sync details');
     expect(script).not.toContain('the server record changed. Your device’s edits have been preserved.');
+  });
+  it('parks eight historical access denials in Settings without treating them as active sync conflicts', async () => {
+    const f = await fixture();
+    const records = Array.from({ length: 8 }, (_, i) => ({
+      incidentId: `recovery-${i}`, reason: 'not-authorized', recoverySaved: true,
+      local: { incidentName: `Local incident ${i}` }, server: { status: 'Unavailable' },
+    }));
+    const resolve = vi.fn();
+    f.api.conflicts(records, resolve);
+    const bar = f.body.children[0];
+    expect(bar.children.find(e => e.className === 'em-platform-warning')?.hidden).toBe(true);
+    expect(bar.children.find(e => /sync conflict/.test(e.textContent))?.hidden).toBe(true);
+    const recovery = findId(f.grid, 'platform-recovery-records')!;
+    expect(recovery.hidden).toBe(false);
+    expect(recovery.textContent).toBe('Review 8 local recovery records');
+    recovery.handlers.click();
+    const dialog = f.body.children.at(-1)!;
+    expect(findText(dialog, /^Local Incident Recovery$/)).toBeDefined();
+    expect(dialog.children.filter(e => findText(e, /^Download Local Copy$/))).toHaveLength(8);
+    expect(findText(dialog, /^Use Server Copy$/)).toBeUndefined();
+    findText(dialog, /^Download Local Copy$/)?.handlers.click();
+    expect(resolve).toHaveBeenCalledWith(records[0], false, 'export');
+    // Current incident denials and real revision conflicts stay on the status bar.
+    f.setActiveBlocked(1); f.api.refreshStatus();
+    expect(bar.children.find(e => e.className === 'em-platform-warning')?.textContent).toMatch(/Active incident blocked/);
+    expect(findId(bar, 'platform-urgent-recovery')?.hidden).toBe(false);
+    f.setActiveBlocked(0); f.api.refreshStatus();
+    expect(bar.children.find(e => e.className === 'em-platform-warning')?.hidden).toBe(true);
+    f.api.conflicts([...records, { incidentId: 'revision', reason: 'revision-mismatch', server: { status: 'Active', incidentName: 'Revision conflict' } }], resolve);
+    const revision = bar.children.find(e => e.textContent === 'Review 1 sync conflict')!;
+    expect(revision.hidden).toBe(false);
+    revision.handlers.click();
+    const revisionDialog = f.body.children.at(-1)!;
+    expect(findText(revisionDialog, /^Review Unsynced Changes$/)).toBeDefined();
+    expect(findText(revisionDialog, /^Local incident 0$/)).toBeUndefined();
+    expect(findText(revisionDialog, /^Use Server Copy$/)).toBeDefined();
+    f.api.conflicts([{ ...records[0], recoverySaved: false }], resolve);
+    expect(bar.children.find(e => e.className === 'em-platform-warning')?.textContent).toMatch(/Recovery save incomplete/);
+    expect(findId(bar, 'platform-urgent-recovery')?.hidden).toBe(false);
   });
   it('keeps Settings light and routes owner administration to the separate portal', () => {
     expect(settingsCss).toContain('.settings-page { background: #f5f7f8 !important;');

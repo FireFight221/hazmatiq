@@ -2991,3 +2991,22 @@
     break-inside: avoid;
   }
 }
+
+/* Local source catalogue: collapsed by default so it never displaces tactical search. */
+#lookup .chemical-reference-library {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border: 1px solid rgba(185, 154, 78, .38);
+  padding: .75rem;
+  border-radius: .5rem;
+}
+#lookup .chemical-reference-library summary { cursor: pointer; font-weight: 700; color: inherit; }
+#lookup .chemical-library-form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+#lookup .chemical-library-form label { flex: 1 1 12rem; min-width: 0; display: grid; gap: .25rem; }
+#lookup .chemical-library-form input, #lookup .chemical-library-form select { min-width: 0; width: 100%; padding: .5rem; }
+#lookup .chemical-library-results { display: grid; gap: .35rem; max-height: 22rem; overflow-y: auto; }
+#lookup .chemical-library-results button { text-align: left; white-space: normal; min-height: 44px; }
+#lookup .chemical-library-pagination { display: flex; justify-content: space-between; gap: .5rem; margin-top: .5rem; }
+#lookup .chemical-library-reference { margin-top: .75rem; overflow-wrap: anywhere; }
+#lookup .chemical-library-reference dt { font-weight: 700; margin-top: .5rem; }
+#lookup .chemical-library-reference dd { margin: .25rem 0; white-space: pre-line; }

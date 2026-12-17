@@ -2120,3 +2120,18 @@ html:not([data-theme="light"]) #plume.view.active #plume-erg-period { color: #0b
 }
 .plume-dense-gas-warning[data-tone="modeled"] { border-color: #38bdf8; background: rgba(56, 189, 248, 0.12); color: #e0f2fe; }
 .plume-dense-gas-chip[data-tone="modeled"] { border-color: #38bdf8; background: rgba(56, 189, 248, 0.16); color: #e0f2fe; }
+
+#plume.view.active .threat-zone-exposure-summary {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid #477d9d;
+  border-radius: 8px;
+  font-size: 15px;
+}
+#plume.view.active .threat-zone-exposure-summary p {
+  padding: 6px 0;
+  margin: 0;
+  border-bottom: 1px solid #31536b;
+  color: #fff;
+}

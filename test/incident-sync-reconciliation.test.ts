@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { parse } from "acorn";
 
 type Storage = {
   getItem(key: string): string | undefined;
@@ -42,6 +43,48 @@ describe("incident authorization reconciliation", () => {
     expect(scoped.blocked()).toHaveLength(8);
     expect(recovery.all().map((entry: { id: string }) => entry.id)).toHaveLength(8);
     expect(recovery.get("legacy-1").incident).toEqual(expect.objectContaining({ incidentName: "Wade local incident 1" }));
+  });
+
+  it("explicitly discards only selected scoped recovery entries and prevents legacy resurrection", () => {
+    const storage = new MapStorage();
+    const first = fixture(storage);
+    const legacy = first.create("legacy");
+    legacy.block("orphan");
+    legacy.block("disposable");
+    const tracker = first.create(undefined, "legacy");
+    const other = first.create("emergenz.incident-outbox.v3:org:other-user");
+    other.block("disposable");
+    tracker.enqueue("valid");
+    const recovery = first.recovery("recovery:wade");
+    recovery.save("disposable", { incidentId: "disposable" });
+    recovery.save("unrelated", { incidentId: "unrelated" });
+    expect(tracker.discardBlocked(["valid"])).toBe(false);
+    expect(recovery.removeMany(["orphan", "disposable"])).toBe(true);
+    expect(tracker.discardBlocked(["orphan", "disposable"])).toBe(true);
+    const reloaded = fixture(storage).create(undefined, "legacy");
+    expect(reloaded.blocked()).toEqual([]);
+    expect(reloaded.batch().map((item: { id: string }) => item.id)).toEqual(["valid"]);
+    expect(first.recovery("recovery:wade").all().map((item: { id: string }) => item.id)).toEqual(["unrelated"]);
+    expect(other.blocked()).toHaveLength(1);
+  });
+
+  it("retains the recovery index and copies in memory if local persistence fails", () => {
+    const data = new MapStorage();
+    let fail = false;
+    const storage: Storage = {
+      getItem: key => data.getItem(key),
+      setItem: (key, value) => { if (fail) throw new Error("storage unavailable"); data.setItem(key, value); },
+    };
+    const { create, recovery: makeRecovery } = fixture(storage);
+    const tracker = create();
+    const recovery = makeRecovery("recovery");
+    tracker.block("blocked");
+    recovery.save("blocked", { incidentId: "blocked" });
+    fail = true;
+    expect(tracker.discardBlocked(["blocked"])).toBe(false);
+    expect(recovery.removeMany(["blocked"])).toBe(false);
+    expect(tracker.isBlocked("blocked")).toBe(true);
+    expect(recovery.get("blocked").incident.incidentId).toBe("blocked");
   });
 
   it("does not retry blocked records on repeated sync or reload, while an independent valid record remains sendable", () => {
@@ -129,6 +172,37 @@ describe("client authorization safeguards", () => {
     expect(script).toContain("incidentOutbox.acknowledge(conflict.incidentId, sent.mutation, serverRevision)");
   });
 
+  it("confirms only an identical, authorized server record and retains the recovery backup", () => {
+    const source = parse(script, { ecmaVersion: "latest" });
+    const names = ["incidentSyncComparable", "incidentContentMatches", "reconcileIdenticalBlockedRecord"];
+    const helpers = names.map(name => {
+      const node = source.body.find(n => n.type === "FunctionDeclaration" && n.id?.name === name);
+      if (!node) throw new Error(`Missing ${name}`);
+      return script.slice(node.start, node.end);
+    }).join("\n");
+    const { create, recovery } = fixture();
+    const outbox = create();
+    const store = recovery("recovery");
+    const local = { incidentId: "blocked", incidentName: "Recovery", notes: "local payload" };
+    outbox.block(local.incidentId, { reason: "not-authorized" });
+    store.save(local.incidentId, local);
+    const context = vm.createContext({ incidentOutbox: outbox, incidentRecoveryStore: store, local });
+    vm.runInContext(helpers, context);
+    const tryRemote = (remote: unknown) => {
+      context.remote = remote;
+      return vm.runInContext("reconcileIdenticalBlockedRecord(local, remote)", context);
+    };
+    expect(tryRemote(undefined)).toBe(false);
+    expect(tryRemote({ ...local, notes: "different", _syncRevision: 3 })).toBe(false);
+    expect(outbox.isBlocked(local.incidentId)).toBe(true);
+    store.save(local.incidentId, { ...local, notes: "different recovery backup" });
+    expect(tryRemote({ ...local, _syncRevision: 3 })).toBe(false);
+    expect(outbox.isBlocked(local.incidentId)).toBe(true);
+    store.save(local.incidentId, local);
+    expect(tryRemote({ ...local, _syncRevision: 3 })).toBe(true);
+    expect(outbox.isBlocked(local.incidentId)).toBe(false);
+    expect(store.get(local.incidentId).incident).toEqual(local);
+  });
   it("keeps tenant and membership authorization fail-closed while allowing valid queue entries in the same request", () => {
     expect(server).toContain("authorization: 'tenant'");
     expect(server).toContain("authorization: memberships.length ? 'membership' : 'legacy-ownership'");

@@ -642,6 +642,7 @@ function renderOverviewIncidentSummary() {
   const resume = document.getElementById('overview-resume-incident-btn');
   if (resume) resume.hidden = !active;
   syncCommandBarContext();
+  window.EMERGENZPlatform?.refreshStatus?.();
 }
 
 function platformCsrfHeader() {
@@ -1891,17 +1892,21 @@ function switchIncidentStorageScope(scope) {
   incidentConflicts = [];
   migrateLegacyIncidentStorage();
   restoreBlockedIncidentConflicts();
+  showIncidentSyncConflicts(incidentConflicts);
   return true;
 }
 function restoreBlockedIncidentConflicts() {
   const localById = new Map(readIncidents().map((item) => [item.incidentId, item]));
-  incidentConflicts = incidentOutbox.blocked().map((blocked) => ({
+  const blockedEntries = incidentOutbox.blocked();
+  const blockedIds = new Set(blockedEntries.map((item) => item.id));
+  // Reconstruct durable recovery records without discarding unrelated revision conflicts.
+  incidentConflicts = [...incidentConflicts.filter((item) => item.reason !== 'not-authorized' && !blockedIds.has(item.incidentId)), ...blockedEntries.map((blocked) => ({
     incidentId: blocked.id,
     reason: blocked.reason || 'not-authorized',
     server: blocked.server || { incidentId: blocked.id, status: 'Unavailable' },
     local: incidentRecoveryStore.get(blocked.id)?.incident || localById.get(blocked.id),
     recoverySaved: blocked.recoverySaved !== false,
-  }));
+  }))];
 }
 function syncIncidentStorageScope() {
   const changed = switchIncidentStorageScope(currentIncidentScope());
@@ -1915,6 +1920,11 @@ syncIncidentStorageScope();
 restoreBlockedIncidentConflicts();
 window.EMERGENZPendingIncidentCount = () => incidentOutbox.count();
 window.EMERGENZBlockedIncidentCount = () => incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
+window.EMERGENZActiveBlockedIncidentCount = () => {
+  try { const active = getActiveIncident(); return active && incidentOutbox.isBlocked(active.incidentId) ? 1 : 0; }
+  catch { return window.EMERGENZBlockedIncidentCount(); }
+};
+showIncidentSyncConflicts(incidentConflicts);
 window.EMERGENZExportIncidentRecord = (record) => {
   if (!record || typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') return false;
   const incidentId = String(record.incidentId || 'incident').replace(/[^a-z0-9._-]+/gi, '-');
@@ -1922,6 +1932,40 @@ window.EMERGENZExportIncidentRecord = (record) => {
   const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${incidentId}-local-recovery.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
   return true;
+};
+// Recovery cleanup is scoped to this signed-in device. It never sends DELETE,
+// changes server membership, or touches chemical/reference data.
+window.EMERGENZIncidentRecoveryScope = () => incidentStorageScope;
+window.EMERGENZCanDiscardLocalRecovery = (id) => incidentOutbox.isBlocked(id) && getActiveIncident()?.incidentId !== id;
+window.EMERGENZDiscardLocalRecoveries = (requestedIds, expectedScope) => {
+  syncIncidentStorageScope();
+  const fail = (reason) => ({ removed: 0, reason });
+  if (expectedScope !== incidentStorageScope) return fail('The signed-in account changed. Reopen recovery and try again.');
+  if (incidentSyncBusy || incidentRestoreBusy) return fail('Synchronization is in progress. Wait a moment and retry.');
+  if (incidentLocalSaveFailed || volatileIncidentRecords) return fail('Some incident changes could not be saved locally. Preserve them before removing recovery records.');
+  const ids = [...new Set(requestedIds)];
+  if (!ids.length || !ids.every((id) => window.EMERGENZCanDiscardLocalRecovery(id))) return fail('The recovery list changed or includes the active incident. Close the active incident and reopen recovery.');
+  const discard = new Set(ids);
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(incidentStorageKey()) || '[]');
+    if (!Array.isArray(raw)) return fail('The local incident store could not be read safely.');
+    // Leave every unrelated record byte-for-byte equivalent; do not enqueue
+    // server changes or write deletion markers. The authorized server copy
+    // may legitimately reappear after a future sign-in or membership change.
+    window.localStorage.setItem(incidentStorageKey(), JSON.stringify(raw.filter((record) => !discard.has(record?.incidentId))));
+    if (discard.has(window.localStorage.getItem(activeIncidentIdStorageKey()))) window.localStorage.removeItem(activeIncidentIdStorageKey());
+  } catch { return fail('The device could not save the cleanup. Retry without clearing site data.'); }
+  if (!incidentRecoveryStore.removeMany(ids)) return fail('The recovery copies could not be removed. Retry the cleanup.');
+  if (!incidentOutbox.discardBlocked(ids)) return fail('The recovery index could not be updated. Retry to remove the remaining entries.');
+  if (!incidentOutbox.blocked().length) incidentRecoverySaveFailed = false;
+  restoreBlockedIncidentConflicts();
+  showIncidentSyncConflicts(incidentConflicts);
+  showIncidentSyncStatus(incidentConflicts.length || incidentOutbox.count()
+    ? 'Local recovery cleanup complete · other changes remain'
+    : 'Local recovery cleanup complete · no pending incident changes');
+  renderIncidentLists();
+  window.dispatchEvent(new CustomEvent('hazmatiq:incident-record-saved'));
+  return { removed: ids.length };
 };
 // Queue entries for incidents that were deleted on this device, or that no
 // longer exist locally, have nothing to send and would otherwise sit in the
@@ -1980,6 +2024,7 @@ function showIncidentSyncConflicts(conflicts) {
         return;
       }
       if (action === 'retry') {
+        if (!readIncidents().some((item) => item.incidentId === incidentId)) return;
         incidentOutbox.retryBlocked(incidentId, Number.isFinite(Number(conflict.server?._syncRevision)) ? Number(conflict.server._syncRevision) : undefined);
         restoreBlockedIncidentConflicts();
         showIncidentSyncConflicts(incidentConflicts.filter((item) => item.incidentId !== incidentId));
@@ -2023,7 +2068,7 @@ function isQuotaExceededError(error) {
 const incidentMapSnapshotCache = new Map();
 
 function persistIncidentMapSnapshot(incidentId, imageData) {
-  if (incidentId && imageData) incidentMapSnapshotCache.set(incidentId, imageData);
+  if (incidentId && imageData) incidentMapSnapshotCache.set(incidentSnapshotKey(incidentId), imageData);
   if (!window.indexedDB || !incidentId || !imageData) return false;
   try {
     const request = window.indexedDB.open(incidentSnapshotDbName, 1);
@@ -2045,7 +2090,7 @@ function persistIncidentMapSnapshot(incidentId, imageData) {
 }
 
 function readIncidentMapSnapshot(incidentId) {
-  if (incidentMapSnapshotCache.has(incidentId)) return Promise.resolve(incidentMapSnapshotCache.get(incidentId));
+  if (incidentMapSnapshotCache.has(incidentSnapshotKey(incidentId))) return Promise.resolve(incidentMapSnapshotCache.get(incidentSnapshotKey(incidentId)));
   if (!window.indexedDB || !incidentId) return Promise.resolve('');
   return new Promise((resolve) => {
     try {
@@ -2075,7 +2120,7 @@ function readIncidentMapSnapshot(incidentId) {
 
 function deleteIncidentMapSnapshot(incidentId) {
   const keys = [incidentId, `incident-map-${incidentId}`, `preplan-site-${incidentId}`];
-  keys.forEach((key) => incidentMapSnapshotCache.delete(key));
+  keys.forEach((key) => incidentMapSnapshotCache.delete(incidentSnapshotKey(key)));
   if (!window.indexedDB || !incidentId) return Promise.resolve(true);
   return new Promise((resolve) => {
     try {
@@ -2339,6 +2384,18 @@ function incidentContentMatches(left, right) {
   return JSON.stringify(incidentSyncComparable(left)) === JSON.stringify(incidentSyncComparable(right));
 }
 
+function reconcileIdenticalBlockedRecord(local, remote) {
+  // A read authorized by the server can prove that nothing needs to be sent.
+  // Do not retry, mutate the server, or clear a recovery with different content.
+  const revision = Number(remote?._syncRevision);
+  const saved = incidentRecoveryStore.get(local.incidentId)?.incident;
+  if (!remote || !Number.isInteger(revision) || revision <= 0 || !saved
+    || !incidentContentMatches(local, remote) || !incidentContentMatches(saved, remote)) return false;
+  const pending = incidentOutbox.batch().find((item) => item.id === local.incidentId);
+  incidentOutbox.acknowledge(local.incidentId, pending?.mutation, revision);
+  return true;
+}
+
 function markConfirmedWeatherBriefs(incident) {
   if (!Array.isArray(incident?.weatherBriefs)) return incident;
   const weatherBriefs = incident.weatherBriefs.map((brief) => brief?.deliveryStatus === 'pending-offline' ? { ...brief, deliveryStatus: 'confirmed' } : brief);
@@ -2372,10 +2429,11 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
         continue;
       }
       if (incidentOutbox.isBlocked(local.incidentId)) {
-        // An authorization denial is durable state, not a stale queue entry.
-        // Keep the complete local record visible and wait for an explicit
-        // retry after membership/ownership is corrected.
-        merged.set(local.incidentId, local);
+        // Retain the recovery unless the authorized server response confirms
+        // that both local and recovery copies already match it exactly.
+        if (reconcileIdenticalBlockedRecord(local, remote)) {
+          merged.set(local.incidentId, { ...local, _syncRevision: remote._syncRevision, _syncUpdatedAt: remote._syncUpdatedAt });
+        } else merged.set(local.incidentId, local);
       } else if (incidentOutbox.has(local.incidentId) && remote && incidentContentMatches(local, remote)) {
         // A legacy queue entry can survive a successful save or a browser
         // restart. If the local payload is already exactly the server payload,
@@ -2409,6 +2467,8 @@ async function restoreIncidentsFromBackend({ syncPending = true } = {}) {
     if (remoteActive?.latestCommandWeatherBrief) receiveWeatherBrief(remoteActive.latestCommandWeatherBrief);
     renderIncidentCommandDashboard?.();
     pruneIncidentOutbox();
+    restoreBlockedIncidentConflicts();
+    showIncidentSyncConflicts(incidentConflicts);
     showIncidentSyncStatus(incidentOutbox.count()
       ? `Saved on this device · ${incidentOutbox.count()} pending sync${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length ? ` · ${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length} access-blocked local record${incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length === 1 ? '' : 's'} preserved` : ''}`
       : incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length
@@ -2884,11 +2944,6 @@ function plumeIncidentInputSnapshot(incident) {
   return Object.fromEntries([
     'quantity', 'amountReleased', 'releaseQuantityUnit', 'containerType', 'containerSize',
     'windSpeed', 'windDirection', 'temperature', 'weather', 'latitude', 'longitude', 'address',
-    // Weather provenance is part of the modeled input contract. A refreshed
-    // observation must make an older footprint visibly stale even when the
-    // numeric wind values happen to be unchanged.
-    'weatherSource', 'weatherObservationTime', 'weatherSourceStatus',
-    'humidity', 'cloudCover', 'gustSpeed', 'stabilityClass', 'surfaceRoughness',
   ].map((field) => [field, incident?.[field] ?? null]));
 }
 
@@ -3116,7 +3171,6 @@ function buildIncidentCommandViewModel() {
   const plume = isIncidentPlumeCurrent(incidentPlumeCandidate, incident) ? incidentPlumeCandidate : null;
   const plumeRequiresRecalculation = Boolean(incidentPlumeCandidate && !plume);
   const hasSavedPlumeImage = Boolean(plume && (incident.plumeMapImage || incident.plumeMapImageRef));
-  const hasSavedIncidentMap = Boolean(incident.incidentMapImage || incident.incidentMapImageRef || hasSavedPlumeImage);
   const plumeStatus = plume
     ? incident.plumeUpdatedAt ? `Plotted · ${new Date(incident.plumeUpdatedAt).toLocaleString()}` : 'Plotted'
     : plumeRequiresRecalculation ? 'PLUME REQUIRES RECALCULATION' : noCurrentDataText;
@@ -3223,8 +3277,6 @@ function buildIncidentCommandViewModel() {
     deconTeamPpe: deconSummary,
     medicalConcerns: medicalSummary,
     plumeStatus,
-    hasSavedPlumeImage,
-    hasSavedIncidentMap,
     weatherSnapshot: incidentCommandValue(weather, location ? 'Location available; live weather not loaded' : 'Location needed for live weather'),
     monitoringStatus: monitoring.summary,
     keyTacticalNotes: incidentCommandValue(incident.notes || notes.at(-1)?.text, 'No tactical notes entered'),
@@ -3315,7 +3367,7 @@ function renderIncidentCommandHeader(model) {
     ? 'Open-Meteo'
     : weather?.displayStation || weather?.source || unavailable;
   const updatedAt = weather?.observedAt && Number.isFinite(Date.parse(weather.observedAt))
-    ? formatLocalWeatherObservation(weather.observedAt)
+    ? new Date(weather.observedAt).toLocaleString()
     : unavailable;
   const stability = plumeStabilityDisplay();
   const description = weather?.description || (weather ? weather.conditions?.split(' · ')[1] : '') || 'Current observation unavailable';
@@ -3359,7 +3411,6 @@ function renderIncidentCommandDashboard() {
   renderCommandWeatherBrief(model.incident);
   if (!model.hasActiveIncident) return;
   renderIncidentCommandOverview(model);
-  renderIncidentCommandSnapshot();
   try { renderIncidentCommandFlow(); } catch (error) { console.error('Command Flow rendering failed.', error); }
 
   const incidentNameInput = document.getElementById('incidentName');
@@ -3807,12 +3858,6 @@ function getIncidentFormData() {
       : (document.getElementById('plume-weather-source-state')?.textContent?.trim() || readinessStatus.verify),
     windSpeed: document.getElementById('plume-wind-speed')?.value || latestPlumeWeather?.windSpeedMph || '',
     windDirection: document.getElementById('plume-wind-direction')?.value || latestPlumeWeather?.windDirDeg || '',
-    temperature: document.getElementById('plume-temperature')?.value || latestPlumeWeather?.temperatureF || '',
-    humidity: latestPlumeWeather?.rh ?? existingIncident?.humidity ?? '',
-    cloudCover: latestPlumeWeather?.cloudCoverPct ?? existingIncident?.cloudCover ?? '',
-    gustSpeed: latestPlumeWeather?.gustMph ?? existingIncident?.gustSpeed ?? '',
-    stabilityClass: document.getElementById('plume-stability-class')?.value || existingIncident?.stabilityClass || '',
-    surfaceRoughness: document.getElementById('plume-surface-roughness')?.value || existingIncident?.surfaceRoughness || '',
     // A typed label is not a chemical identity. Only a canonical selected
     // Chemical Companion record may populate the incident chemical fields.
     chemicalName: chemicalData.chemicalName || '',
@@ -4027,13 +4072,24 @@ function renderActiveIcsFormList() {
   document.getElementById('open-current-incident-summary-btn')?.toggleAttribute('hidden', !incident);
   icsFormCatalog.forEach(([id, title]) => {
     const tile = document.createElement('a');
-    const formNumber = `ICS ${id.replace(/^213RR$/, '213 RR')}`;
-    const description = title.replace(/^ICS\s+\S+\s+/, '');
+    const isLocalSheet = id === 'NOTES';
+    const formNumber = isLocalSheet ? 'Command Notes' : `ICS ${id.replace(/^213RR$/, '213 RR')}`;
+    const description = isLocalSheet ? (incident ? 'Auto-filled Incident Notes' : 'Incident Notes Sheet') : title.replace(/^ICS\s+\S+\s+/, '');
     tile.className = 'report-form-tile';
     tile.href = `/api/ics-forms/${encodeURIComponent(id)}/original`;
     tile.target = '_blank';
     tile.rel = 'noopener';
-    tile.setAttribute('aria-label', `${formNumber} ${description} original government-issued PDF`);
+    if (isLocalSheet && incident) {
+      // With an active incident, Command Notes opens auto-filled with every
+      // note saved from Command > Add Incident Note.
+      tile.removeAttribute('target');
+      tile.dataset.autofill = 'incident';
+      tile.addEventListener('click', (event) => {
+        event.preventDefault();
+        void openIncidentIcsForm(incident.incidentId, id);
+      });
+    }
+    tile.setAttribute('aria-label', isLocalSheet ? (incident ? 'Command Notes auto-filled from incident notes' : 'Command Notes fillable PDF') : `${formNumber} ${description} original government-issued PDF`);
     const number = document.createElement('strong');
     number.className = 'report-form-number';
     number.textContent = formNumber;
@@ -4129,6 +4185,65 @@ function saveCompletedReportEdits() {
   writeIncidents(incidents); renderIncidentLists(); openIncidentSummary(openIncidentSummaryId);
 }
 
+function reconstructIncidentPlumeMap(incident, workflow, stale = false) {
+  if (!isIncidentPlumeRenderable(workflow,incident)) return '';
+  const data = commandPlumePreviewData({plume:{result:workflow}});
+  const features = data.geometry?.features || [];
+  const valid = c => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]) && Math.abs(c[0])<=180 && Math.abs(c[1])<=90;
+  const polygons = features.flatMap(feature => {
+    const geometry=feature.geometry;
+    const rings=geometry?.type==='Polygon' ? [geometry.coordinates] : geometry?.type==='MultiPolygon' ? geometry.coordinates : [];
+    return rings.filter(poly=>Array.isArray(poly) && poly.length && poly[0].length>=4 && poly.every(ring=>Array.isArray(ring)&&ring.every(valid))).map(poly=>({poly, label:String(feature.properties?.label || 'Saved zone'), color:/^#[0-9a-f]{3,8}$/i.test(feature.properties?.color || '') ? feature.properties.color : '#5c7f8d'}));
+  });
+  if (!polygons.length) return '';
+  // Preserve saved polygons and aspect ratio in a north-up, local projection.
+  // This is explicitly a footprint diagram, not a basemap or new calculation.
+  const rawLocation=workflow.location || workflow.plumeResult?.location || {};
+  const locationRecorded=[rawLocation.longitude,rawLocation.latitude].every(value=>value!==null && value!==undefined && String(value).trim()!=='');
+  const point=locationRecorded && data.location && valid([data.location.longitude,data.location.latitude]) ? [data.location.longitude,data.location.latitude] : null;
+  const coordinates=polygons.flatMap(item=>item.poly.flat());
+  if(point) coordinates.push(point);
+  const middle=coordinates.reduce((sum,c)=>sum+c[1],0)/coordinates.length;
+  const cos=Math.max(.01,Math.cos(middle*Math.PI/180));
+  const xs=coordinates.map(c=>c[0]*cos), ys=coordinates.map(c=>c[1]);
+  const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+  const width=1000,height=580,margin=58,plotTop=90,plotBottom=435;
+  const scale=Math.min((width-2*margin)/Math.max(maxX-minX,1e-8),(plotBottom-plotTop)/Math.max(maxY-minY,1e-8));
+  if(!Number.isFinite(scale)||scale<=0) return '';
+  const project=c=>[width/2+(c[0]*cos-(minX+maxX)/2)*scale,(plotTop+plotBottom)/2-(c[1]-(minY+maxY)/2)*scale];
+  try {
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext('2d'); if(!ctx) return '';
+    ctx.fillStyle='#eff4f5';ctx.fillRect(0,0,width,height);
+    ctx.fillStyle='#122f44';ctx.font='bold 23px sans-serif';ctx.fillText(stale?'HISTORICAL FOOTPRINT — REASSESSMENT REQUIRED':'RECORDED INCIDENT FOOTPRINT',25,35);
+    ctx.font='16px sans-serif';ctx.fillText('North-up saved geometry · no basemap · planning data, not measured conditions',25,62);
+    ctx.strokeStyle='#a4b7c2'; ctx.strokeRect(24,78,952,367);
+    for (const item of polygons) {
+      ctx.beginPath();for(const ring of item.poly){ring.forEach((c,i)=>{const [x,y]=project(c);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.closePath();}
+      ctx.fillStyle=item.color;ctx.globalAlpha=.28;ctx.fill('evenodd');ctx.globalAlpha=1;ctx.strokeStyle=item.color;ctx.lineWidth=2;ctx.stroke();
+    }
+    if(point){const [x,y]=project(point);ctx.fillStyle='#152a3a';ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fill();ctx.fillStyle='#142f42';ctx.font='bold 15px sans-serif';ctx.fillText('Release point',Math.min(x+10,875),Math.max(y-9,100));}
+    ctx.fillStyle='#122f44';ctx.font='bold 17px sans-serif';ctx.fillText('N ↑',910,105);
+    const legend=[...new Map(polygons.map(p=>[p.label,p])).values()];
+    ctx.font='15px sans-serif';legend.slice(0,4).forEach((item,i)=>{ctx.fillStyle=item.color;ctx.fillRect(28+(i%2)*480,464+Math.floor(i/2)*25,15,15);ctx.fillStyle='#122f44';ctx.fillText(item.label.slice(0,56),49+(i%2)*480,477+Math.floor(i/2)*25);});
+    ctx.font='14px sans-serif';ctx.fillStyle='#344e61';ctx.fillText('Saved: '+String(workflow.createdAt||workflow.generatedAt||workflow.plumeResult?.generatedAt||'time not recorded').slice(0,40),28,552);
+    return canvas.toDataURL('image/png');
+  } catch { return ''; }
+}
+async function resolveIncidentReportMap(incident, workflow, { allowStale=false } = {}) {
+  const current=isIncidentPlumeCurrent(workflow,incident);
+  if(!current && !(allowStale && isIncidentPlumeRenderable(workflow,incident))) return '';
+  if(current) {
+    const direct=incident.plumeMapImage;
+    if(typeof direct==='string' && /^data:image\/(?:png|jpeg);base64,/.test(direct)) return direct;
+    if(incident.plumeMapImageRef) {
+      const image=await readIncidentMapSnapshot(incident.plumeMapImageRef);
+      if(typeof image==='string' && /^data:image\/(?:png|jpeg);base64,/.test(image)) return image;
+    }
+  }
+  return reconstructIncidentPlumeMap(incident,workflow,!current);
+}
+
 function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
   const incident = readIncidents().find((item) => item.incidentId === incidentId);
   const summary = document.getElementById('incident-report-summary');
@@ -4167,10 +4282,11 @@ function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
     plumeSection.append(isolation);
   }
   const map = document.createElement('div'); map.className = 'report-brief-map';
+  const savedRenderable = isIncidentPlumeRenderable(incident.plumeModelResults,incident) ? incident.plumeModelResults : null;
   const hasIncidentMap = Boolean(incident.incidentMapImage || incident.incidentMapImageRef || (currentPlume && (incident.plumeMapImage || incident.plumeMapImageRef)));
   const mapPlaceholder = document.createElement('p'); mapPlaceholder.textContent = hasIncidentMap
     ? 'Map image is not available in this browser.'
-    : 'Satellite incident map will appear here after opening Plume Model or Live Map.';
+    : savedRenderable ? 'Loading recorded incident footprint…' : 'Satellite incident map will appear here after opening Plume Model or Live Map.';
   map.append(mapPlaceholder); plumeSection.append(map);
   const showImage = (imageData) => {
     if (openIncidentSummaryId !== incidentId || !map.isConnected || !imageData || !/^data:image\/(?:png|jpeg);base64,/.test(imageData)) return;
@@ -4178,26 +4294,19 @@ function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
   };
   if (incident.incidentMapImage) showImage(incident.incidentMapImage);
   else if (incident.incidentMapImageRef) void readIncidentMapSnapshot(incident.incidentMapImageRef).then(showImage);
-  else if (currentPlume) {
-    if (incident.plumeMapImage) showImage(incident.plumeMapImage);
-    else if (incident.plumeMapImageRef) void readIncidentMapSnapshot(incident.plumeMapImageRef).then(showImage);
+  else if (currentPlume && incident.plumeMapImage) showImage(incident.plumeMapImage);
+  else if (currentPlume && incident.plumeMapImageRef) void readIncidentMapSnapshot(incident.plumeMapImageRef).then(showImage);
+  if (!incident.incidentMapImage && !incident.incidentMapImageRef && savedRenderable) {
+    if (!currentPlume) { const warning=document.createElement('p'); warning.className='report-brief-caption'; warning.textContent='Historical saved footprint — inputs changed; recalculate before using as a current estimate.'; plumeSection.insertBefore(warning,map); }
+    void resolveIncidentReportMap(incident,savedRenderable,{allowStale:true}).then(image => { if(image) showImage(image); else if(map.isConnected) mapPlaceholder.textContent='No saved map image or valid footprint geometry is available for this incident.'; });
+  }
+  if (currentPlume) {
     const zoneTable = document.createElement('table'); zoneTable.className = 'report-threat-table';
     const caption = document.createElement('caption'); caption.textContent = 'Recorded Threat Zone Data'; zoneTable.append(caption);
     const head = document.createElement('thead'); const row = document.createElement('tr');
     ['Zone', 'Downwind Distance', 'Threshold'].forEach((text) => { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = text; row.append(cell); }); head.append(row); zoneTable.append(head);
     const body = document.createElement('tbody');
-    model.zones.forEach((zone) => {
-      const tr = document.createElement('tr');
-      const level = Number(String(zone.name || '').match(/AEGL-([123])/i)?.[1]);
-      const zoneCell = document.createElement('td');
-      zoneCell.className = Number.isFinite(level) ? `report-aegl-cell report-aegl-${level}` : 'report-aegl-cell';
-      if (Number.isFinite(level)) {
-        const swatch = document.createElement('span'); swatch.className = 'report-aegl-swatch'; swatch.setAttribute('aria-hidden', 'true'); zoneCell.append(swatch);
-      }
-      zoneCell.append(document.createTextNode(zone.name)); tr.append(zoneCell);
-      [zone.distance || 'Not recorded', zone.threshold || 'Not recorded'].forEach((text) => { const td = document.createElement('td'); td.textContent = text; tr.append(td); });
-      body.append(tr);
-    });
+    model.zones.forEach((zone) => { const tr = document.createElement('tr'); [zone.name, zone.distance || 'Not recorded', zone.threshold || 'Not recorded'].forEach((text) => { const td = document.createElement('td'); td.textContent = text; tr.append(td); }); body.append(tr); });
     zoneTable.append(body); if (model.zones.length) plumeSection.append(zoneTable);
     const time = document.createElement('p'); time.className = 'report-brief-caption'; time.textContent = `Model saved: ${model.plumeTime || 'Time not recorded'}. Distances are modeled estimates.`; plumeSection.append(time);
   }
@@ -4301,24 +4410,53 @@ function incidentClientTimeZone() {
 
 function incidentIcsRecord(incident) {
   if (!incident) return incident;
-  const incidentId = incident.incidentId;
-  const incidentScoped = (key) => {
-    const values = readIncidentCommandStorage(key, []);
-    return Array.isArray(values) ? values.filter((item) => !item?.incidentId || item.incidentId === incidentId) : [];
-  };
-  // Monitoring is stored in the existing incident-scoped local workspace. It
-  // is copied into the report payload only; the monitoring logic is unchanged.
+  // Command Notes timestamps print in the responder's local time zone.
   const clientTimeZone = incident.clientTimeZone || incidentClientTimeZone();
-  const enriched = {
-    ...incident,
-    clientTimeZone,
-    monitoringActivity: incidentScoped('hazmatiq_monitor_activity_log'),
-    monitoringReadings: incidentScoped('hazmatiq_monitor_readings'),
-    monitoringAssignments: incidentScoped('hazmatiq_incident_monitor_assignments'),
-  };
-  if (incident.status === 'Completed') return enriched;
-  return { ...enriched, operationalActionPlan: buildIncidentActionPlan(incident) };
+  if (incident.status === 'Completed') return { ...incident, clientTimeZone };
+  return { ...incident, clientTimeZone, operationalActionPlan: buildIncidentActionPlan(incident) };
 }
+
+let icsFieldSaveTimer = null;
+function filterIcsWorksheetFields() {
+  const query = (document.getElementById('ics-field-search')?.value || '').trim().toLowerCase();
+  const showAll = document.getElementById('ics-field-filter')?.value === 'all';
+  const labels = [...document.querySelectorAll('#ics-form-fields .ics-form-field')];
+  let shown = 0;
+  labels.forEach(label => {
+    const control = label.querySelector('input, textarea');
+    const recorded = Boolean(control.value.trim() || control.dataset.source === 'manual' || control.dataset.dirty === 'true');
+    label.hidden = query ? !label.dataset.label.toLowerCase().includes(query) : !showAll && !recorded;
+    if (!label.hidden) shown++;
+  });
+  setText('ics-field-count', `${shown} of ${labels.length} fields${!query && !showAll ? ' · Select All fields to add information.' : ''}`);
+}
+function renderIcsContinuationDetails(prepared) {
+  const container = document.getElementById('ics-form-continuations');
+  if (!container) return;
+  const items = Array.isArray(prepared.continuations) ? prepared.continuations : [];
+  const key=JSON.stringify(items);
+  if(container.dataset.continuationKey===key) return;
+  container.dataset.continuationKey=key;
+  container.hidden = !items.length;
+  container.replaceChildren();
+  if (!items.length) return;
+  const head=document.createElement('h3'); head.textContent='Additional recorded activity'; container.append(head);
+  items.forEach(item => { const section=document.createElement('section'); const heading=document.createElement('h4'); heading.textContent=item.label; const detail=document.createElement('p'); detail.textContent=item.value; section.append(heading,detail); container.append(section); });
+}
+function updateIcsFieldSource(control, source) {
+  control.dataset.source = source;
+  const marker = control.closest('label')?.querySelector('.ics-field-source');
+  if (marker) { marker.dataset.source=source; marker.textContent=source === 'automatic' ? 'Incident data' : source === 'manual' ? 'Manual correction' : 'Not recorded'; }
+}
+function scheduleIcsFieldSave(selection) {
+  window.clearTimeout(icsFieldSaveTimer);
+  if (selection.completed) return; // archived edits require explicit Save Fields
+  icsFieldSaveTimer = window.setTimeout(() => {
+    if (openIcsForm === selection && selection.editing) saveOpenIcsForm();
+  }, 750);
+}
+document.getElementById('ics-field-search')?.addEventListener('input',filterIcsWorksheetFields);
+document.getElementById('ics-field-filter')?.addEventListener('change',filterIcsWorksheetFields);
 
 async function openIncidentIcsForm(incidentId, formId) {
   const incident = incidentIcsRecord(readIncidents().find((item) => item.incidentId === incidentId));
@@ -4327,6 +4465,8 @@ async function openIncidentIcsForm(incidentId, formId) {
   const status = document.getElementById('ics-form-editor-status');
   if (!incident || !editor || !fieldsContainer || !status) return;
 
+  if (openIcsForm?.editing) saveOpenIcsForm();
+  window.clearTimeout(icsFieldSaveTimer);
   openIcsForm = { incidentId, formId, completed: incident.status === 'Completed', editing: incident.status !== 'Completed' };
   document.querySelector('.report-tabs').hidden = true;
   ['current', 'previous', 'library'].forEach((name) => {
@@ -4337,14 +4477,20 @@ async function openIncidentIcsForm(incidentId, formId) {
   if (summary) summary.hidden = true;
   editor.hidden = false;
   const selectedForm = openIcsForm;
-  const preview = document.getElementById('ics-pdf-preview');
-  if (preview) preview.removeAttribute('src');
-  const corrections = document.getElementById('ics-form-corrections');
-  if (corrections) corrections.open = false;
+  if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
+  openIcsFormObjectUrl = null;
+  document.getElementById('ics-pdf-preview')?.removeAttribute('src');
+  document.getElementById('ics-pdf-download').hidden = true;
+  document.getElementById('ics-field-search').value = '';
+  document.getElementById('ics-field-filter').value = 'recorded';
+  delete document.getElementById('ics-form-continuations').dataset.continuationKey;
+  document.getElementById('ics-form-continuations').replaceChildren();
+  document.getElementById('ics-form-continuations').hidden = true;
   fieldsContainer.replaceChildren();
-  status.textContent = 'Preparing auto-filled worksheet…';
+  status.textContent = 'Preparing incident worksheet…';
+  document.getElementById('download-ics-form-btn').disabled = true;
   document.getElementById('ics-original-download').href = `/api/ics-forms/${encodeURIComponent(formId)}/original`;
-  setText('ics-original-download', 'Original FEMA form & instructions');
+  setText('ics-original-download', formId === 'NOTES' ? 'Blank Command Notes sheet' : 'Original FEMA form & instructions');
 
   try {
     const response = await fetch(`/api/ics-forms/${encodeURIComponent(formId)}/prepare`, {
@@ -4362,30 +4508,43 @@ async function openIncidentIcsForm(incidentId, formId) {
     prepared.fields.forEach((field) => {
       const label = document.createElement('label');
       label.className = 'ics-form-field';
-      const caption = document.createElement('span');
-      caption.textContent = formatIcsFieldLabel(field.name);
+      label.dataset.label = formatIcsFieldLabel(field.name);
+      const caption = document.createElement('span'); caption.className='ics-field-label'; caption.textContent=label.dataset.label;
+      const marker = document.createElement('small'); marker.className='ics-field-source';
       const isCheckbox = field.type === 'checkbox';
       const control = document.createElement(isCheckbox ? 'input' : field.multiline ? 'textarea' : 'input');
       if (isCheckbox) control.type = 'checkbox';
       else if (!field.multiline) control.type = 'text';
       else control.rows = 3;
+      control.className = field.multiline ? 'ics-field-multiline' : 'ics-field-compact';
       control.name = field.name;
       if (isCheckbox) control.checked = field.value === true;
       else control.value = field.value || '';
-      control.dataset.source = field.source;
-      control.addEventListener('input', () => { control.dataset.dirty = 'true'; });
-      label.append(caption, control);
+      control.addEventListener('input', () => {
+        control.dataset.dirty = 'true'; updateIcsFieldSource(control,'manual');
+        document.getElementById('ics-pdf-download').hidden = true;
+        status.textContent = selectedForm.completed ? 'Manual correction ready to save.' : 'Saving manual correction…';
+        scheduleIcsFieldSave(selectedForm);
+      });
+      const fieldHeading=document.createElement('div'); fieldHeading.className='ics-field-heading'; fieldHeading.append(caption,marker);
+      label.append(fieldHeading, control);
       fieldsContainer.append(label);
+      updateIcsFieldSource(control,field.source);
     });
+    renderIcsContinuationDetails(prepared);
+    filterIcsWorksheetFields();
     setIcsFormEditing(!openIcsForm.completed);
+    document.getElementById('download-ics-form-btn').disabled = false;
     status.textContent = openIcsForm.completed
-      ? 'Archived with the completed incident. Select Edit to add missing information.'
-      : 'Dashboard data is prefilled. Manual changes are saved with this active incident.';
-    await refreshIcsPdfPreview(incident, selectedForm);
+      ? 'Archived with the incident. Select Edit to add missing information.'
+      : 'Incident data stays linked. Manual corrections autosave; export a readable PDF when needed.';
+    void refreshIcsPdfPreview(incident, selectedForm).catch(() => {
+      if (openIcsForm === selectedForm) status.textContent += ' PDF preview unavailable; the official form can still be exported.';
+    });
     editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (error) {
     console.error(error);
-    status.textContent = 'The FEMA form could not be prepared. Please try again.';
+    if(openIcsForm===selectedForm) status.textContent = 'The FEMA form could not be prepared. Please try again.';
   }
 }
 
@@ -4397,11 +4556,9 @@ function saveOpenIcsForm() {
   const incident = incidents[index];
   const existing = incident.icsForms?.[openIcsForm.formId] || { fields: {} };
   const fields = { ...(existing.fields || {}) };
-  document.querySelectorAll('#ics-form-fields input[data-dirty="true"], #ics-form-fields textarea[data-dirty="true"]').forEach((control) => {
-    fields[control.name] = control.type === 'checkbox' ? control.checked : control.value; // An intentionally cleared field must stay blank.
-    delete control.dataset.dirty;
-    control.dataset.source = control.type === 'checkbox' ? 'manual' : control.value.trim() ? 'manual' : 'blank';
-  });
+  const dirty = [...document.querySelectorAll('#ics-form-fields [data-dirty="true"]')];
+  if (!dirty.length) return incident;
+  dirty.forEach(control => { fields[control.name] = control.type === 'checkbox' ? control.checked : control.value; });
   const now = new Date().toISOString();
   incidents[index] = {
     ...incident,
@@ -4411,9 +4568,17 @@ function saveOpenIcsForm() {
       [openIcsForm.formId]: { ...existing, fields, updatedAt: now },
     },
   };
-  writeIncidents(incidents);
-  document.getElementById('ics-form-editor-status').textContent = 'Form saved with the incident.';
-  if (openIcsForm.completed) setIcsFormEditing(false);
+  const saved = writeIncidents(incidents);
+  if (saved) dirty.forEach(control=>{delete control.dataset.dirty;updateIcsFieldSource(control,'manual');});
+  document.getElementById('ics-pdf-download').hidden = true;
+  const formStatus = document.getElementById('ics-form-editor-status');
+  if (formStatus) {
+    if (saved) {
+      formStatus.textContent = 'Form saved with the incident.';
+      formStatus.textContent += ' Direct field corrections are saved with this incident.';
+    } else formStatus.textContent = 'Local save pending; the incident update is retained for sync. Retry Save Fields.';
+  }
+  if (openIcsForm.completed && saved) setIcsFormEditing(false);
   return incidents[index];
 }
 
@@ -4423,15 +4588,12 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
   const requestVersion = selection.previewVersion = (selection.previewVersion || 0) + 1;
   const payload = { ...incidentIcsRecord(incident) };
   if (!isIncidentPlumeCurrent(payload.plumeModelResults, payload)) delete payload.plumeMapImage;
-  if (!payload.plumeMapImage && payload.plumeMapImageRef && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
-    payload.plumeMapImage = await readIncidentMapSnapshot(payload.plumeMapImageRef);
-  }
   if (!payload.incidentMapImage && payload.incidentMapImageRef) {
     payload.incidentMapImage = await readIncidentMapSnapshot(payload.incidentMapImageRef);
   }
-  // Legacy records may have a current plume snapshot but no separate incident
-  // map snapshot. Keep the recorded plume image available to ICS 201 while
-  // allowing a satellite-only incident map to work without plume results.
+  if (selection.formId === '201' && !payload.incidentMapImage && isIncidentPlumeCurrent(payload.plumeModelResults,payload)) {
+    payload.incidentMapImage = await resolveIncidentReportMap(payload,payload.plumeModelResults);
+  }
   if (!payload.incidentMapImage && payload.plumeMapImage && isIncidentPlumeCurrent(payload.plumeModelResults, payload)) {
     payload.incidentMapImage = payload.plumeMapImage;
   }
@@ -4456,7 +4618,7 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
     download.download = `${incident.incidentName || 'incident'}-ICS-${selection.formId}.pdf`;
     download.hidden = false;
   }
-  if (status) status.textContent = 'Editable ICS worksheet prepared from recorded incident data. Direct field corrections are saved with this incident; unknown fields remain blank.';
+  if (status) status.textContent = 'PDF generated from saved incident fields. Continuation pages preserve details that do not fit. Print from the opened PDF or download a copy. Edit and save in the incident worksheet.';
 }
 
 async function openIcsPdf() {
@@ -4478,7 +4640,7 @@ async function openIcsPdf() {
       link.download = `${String(selection.formId).replace(/[^a-z0-9-]/gi, '-')}-${String(incident.incidentName || 'incident').replace(/[^a-z0-9-]/gi, '-')}.pdf`; link.click();
       if (status) status.textContent = 'Editable ICS PDF downloaded.';
     } else if (tab) tab.location.href = openIcsFormObjectUrl;
-    else if (status) status.textContent += ' Your browser blocked a new tab; use the PDF preview or Download Editable PDF.';
+    else if (status) status.textContent += ' Your browser blocked a new tab; use Download generated PDF.';
   } catch (error) {
     tab?.close();
     console.error(error);
@@ -4494,27 +4656,20 @@ async function refreshOpenIcsForm() {
   if (!incident) return;
   setText('ics-form-editor-context', `${incident.incidentName} · ${incident.status === 'Completed' ? 'Completed form' : 'Active incident form'}`);
   selection.completed = incident.status === 'Completed';
-  if (document.querySelector('#ics-form-fields [data-dirty="true"]')) {
-    setText('ics-form-editor-status', 'Incident updated. Save your field corrections to refresh the worksheet.');
-    return;
-  }
+  const revision = selection.refreshVersion = (selection.refreshVersion || 0) + 1;
   try {
     const response = await fetch(`/api/ics-forms/${selection.formId}/prepare`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(incident) });
     if (!response.ok) throw new Error('Form refresh failed');
     const prepared = await response.json();
-    if (openIcsForm !== selection) return;
+    if (openIcsForm !== selection || revision !== selection.refreshVersion) return;
     const values = new Map(prepared.fields.map((field) => [field.name, field]));
     document.querySelectorAll('#ics-form-fields input, #ics-form-fields textarea').forEach((control) => {
       const field = values.get(control.name);
-      if (field && control.dataset.dirty !== 'true') {
-        if (control.type === 'checkbox') control.checked = field.value === true;
-        else control.value = field.value || '';
-        control.dataset.source = field.source;
-      }
+      if (field && control.dataset.dirty !== 'true' && document.activeElement !== control) { if(control.value !== (field.value || '')) { control.value = field.value || ''; document.getElementById('ics-pdf-download').hidden=true; } updateIcsFieldSource(control,field.source); }
     });
-    await refreshIcsPdfPreview(incident, selection);
+    renderIcsContinuationDetails(prepared); filterIcsWorksheetFields();
   } catch {
-    if (openIcsForm === selection) setText('ics-form-editor-status', 'Saved incident retained. PDF refresh unavailable; retry Open PDF when connected.');
+    if (openIcsForm === selection) setText('ics-form-editor-status', 'Saved incident retained. Worksheet refresh unavailable; retry when connected.');
   }
 }
 window.addEventListener('hazmatiq:incident-record-saved', () => {
@@ -4527,6 +4682,8 @@ function closeOpenIcsForm({ returnToSummary = true } = {}) {
   const incidentId = openIcsForm?.incidentId;
   const completed = openIcsForm?.completed;
   window.clearTimeout(icsPreviewRefreshTimer);
+  window.clearTimeout(icsFieldSaveTimer);
+  if (openIcsForm?.editing && !openIcsForm.completed) saveOpenIcsForm();
   document.getElementById('ics-form-editor').hidden = true;
   document.getElementById('ics-pdf-preview')?.removeAttribute('src');
   if (openIcsFormObjectUrl) URL.revokeObjectURL(openIcsFormObjectUrl);
@@ -4752,10 +4909,7 @@ function syncIncidentAddressDownstream() {
     if (field && !field.dataset.dirty) field.value = value;
   });
 
-  document.querySelectorAll('#ics-form-fields input, #ics-form-fields textarea').forEach((field) => {
-    if (field.dataset.dirty || !/(address|location)/i.test(field.name || '')) return;
-    field.value = address;
-  });
+  // Native ICS values are refreshed by the field-specific mapping after incident save.
 }
 
 ['incident-address-input', 'incident-city', 'incident-state', 'incident-zip'].forEach((id) => {
@@ -8474,9 +8628,19 @@ function clearGuidedNavigationState() {
   try { window.sessionStorage.removeItem(guidedNavigationStateStorageKey); } catch { /* optional */ }
 }
 
+function guidedIncidentMonitoringSummary(incident) {
+  if (!incident?.incidentId) return '';
+  // Never use unassigned/legacy monitor records as evidence for this incident.
+  const all = readIncidentCommandStorage('hazmatiq_monitor_readings', []);
+  const matches = (Array.isArray(all) ? all : []).filter(item => item?.incidentId === incident.incidentId);
+  const latest = matches.sort((a,b) => Date.parse(b.dateTime || b.createdAt || '') - Date.parse(a.dateTime || a.createdAt || ''))[0];
+  if (!latest) return incident.monitoringStatus || '';
+  return [latest.monitorName || 'Recorded monitor', latest.sensor, latest.readingValue, latest.unit, latest.alarmState, latest.dateTime || latest.createdAt || 'Observation time unknown'].filter(v => v !== null && v !== undefined && v !== '').join(' · ');
+}
+
 function guidedScenarioSummary(incident, profile, savedPlumeResult) {
   const value = (...values) => firstChemicalDataValue(...values) || noCurrentDataText;
-  const weather = incident?.weather || savedPlumeResult?.weather || {};
+  const weather = window.HazMatIQGuidedResponse?.guidedIncidentWeather?.(incident || {}, savedPlumeResult);
   return [
     ['Identity / confidence', value(profile?.header?.name, incident?.chemicalName)],
     ['Container', value(incident?.containerType, incident?.containerProfileId)],
@@ -8484,7 +8648,8 @@ function guidedScenarioSummary(incident, profile, savedPlumeResult) {
     ['Released quantity', value(incident?.quantity, incident?.amountReleased, savedPlumeResult?.release?.quantity)],
     ['Release / leak', value(incident?.containerReleasePhase, incident?.containerReleaseLocation, incident?.releaseStatus, incident?.activeLeak ? 'Active leak' : '')],
     ['Fire / exposure', value(incident?.fireStatus, incident?.firePresent ? 'Fire present' : '', incident?.measuredLel && `Measured LEL ${incident.measuredLel}`)],
-    ['Weather / monitoring', value(weather.windSpeed && `${weather.windSpeed} wind`, weather.windDirection && `from ${weather.windDirection}`, incident?.monitoringStatus)],
+    ['Weather', value(weather?.summary)],
+    ['Monitoring', value(guidedIncidentMonitoringSummary(incident), incident?.measuredLel !== undefined && incident?.measuredLel !== null && incident?.measuredLel !== '' ? `Recorded %LEL: ${incident.measuredLel} (verify instrument)` : '')],
   ];
 }
 
@@ -8538,7 +8703,6 @@ function guidedPhaseStatusClass(status) {
   const normalized = String(status || '').trim().toLowerCase();
   if (/complete|completed|accomplished/.test(normalized)) return 'is-complete';
   if (/in progress/.test(normalized)) return 'is-in-progress';
-  if (/reassessment/.test(normalized)) return 'is-reassess';
   return 'is-not-started';
 }
 
@@ -8690,17 +8854,64 @@ function persistGuidedActionCheck(checkId, confirmed) {
   }, { actionCheck: entry });
 }
 
+
+function guidedPhasePlanEntries(phase, incident, profile, record = {}, savedPlume = null) {
+  const generator = window.HazMatIQGuidedResponse?.buildPhaseActionPlan;
+  const masterId = incident ? (incident.selectedChemicalId ?? incident.chemicalCompanionId) : (profile?.selectedChemicalId ?? activeChemical?.selectedChemicalId);
+  const strategy = normalizeOperationalStrategy(incident?.operationalMode || (!incident && typeof readGuidedTacticalMode === 'function' ? readGuidedTacticalMode() : ''));
+  const sourceIncident = incident && typeof guidedIncidentMonitoringSummary === 'function' ? { ...incident, monitoringStatus: guidedIncidentMonitoringSummary(incident) } : incident || {};
+  const generated = generator?.({ phaseId: phase.id, profile: profile || {}, incident: sourceIncident, strategy, masterId, plume: savedPlume }) || [];
+  const defaults = generated.length ? generated : guidedObjectiveEntries(phase).map(entry => ({ ...entry, evidence: [], note: 'Command workflow; chemical-specific reference requires verification.', status: 'Verification required' }));
+  // Commander-edited tasks are authoritative for their plan. A changed task does
+  // not inherit a citation from a different recommendation.
+  if (guidedPhaseIsAccomplished(record) && Array.isArray(record.sourcePlan) && record.sourcePlan.length) return record.sourcePlan;
+  if (Array.isArray(record.planObjectives)) {
+    return record.planObjectives.map((text, index) => (record.sourcePlan || []).find(entry => entry.text === text)
+      || defaults.find(entry => entry.text === text)
+      || { id: phase.id + '-commander-' + (index + 1), text, evidence: [], status: 'Commander entry', note: 'Commander-entered objective; verify its supporting source.' });
+  }
+  // Older completed records have no sourcePlan. Preserve their original saved
+  // objectives; don't retrofit new recommendations into completed incident work.
+  if (incident && guidedPhaseIsAccomplished(record)) {
+    const prior = incident.operationalActionPlan?.phases?.find(item => item.phaseId === phase.id);
+    if (Array.isArray(prior?.objectives) && prior.objectives.length) return prior.objectives.map((text, index) => ({ id: phase.id + '-legacy-' + (index + 1), text, evidence: [], status: 'Previously recorded' }));
+  }
+  return defaults;
+}
+
+function guidedPlanPlumeForIncident(incident) {
+  return incident && typeof isIncidentPlumeCurrent === 'function' && isIncidentPlumeCurrent(incident.plumeModelResults, incident)
+    ? (incident.plumeModelResults?.plumeResult || incident.plumeModelResults) : null;
+}
+
+function historicalGuidedCompletion(incident, phaseId, record) {
+  if (!guidedPhaseIsAccomplished(record)) return null;
+  if (record.completedAt) return {completedAt:record.completedAt,completedBy:record.completedBy || ''};
+  const history = (Array.isArray(incident?.incidentTimeline) ? incident.incidentTimeline : []).filter(event=>event?.type==='guided-response-phase' && event.phaseId===phaseId && event.changedAt && String(event.label||'').endsWith(': '+event.status)).sort((a,b)=>String(a.changedAt).localeCompare(String(b.changedAt)));
+  let status='',completion=null;
+  for (const event of history) {
+    if (event.status===status) continue;
+    status=event.status;
+    completion = /^(?:accomplished|complete|completed)$/i.test(status) ? {completedAt:event.changedAt,completedBy:event.changedBy || ''} : null;
+  }
+  return completion;
+}
+
 function buildIncidentActionPlan(incident, phaseState = readGuidedResponsePhaseState(incident)) {
   const strategy = normalizeOperationalStrategy(incident?.operationalMode);
+  const profile = getIncidentChemicalContext(incident)?.profile || {};
+  const savedPlume = guidedPlanPlumeForIncident(incident);
   const phases = guidedPhaseDefinitions.map((definition) => {
-    const phase = strategyPhaseDefinition(definition, strategy, { incident });
+    const phase = strategyPhaseDefinition(definition, strategy, { incident, profile });
     const record = phaseState[phase.id] || {};
+    const objectiveDetails = guidedPhasePlanEntries(phase, incident, profile, record, savedPlume);
     return {
       phaseId: phase.id, number: phase.number, title: phase.title,
       goal: record.planGoal || phase.objective,
-      objectives: Array.isArray(record.planObjectives) ? record.planObjectives : phase.steps,
+      objectives: objectiveDetails.map(entry => entry.text), objectiveDetails,
       conditions: phase.conditions, stop: phase.stop, nextTask: phase.nextTask,
       status: guidedGoalStatus(record), evidence: record.evidence || '',
+      ...(historicalGuidedCompletion(incident,phase.id,record) || {}),
     };
   });
   return { strategy: strategy || 'Assessment / Not Selected', phases, updatedAt: new Date().toISOString() };
@@ -8778,21 +8989,36 @@ function persistGuidedResponsePhaseState(phaseId, patch = {}, options = {}) {
   const current = readGuidedResponsePhaseState(incident, chemical);
   const prior = current[phaseId] || {};
   const now = new Date().toISOString();
+  const explicitStatus = Object.prototype.hasOwnProperty.call(patch, 'status');
+  const statusChanged = !options.planOnly && explicitStatus && guidedGoalStatus(prior) !== guidedGoalStatus(patch);
+  const responder = incidentResponderIdentity();
+  const completedNow = statusChanged && guidedPhaseIsAccomplished(patch);
   const nextEntry = options.planOnly ? prior : {
     ...prior,
     ...patch,
     ...(Object.prototype.hasOwnProperty.call(patch, 'status') ? { reassessmentRequired: false, reassessmentReason: '' } : {}),
+    ...(completedNow ? { completedAt: now, completedBy: responder } : statusChanged ? { completedAt: null, completedBy: '' } : {}),
     changedAt: now,
-    changedBy: incidentResponderIdentity(),
+    changedBy: responder,
   };
   const next = { ...current, [phaseId]: nextEntry };
+  const title = guidedPhaseDefinitions.find(phase => phase.id === phaseId)?.title || phaseId;
+  const noteChanged = Object.prototype.hasOwnProperty.call(patch,'evidence') && String(patch.evidence || '') !== String(prior.evidence || '');
+  const phaseEvent = !options.planOnly && (statusChanged || options.actionCheck || noteChanged) ? [{
+    type: statusChanged ? 'guided-response-phase' : options.actionCheck ? 'guided-response-check' : 'guided-response-observation',
+    phaseId, status: guidedGoalStatus(nextEntry), label: statusChanged ? `${title}: ${guidedGoalStatus(nextEntry)}` : options.actionCheck ? `${options.actionCheck.label}: ${options.actionCheck.confirmed ? 'Completed' : 'Reopened'}` : `${title}: Commander observation`,
+    changedAt: now, changedBy: responder, source: 'commander', evidence: nextEntry.evidence || '',
+  }] : [];
   if (incident) {
     const incidents = readIncidents();
     const index = incidents.findIndex((item) => item.incidentId === incident.incidentId);
     if (index >= 0) {
+      const tactical = options.attachTacticalRecord ? window.HazMatIQ?.guidedResponseDecisionRecord : null;
+      const attached = tactical?.incidentId === incident.incidentId ? { ...tactical, guidedResponsePhaseState: next, updatedAt: now } : null;
       incidents[index] = {
         ...incidents[index],
         guidedResponsePhaseState: next,
+        ...(attached ? { guidedResponseTacticalRecord: attached } : {}),
         commanderName: Object.values(next).flatMap((phase) => phase.assignments || []).find((assignment) => /^(incident commander|ic|unified command)$/i.test(assignment.role || ''))?.personnel
           || (Object.values(current).flatMap((phase) => phase.assignments || []).some((assignment) => /^(incident commander|ic|unified command)$/i.test(assignment.role || '')) ? '' : incidents[index].commanderName),
         operationalActionPlan: buildIncidentActionPlan(incidents[index], next),
@@ -8800,10 +9026,7 @@ function persistGuidedResponsePhaseState(phaseId, patch = {}, options = {}) {
         guidedResponseAssignmentHistory: options.assignmentHistoryEntry
           ? [...(Array.isArray(incidents[index].guidedResponseAssignmentHistory) ? incidents[index].guidedResponseAssignmentHistory : []), options.assignmentHistoryEntry]
           : incidents[index].guidedResponseAssignmentHistory,
-        incidentTimeline: [...(Array.isArray(incidents[index].incidentTimeline) ? incidents[index].incidentTimeline : []), ...(options.planOnly ? [] : [{
-          type: 'guided-response-phase', phaseId, status: guidedGoalStatus(nextEntry), label: options.actionCheck ? `${options.actionCheck.label}: ${options.actionCheck.confirmed ? 'Completed' : 'Reopened'}` : `${guidedPhaseDefinitions.find((phase) => phase.id === phaseId)?.title || phaseId}: ${guidedGoalStatus(nextEntry)}`, changedAt: now,
-          changedBy: nextEntry.changedBy, source: 'commander', evidence: nextEntry.evidence || '',
-        }]), ...(options.assignmentHistoryEntry ? [{
+        incidentTimeline: [...(Array.isArray(incidents[index].incidentTimeline) ? incidents[index].incidentTimeline : []), ...phaseEvent, ...(options.assignmentHistoryEntry ? [{
           type: 'guided-response-assignment', phaseId, action: options.assignmentHistoryEntry.action,
           assignmentId: options.assignmentHistoryEntry.assignmentId, changedAt: now,
           changedBy: options.assignmentHistoryEntry.changedBy, source: 'commander',
@@ -8811,6 +9034,7 @@ function persistGuidedResponsePhaseState(phaseId, patch = {}, options = {}) {
         updatedAt: now,
       };
       writeIncidents(incidents);
+      if (attached) window.HazMatIQ.guidedResponseDecisionRecord = attached;
       renderIncidentLists();
       renderIncidentCommandSnapshot();
       renderIncidentCommandDashboard();
@@ -9644,12 +9868,51 @@ function guidedCompactPhaseFact(fact) {
   return `${label}: ${compact}${compact.length < value.length ? ' …' : ''}`;
 }
 
+
+function renderGuidedPlanList(entries) {
+  const list = document.createElement('ol'); list.className = 'guided-phase-list guided-source-plan';
+  entries.forEach(entry => {
+    const li = document.createElement('li'); li.dataset.objectiveId = entry.id;
+    const title = document.createElement('strong'); title.className = 'guided-plan-task-title'; title.textContent = entry.text;
+    const meta = document.createElement('div'); meta.className = 'guided-plan-task-meta';
+    const status = document.createElement('span'); status.className = 'guided-plan-task-source'; status.dataset.status = entry.status;
+    status.textContent = entry.status; meta.append(status);
+    const sources = [...new Set((entry.evidence || []).map(e => e.sourceName).filter(Boolean))];
+    sources.forEach(source => { const badge = document.createElement('span'); badge.className = 'guided-plan-task-source'; badge.textContent = source; meta.append(badge); });
+    li.append(title, meta);
+    const evidence = Array.isArray(entry.evidence) ? entry.evidence : [];
+    const inlineFacts = evidence.filter(item => /^(?:IDLH|Container|Release phase|Quantity|Recorded weather|Monitoring status|Planning endpoint|Recorded %LEL|Detector reference|Incompatibilities|Water reactivity|Imported isolation reference)/i.test(item.label)
+      && typeof item.value === 'string' && item.value.length <= 145).slice(0, 2);
+    inlineFacts.forEach(item => { const fact = document.createElement('p'); fact.className = 'guided-plan-inline-fact'; fact.textContent = item.label + ': ' + item.value; li.append(fact); });
+    if (entry.note) { const note = document.createElement('p'); note.className = 'guided-plan-task-note'; note.textContent = entry.note; li.append(note); }
+    if (evidence.length) {
+      const detail = document.createElement('details'); detail.className = 'guided-task-evidence';
+      const summary = document.createElement('summary'); summary.textContent = 'Source facts & incident context'; detail.append(summary);
+      evidence.forEach(item => {
+        const row = document.createElement('div'); row.className = 'guided-task-evidence-row';
+        const label = document.createElement('strong'); label.textContent = item.label;
+        const value = document.createElement('p'); value.textContent = item.value;
+        const citation = document.createElement('small'); citation.textContent = [item.sourceName, item.sourceRecordId, item.sourceLocator, item.sourceVersion].filter(Boolean).join(' · ');
+        row.append(label, value, citation);
+        if (typeof item.sourceUrl === 'string' && (/^https:\/\//i.test(item.sourceUrl) || /^\/api\/chemicals\/\d+\/profile$/.test(item.sourceUrl))) {
+          const link = document.createElement('a'); link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Open source'; row.append(link);
+        }
+        detail.append(row);
+      });
+      li.append(detail);
+    }
+    list.append(li);
+  });
+  return list;
+}
+
 function scrollToGuidedGoal(phaseId, advance = false) {
   window.requestAnimationFrame(() => {
     const cards = [...document.querySelectorAll('#guided-response-content .guided-phase-card')];
     const index = cards.findIndex((card) => card.dataset.phaseId === phaseId);
     if (index < 0) return;
     const target = (advance && cards.slice(index + 1).find((card) => !card.classList.contains('is-complete'))) || cards[index];
+    if (typeof target.dispatchEvent === 'function') target.dispatchEvent(new CustomEvent('guided:select-phase', { bubbles: true }));
     target.open = true;
     const headerHeight = document.querySelector('.command-header')?.getBoundingClientRect().height || 0;
     target.style.scrollMarginTop = `${headerHeight + 12}px`;
@@ -9664,9 +9927,11 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   const card = document.createElement('details');
   card.className = `guided-phase-card ${guidedPhaseStatusClass(status)}${phase.id === currentPhaseId ? ' is-current' : ''}`;
   card.dataset.phaseId = phase.id;
-  card.open = phase.id === currentPhaseId || status === 'In Progress' || status === 'Needs Reassessment';
+  card.open = true;
+  card.hidden = phase.id !== currentPhaseId;
   const summary = document.createElement('summary');
   summary.className = 'guided-phase-summary';
+  summary.addEventListener('click', event => event.preventDefault());
   const number = document.createElement('span'); number.className = 'guided-phase-number'; number.textContent = phase.number; number.setAttribute('role', 'img'); number.setAttribute('aria-label', `Phase ${phase.number} status: ${status}`);
   const icon = createGuidedPhaseIcon(phase);
   const title = document.createElement('span'); title.className = 'guided-phase-title'; title.textContent = phase.title;
@@ -9674,10 +9939,10 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   summary.append(number, icon, title, state);
   const body = document.createElement('div'); body.className = 'guided-phase-body';
   const goal = document.createElement('div'); goal.className = 'guided-phase-goal'; goal.textContent = `GOAL: ${record.planGoal || phase.objective}`;
-  const scenario = document.createElement(phase.id === 'mitigation-strategy' ? 'section' : 'details');
-  scenario.className = phase.id === 'mitigation-strategy' ? 'guided-step-four-facts' : 'guided-phase-scenario';
-  const scenarioHeading = document.createElement(phase.id === 'mitigation-strategy' ? 'h3' : 'summary');
-  scenarioHeading.textContent = phase.id === 'mitigation-strategy' ? 'KNOWN INCIDENT FACTS' : 'Scenario-specific guidance and recorded facts'; scenario.append(scenarioHeading);
+  const scenario = document.createElement('section');
+  scenario.className = 'guided-step-four-facts guided-phase-scenario';
+  const scenarioHeading = document.createElement('h3');
+  scenarioHeading.textContent = 'Incident facts'; scenario.append(scenarioHeading);
   const scenarioGrid = document.createElement('div'); scenarioGrid.className = 'guided-scenario-grid';
   scenarioSummary.forEach(([label, value]) => { const item = document.createElement('div'); const term = document.createElement('span'); term.textContent = label; const detail = document.createElement('strong'); detail.textContent = guidedDisplayValue(value); item.append(term, detail); scenarioGrid.append(item); });
   scenario.append(scenarioGrid);
@@ -9691,9 +9956,12 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   else if (phase.id === 'withdraw-decon-rehab') productGuidance.textContent = model.operationalRecommendations?.decon?.why || model.decon?.why || 'No product-specific decontamination rationale is available from the current source set.';
   else if (phase.id === 'identify-isolate-notify' || phase.id === 'notifications-documentation') productGuidance.textContent = model.operationalRecommendations?.notify?.why || model.isolation?.why || 'Notification and protective-action requirements remain condition-based and jurisdiction-specific.';
   else productGuidance.textContent = stage?.why || 'No additional product-specific guidance is available from the current source set.';
-  const objectives = document.createElement('section'); objectives.className = `guided-action-plan${phase.id === 'mitigation-strategy' ? ' guided-step-four-action-plan' : ''}`;
-  const objectivesHeading = document.createElement('h3'); objectivesHeading.textContent = phase.id === 'mitigation-strategy' ? 'ACTION PLAN' : 'OBJECTIVES';
-  objectives.append(objectivesHeading, createGuidedPhaseList(Array.isArray(record.planObjectives) ? record.planObjectives : guidedObjectiveEntries(phase), noCurrentDataText, true));
+  const objectives = document.createElement('section'); objectives.className = 'guided-step-four-action-plan guided-action-plan';
+  const objectivesHeading = document.createElement('h3'); objectivesHeading.textContent = 'Action Plan';
+  const sourcePlan = guidedPhasePlanEntries(phase, incident, profile, record, referenceContext.savedPlume);
+  const generatedPlan = guidedPhasePlanEntries(phase, incident, profile, { ...record, planObjectives: null, sourcePlan: null }, referenceContext.savedPlume);
+  const planTexts = sourcePlan.map(entry => entry.text);
+  objectives.append(objectivesHeading, renderGuidedPlanList(sourcePlan));
   const guidance = document.createElement('p'); guidance.className = 'guided-phase-product-guidance'; guidance.textContent = productGuidance.textContent; scenario.append(guidance);
   const editPlan = document.createElement('div'); editPlan.className = 'guided-plan-edit';
   const editButton = document.createElement('button'); editButton.type = 'button'; editButton.className = 'ghost-btn guided-edit-plan-button'; editButton.textContent = 'Edit Plan';
@@ -9701,21 +9969,24 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   const goalLabel = document.createElement('label'); goalLabel.textContent = 'Goal';
   const goalInput = document.createElement('input'); goalInput.value = record.planGoal || phase.objective; goalInput.setAttribute('aria-label', `Phase ${phase.number} plan goal`); goalLabel.append(goalInput);
   const taskLabel = document.createElement('label'); taskLabel.textContent = 'Planned Tasks — One Per Line';
-  const taskInput = document.createElement('textarea'); taskInput.rows = 4; taskInput.value = (record.planObjectives || phase.steps).join('\n'); taskInput.setAttribute('aria-label', `Phase ${phase.number} planned tasks`); taskLabel.append(taskInput);
+  const taskInput = document.createElement('textarea'); taskInput.rows = 4; taskInput.value = planTexts.join('\n'); taskInput.setAttribute('aria-label', `Phase ${phase.number} planned tasks`); taskLabel.append(taskInput);
   editFields.append(goalLabel, taskLabel); editPlan.append(editButton, editFields);
   editButton.addEventListener('click', () => { editFields.hidden = !editFields.hidden; if (!editFields.hidden) goalInput.focus(); });
   const planPatch = () => {
     const tasks = taskInput.value.split('\n').map((line) => line.trim()).filter(Boolean);
     return {
       planGoal: goalInput.value.trim() === phase.objective ? '' : goalInput.value.trim(),
-      planObjectives: JSON.stringify(tasks) === JSON.stringify(phase.steps) ? null : tasks,
+      planObjectives: JSON.stringify(tasks) === JSON.stringify(generatedPlan.map(entry => entry.text)) ? null : tasks,
+      sourcePlan: tasks.map((text, index) => sourcePlan.find(entry => entry.text === text)
+        || generatedPlan.find(entry => entry.text === text)
+        || { id: phase.id + '-commander-' + (index + 1), text, evidence: [], status: 'Commander entry' }),
       evidence: activity.value.trim(),
     };
   };
   const savePlanEdit = () => {
     persistGuidedResponsePhaseState(phase.id, planPatch());
     goal.textContent = `GOAL: ${goalInput.value.trim() || phase.objective}`;
-    objectives.replaceChildren(objectivesHeading, createGuidedPhaseList(planPatch().planObjectives || guidedObjectiveEntries(phase), noCurrentDataText, true));
+    objectives.replaceChildren(objectivesHeading, renderGuidedPlanList(planPatch().sourcePlan));
     renderGuidedIncidentSupport();
   };
   goalInput.addEventListener('change', savePlanEdit); taskInput.addEventListener('change', savePlanEdit);
@@ -9726,7 +9997,8 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   if (phase.id === 'mitigation-strategy') {
     const criticalGrid = document.createElement('div'); criticalGrid.className = 'guided-step-four-critical-grid';
     const requirements = document.createElement('div'); const requirementsHeading = document.createElement('strong'); requirementsHeading.textContent = 'Critical conditions'; requirements.append(requirementsHeading, createGuidedPhaseList(phase.conditions));
-    criticalGrid.append(requirements); conditions.append(conditionsHeading, criticalGrid);
+    const withdrawal = document.createElement('div'); const withdrawalHeading = document.createElement('strong'); withdrawalHeading.textContent = 'Withdrawal triggers'; withdrawal.append(withdrawalHeading, createGuidedPhaseList(phase.stop));
+    criticalGrid.append(requirements, withdrawal); conditions.append(conditionsHeading, criticalGrid);
   } else conditions.append(conditionsHeading, createGuidedPhaseList(phase.conditions));
   const checks = guidedTacticalCheckDefinitions.filter((check) => check.phaseId === phase.id);
   if (checks.length && incident) {
@@ -9755,8 +10027,8 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
     ]));
     readiness.append(readinessSummary, readinessBody); conditions.append(readiness);
   }
-  const stop = document.createElement('section');
-  stop.className = 'guided-stop-panel'; const stopHeading = document.createElement('h3'); stopHeading.textContent = 'STOP / WITHDRAW / REASSESS'; stop.append(stopHeading, createGuidedPhaseList(phase.stop));
+  const stop = phase.id === 'mitigation-strategy' ? null : document.createElement('section');
+  if (stop) { stop.className = 'guided-phase-stop'; const stopHeading = document.createElement('h3'); stopHeading.textContent = 'STOP / WITHDRAW / REASSESS'; stop.append(stopHeading, createGuidedPhaseList(phase.stop)); }
   const goalStatus = document.createElement('section'); goalStatus.className = 'guided-goal-status';
   const goalStatusHeading = document.createElement('h3'); goalStatusHeading.textContent = 'Goal Status';
   const goalStatusNote = document.createElement('small');
@@ -9768,10 +10040,7 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   });
   goalStatusSelect.value = status;
   goalStatusSelect.addEventListener('change', () => {
-    window.clearTimeout(noteSaveTimer);
-    persistGuidedResponsePhaseState(phase.id, { ...planPatch(), status: goalStatusSelect.value });
-    renderGuidedResponse();
-    scrollToGuidedGoal(phase.id, guidedPhaseIsAccomplished({ status: goalStatusSelect.value }));
+    progress.textContent = 'Status selected — save phase update to record it.';
   });
   goalStatus.append(goalStatusHeading, goalStatusNote, goalStatusSelect);
   const nextDecision = document.createElement('section'); nextDecision.className = 'guided-next-decision';
@@ -9780,37 +10049,54 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   nextDecision.append(nextDecisionHeading, nextDecisionText);
   const decisionGrid = document.createElement('div'); decisionGrid.className = 'guided-phase-decision-grid';
   decisionGrid.append(nextDecision);
-  const stepFourEquipment = phase.id === 'mitigation-strategy' ? createGuidedStepFourEquipment(incident, record) : null;
-  const statusGrid = document.createElement('div'); statusGrid.className = 'guided-phase-status-grid'; statusGrid.append(goalStatus);
-  body.append(goal, ...(phase.id === 'mitigation-strategy' ? [scenario] : []), objectives, editPlan, decisionGrid, ...(stepFourEquipment ? [stepFourEquipment] : []), conditions, ...(stop ? [stop] : []), ...(phase.id === 'mitigation-strategy' ? [] : [scenario]), statusGrid);
+  const actionColumn = document.createElement('div'); actionColumn.className = 'guided-phase-column';
+  actionColumn.append(objectives, editPlan, conditions, ...(stop ? [stop] : []));
+  const contextColumn = document.createElement('div'); contextColumn.className = 'guided-phase-column';
+  contextColumn.append(scenario, decisionGrid);
+  const phaseColumns = document.createElement('div'); phaseColumns.className = 'guided-phase-columns';
+  phaseColumns.append(actionColumn, contextColumn);
+  body.append(goal, phaseColumns);
   if (phase.id === 'withdraw-decon-rehab') {
     const care = document.createElement('details'); care.className = 'guided-operational-guidance';
     const careHeading = document.createElement('summary'); careHeading.textContent = 'Decontamination & Medical / Rehab Guidance';
-    const deconFacts = (model.decon?.criticalFacts || []).filter((fact) => /initial decon method|water reactivity warning|remove clothing|skin \/ eye flush|runoff control/i.test(fact?.label || ''));
-    const medicalFacts = (model.medical?.criticalFacts || []).filter((fact) => /source-backed treatment|supportive care|treatment status|antidote status|transport priority/i.test(fact?.label || ''));
+    const deconFacts = (model.decon?.criticalFacts || []).filter((fact) => /responder \/ equipment decon|patient decon|water reactivity warning|runoff control/i.test(fact?.label || ''));
+    const medicalFacts = (model.medical?.criticalFacts || []).filter((fact) => /clinical priorities|medical direction|transport \/ rehab/i.test(fact?.label || ''));
     care.append(careHeading, createGuidedPhaseList([
       ...deconFacts.map(guidedCompactPhaseFact),
       ...medicalFacts.map(guidedCompactPhaseFact),
-    ])); body.append(care);
+    ]));
+    const careLinks=document.createElement('div'); careLinks.className='guided-care-references';
+    const records=window.HazMatIQGuidedResponse?.publicCareRecords?.(profile || {}) || {};
+    const links=[...(model.decon?.sources || []),...(records.medical || []),...(records.references || [])];
+    [...new Map(links.filter(r=>/^https:\/\//i.test(r.sourceUrl||'')).map(r=>[r.sourceUrl,r])).values()].forEach(r=>{const a=document.createElement('a');a.href=r.sourceUrl;a.target='_blank';a.rel='noopener noreferrer';a.textContent=r.sourceRecordId || r.title || r.label;careLinks.append(a);});
+    if(careLinks.childNodes.length) care.append(careLinks);
+    body.append(care);
   }
   const references = document.createElement('details'); references.className = 'guided-reference-disclosure';
   const referencesSummary = document.createElement('summary'); referencesSummary.textContent = 'References & Sources';
-  references.append(referencesSummary, createGuidedReferenceSection(phase, phaseSources, {
-    profile,
-    strategy: referenceContext.strategy,
-    gapKeys: referenceContext.gapKeys || (referenceContext.gapKeys = new Set()),
-  }));
+  const sourceInventory = document.createElement('div'); sourceInventory.className = 'guided-source-inventory';
+  const usedSources = [...new Map(sourcePlan.flatMap(entry => entry.evidence || []).filter(item => item.sourceRecordId).map(item => [[item.sourceName,item.sourceRecordId,item.sourceVersion].join('|'), item])).values()];
+  const sourceNote = document.createElement('p'); sourceNote.textContent = 'Expand individual action-plan items for the exact source fields and incident context. Linked references are not proof of applicability.'; sourceInventory.append(sourceNote);
+  usedSources.forEach(item => {
+    const row = document.createElement('p'); row.textContent = [item.sourceName,item.sourceRecordId,item.sourceVersion].filter(Boolean).join(' · ');
+    if (typeof item.sourceUrl === 'string' && (/^https:\/\//i.test(item.sourceUrl) || /^\/api\/chemicals\/\d+\/profile$/.test(item.sourceUrl))) { const link = document.createElement('a'); link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = ' — Open source'; row.append(link); }
+    sourceInventory.append(row);
+  });
+  if (phaseSources.length) { const other = document.createElement('p'); other.textContent = 'Related phase references: ' + phaseSources.map(guidedReferenceSourceName).join(' · '); sourceInventory.append(other); }
+  references.append(referencesSummary, sourceInventory);
   body.append(references);
   const footer = document.createElement('section'); footer.className = 'guided-phase-footer guided-commander-notes';
   const notesHeading = document.createElement('h3'); notesHeading.textContent = 'COMMANDER NOTES / OBSERVATIONS';
   const activity = document.createElement('textarea'); activity.className = 'guided-phase-evidence'; activity.rows = 2; activity.placeholder = 'Optional: record the confirmed action, observation, or evidence.'; activity.value = record.evidence || '';
   activity.setAttribute('aria-label', `Confirmed activity for phase ${phase.number}`);
   const progress = document.createElement('span'); progress.textContent = record.changedAt ? `Last commander update: ${new Date(record.changedAt).toLocaleString()}` : 'No commander confirmation recorded.';
+  if (guidedPhaseIsAccomplished(record) && record.completedAt) progress.textContent = `Accomplished ${new Date(record.completedAt).toLocaleString()} · ${record.completedBy || 'Commander'}`;
   let noteSaveTimer = 0;
   activity.addEventListener('input', () => {
     progress.textContent = 'Saving commander note…';
     window.clearTimeout(noteSaveTimer);
     noteSaveTimer = window.setTimeout(() => {
+      if ((getActiveIncident()?.incidentId || null) !== (incident?.incidentId || null)) return;
       persistGuidedResponsePhaseState(phase.id, { evidence: activity.value.trim() });
       progress.textContent = `Commander note saved ${new Date().toLocaleString()}.`;
     }, 650);
@@ -9819,11 +10105,18 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   action.addEventListener('click', (event) => {
     event.preventDefault();
     window.clearTimeout(noteSaveTimer);
-    persistGuidedResponsePhaseState(phase.id, { ...planPatch(), status: goalStatusSelect.value });
+    const selectedStatus = goalStatusSelect.value;
+    const nextState = persistGuidedResponsePhaseState(phase.id, { ...planPatch(), status: selectedStatus }, { attachTacticalRecord: Boolean(incident) });
+    if (!incident) saveGuidedResponseTacticalRecord({ phaseState: nextState });
     progress.textContent = `Phase update saved ${new Date().toLocaleString()}.`;
     renderGuidedResponse();
+    const updateStatus = document.getElementById('guided-response-action-status');
+    if (updateStatus) updateStatus.textContent = incident ? 'Phase update recorded in the active incident; ICS drafts are ready for review.' : 'Phase update saved locally in Planning Mode.';
+    scrollToGuidedGoal(phase.id, guidedPhaseIsAccomplished({ status: selectedStatus }));
   });
-  footer.append(notesHeading, activity, progress, goalStatus, action); body.append(footer); card.append(summary, body); return card;
+  footer.append(notesHeading, activity, progress); body.append(footer);
+  const saveBar = document.createElement('div'); saveBar.className = 'guided-phase-savebar'; saveBar.append(goalStatus, action);
+  body.prepend(saveBar); card.append(summary, body); return card;
 }
 
 // Legacy source-contract markers retained for older integrations; the renderer
@@ -9839,71 +10132,42 @@ function createGuidedCommandFlow(model, context = {}) {
   const flow = document.createElement('section');
   flow.className = 'panel-card guided-command-flow guided-seven-phase-flow';
   flow.dataset.legacyFlowLabel = 'COMMAND FLOW';
-  const heading = document.createElement('header');
-  heading.className = 'guided-command-flow-heading';
-  const title = document.createElement('h2');
-  title.textContent = 'Operational Guidance';
-  const subtitle = document.createElement('p');
-  subtitle.textContent = 'One goal, clear tasks, and a shared status for each step.';
-  heading.append(title, subtitle);
-  const notice = document.createElement('p');
-  notice.className = 'guided-command-flow-notice';
-  notice.textContent = 'Plan updates feed the IAP drafts. Mark a goal accomplished when the work is complete.';
-  const incident = getActiveIncident();
+    const incident = getActiveIncident();
   const incidentContext = getIncidentChemicalContext(incident);
-  const profile = (incident ? (Object.keys(incidentContext?.profile || {}).length ? incidentContext.profile : incident.chemicalProfile) : activeChemicalRecord?.profile) || {};
+  const profile = (incident ? incidentContext?.profile : activeChemicalRecord?.profile) || {};
   const chemical = incidentContext?.chemical || activeChemical;
   const phaseState = readGuidedResponsePhaseState(incident, chemical);
-  const savedPlume = incident?.plumeModelResults?.plumeResult || incident?.plumeModelResults || readPlanningState().plumeModelResults || null;
+  const savedPlume = incident ? guidedPlanPlumeForIncident(incident) : (readPlanningState().plumeModelResults?.plumeResult || readPlanningState().plumeModelResults || null);
   const scenarioSummary = guidedScenarioSummary(incident, profile, savedPlume);
   const currentPhase = guidedPhaseDefinitions.find((phase) => !guidedPhaseIsAccomplished(phaseState[phase.id]))?.id || guidedPhaseDefinitions.at(-1).id;
-  const referenceContext = { ...context, gapKeys: new Set() };
-  const layout = document.createElement('div'); layout.className = 'guided-phase-layout';
-  const navigation = document.createElement('nav'); navigation.className = 'guided-phase-navigation';
-  navigation.setAttribute('aria-label', 'Guided Response phases');
-  const navigationHeading = document.createElement('h3'); navigationHeading.textContent = 'RESPONSE PHASES';
-  const navigationList = document.createElement('div'); navigationList.className = 'guided-phase-navigation-list';
+  const scope = guidedPhaseContextKey(incident, chemical);
+  const currentSelection = window.HazMatIQ.guidedSelectedPhase?.scope === scope ? window.HazMatIQ.guidedSelectedPhase.phaseId : currentPhase;
+  const referenceContext = { ...context, gapKeys: new Set(), savedPlume };
   const grid = document.createElement('div'); grid.className = 'guided-phase-grid';
-  const phaseCards = new Map();
-  const phaseButtons = new Map();
-  const activatePhase = (phaseId, { focus = false } = {}) => {
-    phaseCards.forEach((card, id) => { card.hidden = id !== phaseId; });
-    phaseButtons.forEach((button, id) => {
-      const active = id === phaseId;
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-current', active ? 'step' : 'false');
-    });
-    const card = phaseCards.get(phaseId);
-    if (card) {
-      card.open = true;
-      if (focus) card.querySelector('summary')?.focus({ preventScroll: true });
-    }
+  const nav = document.createElement('nav'); nav.className = 'guided-phase-nav'; nav.setAttribute('aria-label', 'Operational guidance phases');
+  const railTitle = document.createElement('h2'); railTitle.textContent = 'Operational Guidance';
+  const progress = document.createElement('p'); progress.className = 'guided-phase-progress'; progress.textContent = `${guidedPhaseDefinitions.filter(p => guidedPhaseIsAccomplished(phaseState[p.id])).length} of 7 accomplished`;
+  nav.append(railTitle, progress);
+  const buttons = new Map();
+  const cards = new Map();
+  const selectPhase = (phaseId) => {
+    if (!cards.has(phaseId)) return;
+    window.HazMatIQ.guidedSelectedPhase = { scope, phaseId };
+    cards.forEach((card, id) => { card.hidden = id !== phaseId; card.open = id === phaseId; card.classList.toggle('is-selected', id === phaseId); });
+    buttons.forEach((button, id) => { button.classList.toggle('is-selected', id === phaseId); button.setAttribute('aria-current', id === phaseId ? 'step' : 'false'); });
   };
-  guidedPhaseDefinitions.forEach((phase) => {
-    const definition = strategyPhaseDefinition(phase, context.strategy, context);
-    const status = guidedGoalStatus(phaseState[phase.id], phase.id, currentPhase);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `guided-phase-navigation-item ${guidedPhaseStatusClass(status)}${phase.id === currentPhase ? ' is-active' : ''}`;
-    button.dataset.phaseId = phase.id;
-    button.setAttribute('aria-current', phase.id === currentPhase ? 'step' : 'false');
-    const number = document.createElement('span'); number.className = 'guided-phase-navigation-number'; number.textContent = String(phase.number);
-    const copy = document.createElement('span'); copy.className = 'guided-phase-navigation-copy';
-    const title = document.createElement('strong'); title.textContent = definition.title;
-    const state = document.createElement('small'); state.textContent = status;
-    copy.append(title, state); button.append(number, copy);
-    button.addEventListener('click', () => activatePhase(phase.id, { focus: true }));
-    navigationList.append(button); phaseButtons.set(phase.id, button);
-    const card = createGuidedPhaseCard(definition, model, profile, incident, phaseState, currentPhase, scenarioSummary, referenceContext);
-    card.hidden = phase.id !== currentPhase;
-    grid.append(card); phaseCards.set(phase.id, card);
+  guidedPhaseDefinitions.forEach(phase => {
+    const status = guidedGoalStatus(phaseState[phase.id] || {}, phase.id, currentPhase);
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'guided-phase-nav-button ' + guidedPhaseStatusClass(status); button.dataset.phaseId = phase.id;
+    const number = document.createElement('span'); number.className = 'guided-rail-number'; number.textContent = String(phase.number);
+    const copy = document.createElement('span'); const title = document.createElement('strong'); title.textContent = phase.title;
+    const state = document.createElement('small'); state.textContent = status; copy.append(title, state); button.append(number, copy);
+    button.addEventListener('click', () => selectPhase(phase.id)); nav.append(button); buttons.set(phase.id, button);
+    const card = createGuidedPhaseCard(strategyPhaseDefinition(phase, context.strategy, context), model, profile, incident, phaseState, currentPhase, scenarioSummary, referenceContext);
+    card.addEventListener('guided:select-phase', () => selectPhase(phase.id)); grid.append(card); cards.set(phase.id, card);
   });
-  navigation.append(navigationHeading, navigationList);
-  const workspaceHeading = document.createElement('h3'); workspaceHeading.className = 'guided-phase-workspace-heading'; workspaceHeading.textContent = 'CURRENT PHASE WORKSPACE';
-  const workspace = document.createElement('section'); workspace.className = 'guided-phase-workspace'; workspace.setAttribute('aria-label', 'Current Guided Response phase');
-  workspace.append(workspaceHeading, grid);
-  layout.append(navigation, workspace);
-  flow.append(heading, notice, layout);
+  flow.append(nav, grid);
+  selectPhase(cards.has(currentSelection) ? currentSelection : currentPhase);
   return flow;
 }
 
@@ -9918,26 +10182,20 @@ function renderGuidedIncidentSupport() {
   if (!aside) return;
   aside.replaceChildren();
   const incident = getActiveIncident();
-  const context = getIncidentChemicalContext(incident);
-  const profile = (Object.keys(context?.profile || {}).length ? context.profile : incident?.chemicalProfile) || activeChemicalRecord?.profile || {};
-  const savedPlume = incident?.plumeModelResults?.plumeResult || incident?.plumeModelResults || null;
-  const facts = document.createElement('section'); facts.className = 'guided-support-card guided-facts-card';
-  const factsHeading = document.createElement('h2'); factsHeading.textContent = 'Incident Facts';
-  const factsNote = document.createElement('p'); factsNote.textContent = 'Recorded incident data only. Missing values remain unconfirmed.';
-  const factsList = document.createElement('dl'); factsList.className = 'guided-support-facts';
-  guidedScenarioSummary(incident, profile, savedPlume).forEach(([label, value]) => {
-    const row = document.createElement('div'); const term = document.createElement('dt'); term.textContent = label;
-    const detail = document.createElement('dd'); detail.textContent = guidedDisplayValue(value); row.append(term, detail); factsList.append(row);
-  });
-  facts.append(factsHeading, factsNote, factsList); aside.append(facts);
   const teams = document.createElement('section'); teams.className = 'guided-support-card';
   const heading = document.createElement('h2'); heading.textContent = 'Assigned Teams';
   const note = document.createElement('p'); note.textContent = 'Shared with Command Dashboard Assignments.';
   const add = document.createElement('button'); add.type = 'button'; add.className = 'ghost-btn'; add.textContent = 'Add Team / Assignment'; add.disabled = !incident;
   const editor = document.createElement('div'); editor.id = 'guided-assignment-editor';
   add.addEventListener('click', () => renderIncidentAssignmentEditor({ ...getActiveIncident(), __editingAssignment: { status: 'Planned', phaseId: guidedPhaseDefinitions.find((phase) => !guidedPhaseIsAccomplished(readGuidedResponsePhaseState(getActiveIncident())[phase.id]))?.id || guidedPhaseDefinitions[0].id } }, editor));
-  teams.append(heading, note, add, editor); aside.append(teams);
-  renderIncidentAssignmentEditor(incident, editor);
+  const manage = document.createElement('button'); manage.type = 'button'; manage.className = 'ghost-btn'; manage.textContent = 'Manage in Command'; manage.disabled = !incident;
+  manage.addEventListener('click', () => { showView('incident'); window.requestAnimationFrame(() => document.getElementById('ic-assignment-editor-section')?.scrollIntoView({ block: 'start' })); });
+  teams.append(heading, note, manage, add, editor);
+  if (incident) {
+    const equipment = document.createElement('details'); equipment.className = 'guided-support-equipment';
+    const summary = document.createElement('summary'); summary.textContent = 'Equipment inventory & selections'; equipment.append(summary, createGuidedStepFourEquipment(incident, readGuidedResponsePhaseState(incident)['mitigation-strategy'] || {})); teams.append(equipment);
+  }
+  aside.append(teams); renderIncidentAssignmentEditor(incident, editor);
   const iap = document.createElement('section'); iap.className = 'guided-support-card guided-iap-card';
   const title = document.createElement('h2'); title.textContent = 'ICS / IAP Drafts';
   const description = document.createElement('p'); description.textContent = incident ? 'Plan, assignments, and recorded actions auto-fill the original forms. Review before approval.' : 'Start an incident to save the plan and prepare forms.';
@@ -9995,7 +10253,7 @@ function createGuidedOperationalStrategyControl(incident, strategy) {
   const controls = document.createElement('div');
   controls.className = 'guided-operational-strategy-controls';
   const label = document.createElement('label');
-  label.textContent = 'Commander strategy';
+  label.className = 'guided-strategy-label';
   const select = document.createElement('select');
   select.id = 'guided-operational-strategy-select';
   select.setAttribute('aria-label', 'Operational Strategy');
@@ -10042,7 +10300,8 @@ function createGuidedOperationalStrategyControl(incident, strategy) {
   controls.append(label);
   heading.append(title);
   top.append(heading, controls);
-  section.append(top, description, timestamp);
+  section.append(top);
+  timestamp.classList.add('guided-strategy-timestamp'); section.append(timestamp);
   return section;
 }
 
@@ -10061,17 +10320,20 @@ function renderGuidedResponse() {
   const modeStatus = document.getElementById('guided-response-mode-status');
   if (!container) return;
   container.replaceChildren();
+  const chemicalSlot = document.getElementById('guided-chemical-bar-slot');
+  chemicalSlot?.replaceChildren();
   window.HazMatIQ.guidedResponseDecisionRecord = null;
   if (status) status.textContent = '';
-  if (saveRecordButton) saveRecordButton.disabled = true;
+  if (saveRecordButton) { saveRecordButton.disabled = true; saveRecordButton.hidden = true; }
+  if (saveIncidentButton) saveIncidentButton.hidden = true;
   const activeIncident = getActiveIncident();
   const selectedOperationalStrategy = activeIncident
     ? normalizeOperationalStrategy(activeIncident.operationalMode)
     : readGuidedTacticalMode();
   if (modeStatus) {
     modeStatus.textContent = activeIncident
-      ? 'Active Incident Mode — tactical decision record saved to this incident.'
-      : 'Planning Mode — tactical decision record saved locally, not attached to an incident.';
+      ? 'Active Incident Mode — save each phase to update the incident and ICS drafts.'
+      : 'Planning Mode — tactical decision records stay on this device.';
   }
   if (saveIncidentButton) {
     saveIncidentButton.disabled = true;
@@ -10107,8 +10369,8 @@ function renderGuidedResponse() {
     return;
   }
 
-  if (saveRecordButton) saveRecordButton.disabled = false;
-  if (saveIncidentButton) saveIncidentButton.disabled = !activeIncident;
+  if (saveRecordButton) { saveRecordButton.disabled = false; saveRecordButton.hidden = Boolean(activeIncident); }
+  if (saveIncidentButton) { saveIncidentButton.disabled = !activeIncident; saveIncidentButton.hidden = true; }
 
   const missingPlumeInputs = getMissingPlumeRequiredInputs();
   const savedPlumeWorkflow = activeIncident
@@ -10245,9 +10507,10 @@ function renderGuidedResponse() {
   // both DOM order and the single-column visual flow.
   const workspace = document.createElement('div'); workspace.className = 'guided-action-workspace';
   const steps = document.createElement('div'); steps.className = 'guided-action-steps';
-  steps.append(strategyControl, flow);
+  steps.append(flow);
   workspace.append(steps, createGuidedIncidentSupport());
-  container.append(chemicalStrip, criticalActionBar, mobileSticky, workspace);
+  if (chemicalSlot) chemicalSlot.append(chemicalStrip); else container.append(chemicalStrip);
+  container.append(criticalActionBar, strategyControl, mobileSticky, workspace);
   renderGuidedIncidentSupport();
 }
 
@@ -11641,18 +11904,10 @@ function renderIncidentCommandSnapshot() {
       `DOT class: ${incidentCommandValue(chemicalData.hazardClass)}`,
     ] : [], 'Loading chemical data…');
 
-    const persistedPlume = incidentPlumeCommandForDashboard(activeIncident);
-    const plumeCommand = persistedPlume?.stale ? persistedPlume : (activePlumeCommand || persistedPlume);
-    setText('command-plume-status', activePlumeCommand && !persistedPlume?.stale
-      ? readinessStatus.planning
-      : persistedPlume?.stale
-        ? readinessStatus.verify
-        : persistedPlume
-          ? 'Plotted'
-          : readinessStatus.missing);
-    setText('command-plume-title', plumeCommand?.title || 'No active plume');
-    setText('command-plume-summary', plumeCommand?.summary || 'Confirm the release and weather inputs before plotting.');
-    replaceCommandList('command-plume-details', plumeCommand?.details || [], 'No plume model has been plotted.');
+    setText('command-plume-status', activePlumeCommand ? readinessStatus.planning : readinessStatus.missing);
+    setText('command-plume-title', activePlumeCommand?.title || 'No active plume');
+    setText('command-plume-summary', activePlumeCommand?.summary || 'Confirm the release and weather inputs before plotting.');
+    replaceCommandList('command-plume-details', activePlumeCommand?.details || [], 'No plume model has been plotted.');
     setText('command-protective-status', activeChemicalRecord ? readinessStatus.imported : readinessStatus.missing);
     renderProtectiveActionGuidance('command-protective-guidance');
 
@@ -11673,32 +11928,6 @@ function renderIncidentCommandSnapshot() {
   replaceCommandList('command-weather-details', activeWeatherCommand?.details || [], 'No live weather data loaded.');
   renderIncidentGuidance();
   try { renderIncidentCommandFlow(); } catch (error) { console.error('Command Flow rendering failed.', error); }
-}
-
-function incidentPlumeCommandForDashboard(incident) {
-  const workflow = incident?.plumeModelResults;
-  const record = plumeRecordPayload(workflow);
-  if (!record || String(record.incidentId || '') !== String(incident?.incidentId || '')) return null;
-  const result = savedPlumeDisplayResult(workflow);
-  const summary = workflow.commandSummary || result?.commandSummary || {};
-  const stale = !isIncidentPlumeCurrent(workflow, incident);
-  const updated = incident.plumeUpdatedAt || result?.updatedAt || result?.computedAt;
-  const timestamp = updated && Number.isFinite(Date.parse(updated)) ? new Date(updated).toLocaleString() : '';
-  const baseDetails = Array.isArray(summary.details) ? summary.details : [];
-  if (stale) {
-    return {
-      stale: true,
-      title: 'Previous plume retained — reassessment required',
-      summary: `A saved plume${timestamp ? ` from ${timestamp}` : ''} does not match the current incident inputs. Recalculate before relying on the footprint.`,
-      details: [...baseDetails, 'OUTDATED RESULT — reassessment required before operational use.'],
-    };
-  }
-  return {
-    stale: false,
-    title: summary.title || result?.modelModeLabel || 'Saved plume assessment',
-    summary: summary.summary || result?.textSummary || 'Saved plume assessment linked to this incident.',
-    details: baseDetails.length ? baseDetails : [timestamp ? `Saved: ${timestamp}` : 'Saved plume result linked to this incident.'],
-  };
 }
 
 function updateIncidentPpeSelection(selection) {
@@ -12744,9 +12973,12 @@ async function searchChemicalId(value, { submit = false } = {}) {
   chemicalSearchSuggestions.hidden = matchCount === 0;
   chemicalSearchInput?.setAttribute('aria-expanded', matchCount ? 'true' : 'false');
   setChemicalSearchStatus(
-    matchCount ? `${chemicals.length} chemical and ${facilities.length} facility match${matchCount === 1 ? '' : 'es'}.` : 'No matching chemicals or submitted facilities found.',
+    matchCount ? `${chemicals.length} chemical and ${facilities.length} facility match${matchCount === 1 ? '' : 'es'}.` : 'No matching master chemical or submitted facility found. Browse source references for additional coverage.',
     matchCount ? '' : 'error',
   );
+  if (submit && !matchCount && chemicalData && facilityData) {
+    window.HazMatIQ?.browseChemicalReferences?.(rawQuery);
+  }
 }
 
 chemicalSearchInput?.addEventListener('input', () => {
@@ -13163,72 +13395,8 @@ let plumeFallbackStyleApplied = false;
 let plumeBaseMapStyle = null;
 let plumeMapStyleMode = 'satellite';
 let plumeMapMaximized = false;
-const threatZoneColors = Object.freeze({ 3: '#FF003C', 2: '#FF7800', 1: '#EEFF41' });
+const threatZoneColors = { 3: '#d71920', 2: '#f28c18', 1: '#ffd323' };
 const threatZoneColorNames = { 3: 'red', 2: 'orange', 1: 'yellow' };
-const threatZoneFillOpacities = Object.freeze({ 3: 0.34, 2: 0.27, 1: 0.2 });
-const ERG_PROTECTIVE_ACTION_COLOR = '#00D4FF';
-const ERG_INITIAL_ISOLATION_COLOR = '#B86BFF';
-const plumeZoneOpacityStorageKey = 'emergenz.plume-zone-opacity.v1';
-const defaultPlumeZoneOpacity = 0.85;
-let plumeZoneOpacity = (() => {
-  try {
-    const value = Number(window.localStorage.getItem(plumeZoneOpacityStorageKey));
-    return Number.isFinite(value) ? Math.max(0.45, Math.min(1, value)) : defaultPlumeZoneOpacity;
-  } catch {
-    return defaultPlumeZoneOpacity;
-  }
-})();
-
-function normalizeAeglPresentationFeature(feature) {
-  const properties = feature?.properties || {};
-  if (String(properties.thresholdKind || '').toUpperCase() !== 'AEGL') return feature;
-  const threatRank = Math.max(1, Math.min(3, Number(properties.threatRank) || Number(properties.thresholdLevel) || 1));
-  return {
-    ...feature,
-    properties: {
-      ...properties,
-      colorName: threatZoneColorNames[threatRank],
-      color: threatZoneColors[threatRank],
-      fillOpacity: threatZoneFillOpacities[threatRank],
-      threatRank,
-    },
-  };
-}
-
-function normalizePlumePresentationGeometry(geometry) {
-  if (!geometry || geometry.type !== 'FeatureCollection') return geometry;
-  return { ...geometry, features: (geometry.features || []).map(normalizeAeglPresentationFeature) };
-}
-
-function plumeAeglFillOpacityExpression(multiplier = plumeZoneOpacity) {
-  return ['*', ['coalesce', ['get', 'fillOpacity'], 0.2], multiplier];
-}
-
-function plumeAeglShadeOpacityExpression() {
-  return plumeAeglFillOpacityExpression(Math.min(0.22, plumeZoneOpacity * 0.22));
-}
-
-function applyPlumeZoneOpacity() {
-  const expression = plumeAeglFillOpacityExpression();
-  const shadeExpression = plumeAeglShadeOpacityExpression();
-  if (plumeMap?.getLayer('hazmat-threat-zones-fill')) plumeMap.setPaintProperty('hazmat-threat-zones-fill', 'fill-opacity', expression);
-  if (plumeMap?.getLayer('hazmat-threat-zones-shade')) plumeMap.setPaintProperty('hazmat-threat-zones-shade', 'fill-opacity', shadeExpression);
-  if (commandPlumePreviewMap?.getLayer('command-plume-preview-zone-fill')) commandPlumePreviewMap.setPaintProperty('command-plume-preview-zone-fill', 'fill-opacity', expression);
-  if (commandPlumePreviewMap?.getLayer('command-plume-preview-zone-shade')) commandPlumePreviewMap.setPaintProperty('command-plume-preview-zone-shade', 'fill-opacity', shadeExpression);
-  const control = document.getElementById('plume-zone-opacity');
-  const output = document.getElementById('plume-zone-opacity-value');
-  if (control) control.value = String(plumeZoneOpacity);
-  if (output) output.textContent = `${Math.round(plumeZoneOpacity * 100)}%`;
-}
-
-function setPlumeZoneOpacity(value, { persist = true } = {}) {
-  const numeric = Number(value);
-  if (Number.isFinite(numeric)) plumeZoneOpacity = Math.max(0.45, Math.min(1, numeric));
-  if (persist) {
-    try { window.localStorage.setItem(plumeZoneOpacityStorageKey, String(plumeZoneOpacity)); } catch { /* visual preference remains session-local */ }
-  }
-  applyPlumeZoneOpacity();
-}
 
 // Keep the Command Dashboard preview live and independent from the primary
 // Plume Model canvas. The preview uses the saved GeoJSON geometry, not a
@@ -13251,7 +13419,7 @@ function commandPlumePreviewData(state) {
     output.isolationOverlay?.geometry || result.isolationOverlay?.geometry || nested.isolationOverlay?.geometry,
   ].filter((value) => value?.type === 'FeatureCollection');
   const geometry = geometries.length
-    ? normalizePlumePresentationGeometry({ type: 'FeatureCollection', features: geometries.flatMap((value) => value.features || []) })
+    ? { type: 'FeatureCollection', features: geometries.flatMap((value) => value.features || []) }
     : null;
   const location = result.location || nested.location || {};
   const latitude = Number(location.latitude);
@@ -13326,25 +13494,15 @@ function commandPlumePreviewAddLayers() {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-zone-fill', type: 'fill', source: 'command-plume-preview-zones',
       paint: {
-        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
-        'fill-opacity': plumeAeglFillOpacityExpression(),
-      },
-    });
-  }
-  if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-shade')) {
-    commandPlumePreviewMap.addLayer({
-      id: 'command-plume-preview-zone-shade', type: 'fill', source: 'command-plume-preview-zones',
-      filter: ['==', ['get', 'thresholdKind'], 'AEGL'],
-      paint: {
-        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
-        'fill-opacity': plumeAeglShadeOpacityExpression(),
+        'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
+        'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.28],
       },
     });
   }
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-outline')) {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-zone-outline', type: 'line', source: 'command-plume-preview-zones',
-      paint: { 'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]], 'line-width': 2.5, 'line-opacity': 0.98 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], '#d71920'], 'line-width': 2.5 },
     });
   }
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-label')) {
@@ -13357,7 +13515,7 @@ function commandPlumePreviewAddLayers() {
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-release-point')) {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-release-point', type: 'circle', source: 'command-plume-preview-release',
-      paint: { 'circle-radius': 7, 'circle-color': threatZoneColors[3], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
+      paint: { 'circle-radius': 7, 'circle-color': '#d71920', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
     });
   }
   if (!commandPlumePreviewMap.getCanvas().__commandPreviewEventsBound) {
@@ -13417,7 +13575,6 @@ function renderCommandPlumePreviewMap(state) {
   if (commandPlumePreviewMapReady) {
     commandPlumePreviewAddLayers();
     commandPlumePreviewSetData(state);
-    applyPlumeZoneOpacity();
   }
   return true;
 }
@@ -14022,7 +14179,7 @@ function addErgIsolationLayer() {
       id: fillId,
       type: 'fill',
       source: sourceId,
-      paint: { 'fill-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.24] },
+      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.24 },
     });
   }
   if (!plumeMap.getLayer(lineId)) {
@@ -14030,7 +14187,7 @@ function addErgIsolationLayer() {
       id: lineId,
       type: 'line',
       source: sourceId,
-      paint: { 'line-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'line-width': 4, 'line-opacity': 0.98 },
+      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.96 },
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-isolation-label')) {
@@ -14332,7 +14489,7 @@ function ensurePlumeMap(location = null) {
   plumeMap.easeTo({ center: [locationToUse.lon, locationToUse.lat], zoom: Math.max(13, plumeMap.getZoom()), duration: 400 });
   if (!plumeSourceMarker) {
     plumeSourceMarker = new window.maplibregl.Marker({
-      color: threatZoneColors[3],
+      color: '#d71920',
       draggable: false,
       className: 'plume-source-marker',
     })
@@ -14515,7 +14672,7 @@ function ergOverlayToGeoJson(result, origin) {
         overlayType: 'ERG Protective Action Zone',
         threatRank: 2,
         colorName: 'orange',
-        color: ERG_PROTECTIVE_ACTION_COLOR,
+        color: '#ff7a00',
         fillOpacity: 0.3,
         maxDownwindM: protectiveM,
         windFromDeg,
@@ -14552,7 +14709,7 @@ function ergOverlayToGeoJson(result, origin) {
         tableReference: erg.reference || erg.initialIsolationDistance?.reference || erg.source,
         threatRank: 2,
         colorName: 'erg-isolation',
-        color: ERG_INITIAL_ISOLATION_COLOR,
+        color: '#ff9d00',
         fillOpacity: 0.16,
         maxDownwindM: isolationM,
       },
@@ -14669,10 +14826,10 @@ function syncInitialIsolationLabelMarkers(map, geojson, visible) {
   layout();
 }
 const INITIAL_ISOLATION_RING_STYLE = Object.freeze({
-  small: { color: ERG_INITIAL_ISOLATION_COLOR, dash: null },
-  large: { color: ERG_INITIAL_ISOLATION_COLOR, dash: [3, 2] },
-  fire: { color: '#FFB000', dash: [1, 1.6] },
-  agent: { color: ERG_INITIAL_ISOLATION_COLOR, dash: null },
+  small: { color: '#ff3b30', dash: null },
+  large: { color: '#ff9d00', dash: [3, 2] },
+  fire: { color: '#ffd60a', dash: [1, 1.6] },
+  agent: { color: '#ff3b30', dash: null },
 });
 
 function parseDistanceToMeters(value) {
@@ -14891,7 +15048,7 @@ async function renderErgOverlay(geojson, label) {
         ...feature.properties,
         zoneId: String(feature.properties?.zoneId || `erg-protective-${index}`),
         colorName: 'erg-protective-action',
-        color: ERG_PROTECTIVE_ACTION_COLOR,
+        color: '#ff7a00',
       },
     })),
   };
@@ -15042,9 +15199,9 @@ async function fetchCensusZoneStats(ring) {
     throw new Error(data?.error || 'Census query unavailable');
   }
   return {
-    population: Number.isFinite(Number(data.population)) ? Number(data.population) : null,
-    housing: Number.isFinite(Number(data.housing)) ? Number(data.housing) : null,
-    blocks: Number.isFinite(Number(data.blocks)) ? Number(data.blocks) : null,
+    population: data.population != null && Number.isFinite(Number(data.population)) ? Number(data.population) : null,
+    housing: data.housing != null && Number.isFinite(Number(data.housing)) ? Number(data.housing) : null,
+    blocks: data.blocks != null && Number.isFinite(Number(data.blocks)) ? Number(data.blocks) : null,
   };
 }
 
@@ -15069,8 +15226,8 @@ let threatZoneCensusRequests = {};
 let threatZoneCensusRequestToken = 0;
 
 function formatThreatZonePopulation(population) {
-  return Number.isFinite(Number(population))
-    ? `${Number(population).toLocaleString()} context`
+  return population != null && Number.isFinite(Number(population))
+    ? `${Number(population).toLocaleString()} (2020 intersecting blocks)`
     : 'Population unavailable';
 }
 
@@ -15101,7 +15258,10 @@ function renderThreatZoneImpactDetails() {
     const zone = zones.find((candidate) => Number(candidate.properties?.thresholdLevel) === level);
     const stats = zone ? threatZoneCensusStats[threatZoneKey(zone)] : null;
     const area = zone ? formatThreatZoneArea(threatZoneAreaSquareMeters(zone)) : '—';
-    const population = stats?.status === 'ready'
+    const structureStats = threatIntelligence.zones?.[`aegl${level}`]?.structures;
+    const population = structureStats?.population != null
+      ? `${structureStats.population.toLocaleString()} estimated (mapped buildings; ${structureStats.populationRecords}/${structureStats.total} with estimates)`
+      : stats?.status === 'ready'
       ? formatThreatZonePopulation(stats.result?.population)
       : stats?.status === 'loading'
         ? 'Checking Census…'
@@ -15207,9 +15367,9 @@ function buildThreatIntelligence(lookup, zones, modelRunId) {
       police: Number(rawCounts.critical_facility || 0),
       other: 0,
     };
-    return [threatZoneKey(zone), { ...empty, facilities, facilityCounts }];
+    return [threatZoneKey(zone), { ...empty, facilities, facilityCounts, rawCounts, tier2Count: sourceZone?.tier2Count ?? null, structures: sourceZone?.structures || null }];
   }));
-  const lookupStatus = lookup?.status || 'error';
+  const lookupStatus = lookup?.status === 'error' && sourceZones.some(zone => zone.structures) ? 'stale' : lookup?.status || 'error';
   const totalFacilities = Object.values(records).reduce((sum, zone) => sum + zone.facilities.length, 0);
   return {
     status: lookupStatus === 'error' ? 'error' : totalFacilities ? 'ready' : 'empty',
@@ -15325,7 +15485,7 @@ async function inspectThreatZone(feature) {
     ? (occupancyResult.value || threatIntelligenceLookup())
     : threatIntelligenceLookup();
   const occupancy = facilityZoneSummary(facilityLookup, properties.zoneId);
-  const residentialStructures = null;
+  const residentialStructures = occupancy?.structures?.residential ?? null;
   const nearbyCensusHouseholds = census?.housing ?? null;
   const householdEstimateMethod = residentialStructures !== null
     ? householdEstimateLabels.building
@@ -15432,9 +15592,8 @@ async function renderThreatZones(geojson, label) {
           ...feature.properties,
           zoneId: String(feature.properties?.zoneId ?? `zone-${index}`),
           threatRank,
-          colorName: feature.properties?.thresholdKind === 'AEGL' ? threatZoneColorNames[threatRank] : feature.properties?.colorName || threatZoneColorNames[threatRank],
-          color: feature.properties?.thresholdKind === 'AEGL' ? threatZoneColors[threatRank] : feature.properties?.color || threatZoneColors[threatRank],
-          fillOpacity: feature.properties?.thresholdKind === 'AEGL' ? threatZoneFillOpacities[threatRank] : feature.properties?.fillOpacity,
+          colorName: feature.properties?.colorName || threatZoneColorNames[threatRank],
+          color: feature.properties?.color || threatZoneColors[threatRank],
         },
       };
     }),
@@ -15918,9 +16077,9 @@ function setPlume3dEnvelopeVisibility(visible) {
 }
 
 function plume3dColorForRank(rank) {
-  if (rank >= 3) return [1, 0, 60 / 255, 0.54];
-  if (rank === 2) return [1, 120 / 255, 0, 0.4];
-  return [238 / 255, 1, 65 / 255, 0.29];
+  if (rank >= 3) return [0.84, 0.035, 0.02, 0.54];
+  if (rank === 2) return [0.98, 0.25, 0.015, 0.4];
+  return [1, 0.78, 0.02, 0.29];
 }
 
 function buildPlume3dMeshVertices(meshData) {
@@ -16201,7 +16360,7 @@ function addErgProtectiveActionLayers() {
       type: 'fill',
       source: sourceId,
       layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
-      paint: { 'fill-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.22] },
+      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.22 },
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-protective-action-line')) {
@@ -16210,7 +16369,7 @@ function addErgProtectiveActionLayers() {
       type: 'line',
       source: sourceId,
       layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
-      paint: { 'line-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'line-width': 4, 'line-opacity': 0.98 },
+      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.95 },
     });
   }
 }
@@ -16245,21 +16404,8 @@ function addThreatZoneLayers() {
       source: 'hazmat-threat-zones',
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
-        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
-        'fill-opacity': plumeAeglFillOpacityExpression(),
-      },
-    });
-  }
-  if (!plumeMap.getLayer('hazmat-threat-zones-shade')) {
-    plumeMap.addLayer({
-      id: 'hazmat-threat-zones-shade',
-      type: 'fill',
-      source: 'hazmat-threat-zones',
-      filter: ['==', ['get', 'thresholdKind'], 'AEGL'],
-      layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
-      paint: {
-        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
-        'fill-opacity': plumeAeglShadeOpacityExpression(),
+        'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
+        'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.2],
       },
     });
   }
@@ -16271,7 +16417,7 @@ function addThreatZoneLayers() {
       filter: ['==', ['get', 'zoneId'], ''],
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
-        'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'line-color': ['coalesce', ['get', 'color'], '#d71920'],
         'line-width': 8,
         'line-opacity': 0.38,
       },
@@ -16285,8 +16431,8 @@ function addThreatZoneLayers() {
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
         'line-color': '#17202a',
-        'line-width': 5,
-        'line-opacity': 0.72,
+        'line-width': 6,
+        'line-opacity': 0.62,
       },
     });
   }
@@ -16297,9 +16443,8 @@ function addThreatZoneLayers() {
       source: 'hazmat-threat-zones',
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
-        'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
-        'line-width': 2.5,
-        'line-opacity': 0.98,
+        'line-color': ['coalesce', ['get', 'color'], '#d71920'],
+        'line-width': 3,
       },
     });
   }
@@ -17419,26 +17564,13 @@ function updatePlumeWindIndicator({ source = '', observationTime = '', message =
 
 function updatePlumeWeatherSourceStatus(source, observationTime = '', message = '') {
   const freshness = getWeatherFreshness(observationTime);
-  const station = latestPlumeWeather?.displayStation
-    || latestPlumeWeather?.stationName
-    || (document.getElementById('columbia-station-name')?.textContent?.trim() || '');
   setText('plume-weather-source-name', source || 'Not available');
-  setText('plume-weather-station-name', station && !/^not available$/i.test(station) ? station : 'Not available');
   setText('plume-weather-source-state', message || freshness.status);
   setText('plume-weather-observation-time', observationTime || 'Not available');
-  setText('plume-weather-local-time', formatLocalWeatherObservation(observationTime));
   setText('plume-advanced-weather-time', observationTime || 'Not available');
   setText('plume-weather-age', freshness.ageMinutes === null ? 'Unknown' : `${Math.round(freshness.ageMinutes)} minutes`);
   updatePlumeWindIndicator({ source, observationTime, message });
   updatePlumeInputSummaries();
-}
-
-function formatLocalWeatherObservation(value) {
-  const parsed = value ? new Date(value) : null;
-  if (!parsed || Number.isNaN(parsed.getTime())) return 'Not available';
-  return parsed.toLocaleString([], {
-    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
-  });
 }
 
 function getPlumeWeatherObservationTime() {
@@ -18210,6 +18342,7 @@ async function captureMapCanvasImage(map) {
     // and calculated footprint at the map's available pixel density.
     map.resize?.();
     const canvas = map.getCanvas();
+    if (!canvas.width || !canvas.height) return '';
     return canvas.width >= 900 ? canvas.toDataURL('image/jpeg', 0.86) : canvas.toDataURL('image/jpeg', 0.82);
   } catch {
     return '';
@@ -18422,7 +18555,7 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
     endpointLevels.replaceChildren();
     if (endpoint) {
       endpointLevels.append(document.createTextNode(`${endpoint.selectedDurationMinutes}-minute · `));
-      [['AEGL-1', endpoint.aegl1, threatZoneColors[1]], ['AEGL-2', endpoint.aegl2, threatZoneColors[2]], ['AEGL-3', endpoint.aegl3, threatZoneColors[3]]]
+      [['AEGL-1', endpoint.aegl1, '#ffd323'], ['AEGL-2', endpoint.aegl2, '#f28c18'], ['AEGL-3', endpoint.aegl3, '#d71920']]
         .forEach(([label, value, color], index, entries) => {
           const level = document.createElement('span');
           level.textContent = `${label} ${value} ${endpoint.units}`;
@@ -18480,6 +18613,7 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
 }
 
 function facilityGroupLabel(category) {
+  if (category === 'tier2') return 'Tier II facilities';
   if (category === 'rail_crossing') return 'Road / rail crossings — verify conditions; no closure inferred';
   if (category === 'residential') return 'Residential buildings (not household or occupant counts)';
   if (category === 'business') return 'Businesses / commercial properties';
@@ -18520,16 +18654,14 @@ function renderThreatZoneFacilityDetails(level, zone) {
   if (!['idle', 'loading'].includes(status)) {
     const coverage = document.createElement('li');
     coverage.textContent = 'Mapped targets only; absence from these sources does not establish that a zone is unoccupied. Residential buildings are not household or occupant counts.';
-    list.appendChild(coverage);
-    (threatIntelligence.coverageGaps || []).forEach((gap) => {
-      list.appendChild(Object.assign(document.createElement('li'), { textContent: gap }));
-    });
     const sourceItem = document.createElement('li');
     const sourceDetails = document.createElement('details');
     const sourceSummary = document.createElement('summary');
     const unavailableSources = (threatIntelligence.sourceStatuses || []).filter((source) => source.status === 'unavailable').map((source) => source.label);
-    sourceSummary.textContent = `Target data sources · ${unavailableSources.length ? `unavailable: ${unavailableSources.join(', ')}` : threatIntelligence.lookupStatus === 'stale' ? 'partial / stale coverage — expand for gaps' : status === 'error' ? 'unavailable' : 'expand for coverage'}`;
+    sourceSummary.textContent = `Target data sources · ${unavailableSources.length ? `${unavailableSources.length} unavailable — expand` : threatIntelligence.lookupStatus === 'stale' ? 'partial / stale coverage — expand for gaps' : status === 'error' ? 'unavailable' : 'expand for coverage'}`;
     sourceDetails.appendChild(sourceSummary);
+    sourceDetails.appendChild(Object.assign(document.createElement('p'), { textContent: coverage.textContent }));
+    (threatIntelligence.coverageGaps || []).forEach(gap => sourceDetails.appendChild(Object.assign(document.createElement('p'), { textContent: gap })));
     (threatIntelligence.sourceStatuses || []).forEach((source) => {
       const sourceRow = document.createElement('p');
       sourceRow.textContent = `${source.label}: ${source.status}${source.error ? ` — ${source.error}` : ''}${source.usageNote ? ` · ${source.usageNote}` : ''}`;
@@ -18556,6 +18688,22 @@ function renderThreatZoneFacilityDetails(level, zone) {
     list.appendChild(item);
     return;
   }
+  const structures = zone?.structures;
+  const summary = document.createElement('li');
+  summary.className = 'threat-zone-exposure-summary';
+  summary.textContent = 'Building footprint counts (cumulative within this contour)';
+  const metrics = [
+    ['Residential buildings', structures?.residential],
+    ['Commercial buildings', structures?.commercial],
+    ['Other / unclassified buildings', structures?.other],
+    ['Imported Tier II facility matches (exclusive band)', zone?.tier2Count],
+  ];
+  metrics.forEach(([label, count]) => {
+    const row = document.createElement('p');
+    row.textContent = `${label}: ${count == null ? 'Not available' : Number(count).toLocaleString()}`;
+    summary.appendChild(row);
+  });
+  list.prepend(summary);
   const facilities = zone?.facilities || [];
   if (!facilities.length) {
     const item = document.createElement('li');
@@ -19366,16 +19514,10 @@ function savePlumeResult(command, workflowRecord, mapImage = '') {
     } : {}),
   };
   try {
-    if (!writeIncidents(incidents)) {
-      showPlumeWorkflowMessage('PLUME SAVE WARNING — result retained in this session, but local incident storage is unavailable. Export or restore storage before leaving this incident.');
-      return 'local-only';
-    }
+    writeIncidents(incidents);
   } catch {
     delete incidents[index].plumeMapImage;
-    if (!writeIncidents(incidents)) {
-      showPlumeWorkflowMessage('PLUME SAVE WARNING — result retained in this session, but local incident storage is unavailable. Export or restore storage before leaving this incident.');
-      return 'local-only';
-    }
+    writeIncidents(incidents);
   }
   return 'active-incident';
 }
@@ -20377,7 +20519,7 @@ function returnToGuidedOrigin() {
   showView('incident', { sourcePage: 'guided-response', incidentId: incident?.incidentId || null });
 }
 
-function saveGuidedResponseTacticalRecord({ attachToIncident = false } = {}) {
+function saveGuidedResponseTacticalRecord({ attachToIncident = false, phaseState = null, skipIncidentRefresh = false } = {}) {
   const current = window.HazMatIQ?.guidedResponseDecisionRecord;
   if (!current) return { saved: false, attached: false };
   let prior = null;
@@ -20394,12 +20536,13 @@ function saveGuidedResponseTacticalRecord({ attachToIncident = false } = {}) {
     incidentId: activeIncident?.incidentId || null,
     createdAt: prior?.id === current.id && prior.createdAt ? prior.createdAt : current.createdAt,
     updatedAt: savedAt,
+    ...(phaseState ? { guidedResponsePhaseState: phaseState } : {}),
   };
   window.localStorage.setItem(guidedResponseTacticalStorageKey, JSON.stringify(record));
   window.HazMatIQ.guidedResponseDecisionRecord = record;
   if (!attachToIncident || !activeIncident) return { saved: true, attached: false };
 
-  updateActiveIncidentRecord();
+  if (!skipIncidentRefresh) updateActiveIncidentRecord();
   const incidents = readIncidents();
   const incidentIndex = incidents.findIndex((incident) => incident.incidentId === activeIncident.incidentId);
   if (incidentIndex < 0) return { saved: true, attached: false };
@@ -20892,10 +21035,6 @@ document.getElementById('plume-map-controls')?.addEventListener('click', (event)
 document.getElementById('plume-map-controls')?.addEventListener('dblclick', (event) => event.stopPropagation());
 document.getElementById('plume-map-controls')?.addEventListener('pointerdown', (event) => event.stopPropagation());
 document.getElementById('plume-map-controls')?.addEventListener('wheel', (event) => event.stopPropagation(), { passive: true });
-document.getElementById('plume-zone-opacity')?.addEventListener('input', (event) => {
-  setPlumeZoneOpacity(event.currentTarget.value);
-});
-setPlumeZoneOpacity(plumeZoneOpacity, { persist: false });
 document.querySelectorAll('[data-plume-layer]').forEach((button) => {
   button.addEventListener('click', async () => {
     const layerName = button.dataset.plumeLayer;
@@ -23193,20 +23332,19 @@ function updateLivePlumeOverlay() {
     ? 'Plume Overlay Active · Reassessment Required'
     : 'Plume Overlay Active');
   syncLiveMapOperationalStatuses();
-  const displayGeometry = normalizePlumePresentationGeometry(overlay.plumeGeometry);
   if (liveMap.getSource(livePlumeSourceId)) {
-    liveMap.getSource(livePlumeSourceId).setData(displayGeometry);
+    liveMap.getSource(livePlumeSourceId).setData(overlay.plumeGeometry);
     return;
   }
-  liveMap.addSource(livePlumeSourceId, { type: 'geojson', data: displayGeometry });
+  liveMap.addSource(livePlumeSourceId, { type: 'geojson', data: overlay.plumeGeometry });
   const firstSymbolLayer = liveMap.getStyle().layers.find((layer) => layer.type === 'symbol')?.id;
   liveMap.addLayer({
     id: livePlumeFillLayerId,
     type: 'fill',
     source: livePlumeSourceId,
     paint: {
-      'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
-      'fill-opacity': plumeAeglFillOpacityExpression(),
+      'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
+      'fill-opacity': 0.2,
     },
   }, firstSymbolLayer);
   liveMap.addLayer({
@@ -23214,7 +23352,7 @@ function updateLivePlumeOverlay() {
     type: 'line',
     source: livePlumeSourceId,
     paint: {
-      'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+      'line-color': ['coalesce', ['get', 'color'], '#d71920'],
       'line-width': 3,
       'line-opacity': 0.9,
     },
@@ -23523,7 +23661,6 @@ function initializeLiveMap(context = {}) {
       // style.load can fire before the style reports loaded; re-apply saved
       // overlays (including the incident plume) once the map is fully ready.
       restoreLiveMapOverlays();
-      scheduleIncidentSatelliteMapSnapshot(liveMap, 'live-map');
     });
     liveMap.on('error', (event) => {
       if (liveRadarController?.ownsSource(event?.sourceId)) {
@@ -23603,7 +23740,6 @@ function initializeLiveMap(context = {}) {
     logLiveMapDiagnostic();
   });
   window.setTimeout(() => liveMap.resize(), 150);
-  scheduleIncidentSatelliteMapSnapshot(liveMap, 'live-map');
   if (!liveMapGpsRequested && !effectiveContext?.planningPlan && window.HazMatIQ.preferences?.get('autoLocation') !== false && window.HazMatIQ.preferences?.get('locationEnabled') !== false) {
     liveMapGpsRequested = true;
     setLiveMapGpsStatus('loading');

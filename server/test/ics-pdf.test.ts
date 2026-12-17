@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { PDFDocument, PDFTextField } from 'pdf-lib';
 import { createIcsTemplate, fillIcsPdf } from '../src/ics-pdf.js';
-import { recordedIcsValue, incidentActivity } from '../src/ics-prefill.js';
+import { recordedIcsValue, incidentActivity, recordedIcsContinuations } from '../src/ics-prefill.js';
 
 const ids = ['201','202','203','204','205','205A','206','208','208HM','209','213RR','214','215','215A'];
 const sample = {
@@ -49,13 +49,42 @@ describe('Editable incident ICS worksheets', () => {
     const bytes = await fillIcsPdf(pdf, id, sample, (name) => value(id, name, sample));
     const reopened = await PDFDocument.load(bytes);
     expect(reopened.getPageCount()).toBeGreaterThanOrEqual((await PDFDocument.load(original)).getPageCount());
+    for (const field of reopened.getForm().getFields()) {
+      if(field instanceof PDFTextField && field.getText()) expect(Number(/([0-9.]+) Tf/.exec(String(field.acroField.getDefaultAppearance()))?.[1])).toBeGreaterThanOrEqual(8);
+    }
     expect(reopened.getForm().getFields().map((field) => field.getName())).toEqual((await PDFDocument.load(original)).getForm().getFields().map((field) => field.getName()));
     const fields = reopened.getForm().getFields();
     const name = fields.find((f) => /^(?:1\.? )?Incident Name(?:_\d+)?$/i.test(f.getName())) as PDFTextField;
-    expect(name.getText() === sample.incidentName || /Continued on Page \d+/.test(name.getText() || '')).toBe(true);
+    expect(name.getText()).toBe(id === '202' ? 'See C1' : sample.incidentName);
     expect(name.acroField.getWidgets()[0].getNormalAppearance()).toBeDefined();
     expect(fields.filter((f) => f instanceof PDFTextField && f.getName().toLowerCase().includes('signature')).every((f) => !(f as PDFTextField).getText())).toBe(true);
     if (process.env.ICS_PREVIEW_DIR) { mkdirSync(process.env.ICS_PREVIEW_DIR, { recursive: true }); writeFileSync(`${process.env.ICS_PREVIEW_DIR}/ics-${id}.pdf`, bytes); }
+  });
+  it('retains a timestamped completion once and preserves incident activity beyond the fixed log rows', () => {
+    const at = '2026-10-29T14:30:00Z';
+    const events = Array.from({length:52}, (_,i) => ({type:'observation',label:'Recorded observation '+i,changedAt:new Date(Date.UTC(2026,9,29,13,i)).toISOString()}));
+    const incident = {...sample, incidentTimeline:[...events,
+      {type:'guided-response-phase',phaseId:'mitigation-strategy',label:'Select and Execute a Strategy: Accomplished',status:'Accomplished',changedAt:at},
+      {type:'guided-response-phase',phaseId:'mitigation-strategy',label:'Select and Execute a Strategy: Accomplished',status:'Accomplished',changedAt:'2026-10-29T14:31:00Z',evidence:'Later note'}
+    ], operationalActionPlan:{phases:[{number:4,title:'Select and Execute a Strategy',goal:'Recorded objective',status:'Accomplished',completedAt:at}]}};
+    const log=incidentActivity(incident);
+    expect(log.filter(row=>row.detail.includes('Accomplished'))).toHaveLength(1);
+    expect(log.find(row=>row.detail.includes('Accomplished'))?.time).toBe(at);
+    expect(log.at(-1)?.detail).toContain('Commander observation');
+    expect(recordedIcsContinuations('214',incident)[0].value).toContain(at);
+    expect(recordedIcsValue('202','3 Objectives',incident)).toContain(at);
+  });
+  it('adds readable continuation pages when a long manually entered field cannot fit', async () => {
+    const original=readFileSync(new URL('../assets/ics-forms/ics-209.pdf',import.meta.url));
+    const pdf=await PDFDocument.load(original);
+    const name=pdf.getForm().getFields().find(f=>f.getName().includes('Significant Events'))!.getName();
+    const detail=Array.from({length:100},(_,i)=>'Recorded event '+i+' with complete observations.').join('\n');
+    const incident={...sample,icsForms:{'209':{fields:{[name]:detail}}}};
+    const bytes=await fillIcsPdf(pdf,'209',incident,()=> '');
+    const filled=await PDFDocument.load(bytes);
+    expect(filled.getPageCount()).toBeGreaterThan((await PDFDocument.load(original)).getPageCount()+1);
+    expect(filled.getForm().getTextField(name).getText()).toMatch(/C1/);
+    if(process.env.ICS_PREVIEW_DIR) writeFileSync(process.env.ICS_PREVIEW_DIR+'/ics-209-overflow.pdf',bytes);
   });
   it('recomputes drafts from new incident facts and preserves manual corrections, including intentional blanks', async () => {
     const original = readFileSync(new URL('../assets/ics-forms/ics-201.pdf', import.meta.url));
