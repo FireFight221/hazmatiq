@@ -2871,6 +2871,11 @@ function plumeIncidentInputSnapshot(incident) {
   return Object.fromEntries([
     'quantity', 'amountReleased', 'releaseQuantityUnit', 'containerType', 'containerSize',
     'windSpeed', 'windDirection', 'temperature', 'weather', 'latitude', 'longitude', 'address',
+    // Weather provenance is part of the modeled input contract. A refreshed
+    // observation must make an older footprint visibly stale even when the
+    // numeric wind values happen to be unchanged.
+    'weatherSource', 'weatherObservationTime', 'weatherSourceStatus',
+    'humidity', 'cloudCover', 'gustSpeed', 'stabilityClass', 'surfaceRoughness',
   ].map((field) => [field, incident?.[field] ?? null]));
 }
 
@@ -3786,6 +3791,12 @@ function getIncidentFormData() {
       : (document.getElementById('plume-weather-source-state')?.textContent?.trim() || readinessStatus.verify),
     windSpeed: document.getElementById('plume-wind-speed')?.value || latestPlumeWeather?.windSpeedMph || '',
     windDirection: document.getElementById('plume-wind-direction')?.value || latestPlumeWeather?.windDirDeg || '',
+    temperature: document.getElementById('plume-temperature')?.value || latestPlumeWeather?.temperatureF || '',
+    humidity: latestPlumeWeather?.rh ?? existingIncident?.humidity ?? '',
+    cloudCover: latestPlumeWeather?.cloudCoverPct ?? existingIncident?.cloudCover ?? '',
+    gustSpeed: latestPlumeWeather?.gustMph ?? existingIncident?.gustSpeed ?? '',
+    stabilityClass: document.getElementById('plume-stability-class')?.value || existingIncident?.stabilityClass || '',
+    surfaceRoughness: document.getElementById('plume-surface-roughness')?.value || existingIncident?.surfaceRoughness || '',
     // A typed label is not a chemical identity. Only a canonical selected
     // Chemical Companion record may populate the incident chemical fields.
     chemicalName: chemicalData.chemicalName || '',
@@ -8497,6 +8508,7 @@ function guidedPhaseStatusClass(status) {
   const normalized = String(status || '').trim().toLowerCase();
   if (/complete|completed|accomplished/.test(normalized)) return 'is-complete';
   if (/in progress/.test(normalized)) return 'is-in-progress';
+  if (/reassessment/.test(normalized)) return 'is-reassess';
   return 'is-not-started';
 }
 
@@ -9649,7 +9661,7 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   else if (phase.id === 'withdraw-decon-rehab') productGuidance.textContent = model.operationalRecommendations?.decon?.why || model.decon?.why || 'No product-specific decontamination rationale is available from the current source set.';
   else if (phase.id === 'identify-isolate-notify' || phase.id === 'notifications-documentation') productGuidance.textContent = model.operationalRecommendations?.notify?.why || model.isolation?.why || 'Notification and protective-action requirements remain condition-based and jurisdiction-specific.';
   else productGuidance.textContent = stage?.why || 'No additional product-specific guidance is available from the current source set.';
-  const objectives = document.createElement('section'); objectives.className = phase.id === 'mitigation-strategy' ? 'guided-step-four-action-plan' : '';
+  const objectives = document.createElement('section'); objectives.className = `guided-action-plan${phase.id === 'mitigation-strategy' ? ' guided-step-four-action-plan' : ''}`;
   const objectivesHeading = document.createElement('h3'); objectivesHeading.textContent = phase.id === 'mitigation-strategy' ? 'ACTION PLAN' : 'OBJECTIVES';
   objectives.append(objectivesHeading, createGuidedPhaseList(Array.isArray(record.planObjectives) ? record.planObjectives : guidedObjectiveEntries(phase), noCurrentDataText, true));
   const guidance = document.createElement('p'); guidance.className = 'guided-phase-product-guidance'; guidance.textContent = productGuidance.textContent; scenario.append(guidance);
@@ -9684,8 +9696,7 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   if (phase.id === 'mitigation-strategy') {
     const criticalGrid = document.createElement('div'); criticalGrid.className = 'guided-step-four-critical-grid';
     const requirements = document.createElement('div'); const requirementsHeading = document.createElement('strong'); requirementsHeading.textContent = 'Critical conditions'; requirements.append(requirementsHeading, createGuidedPhaseList(phase.conditions));
-    const withdrawal = document.createElement('div'); const withdrawalHeading = document.createElement('strong'); withdrawalHeading.textContent = 'Withdrawal triggers'; withdrawal.append(withdrawalHeading, createGuidedPhaseList(phase.stop));
-    criticalGrid.append(requirements, withdrawal); conditions.append(conditionsHeading, criticalGrid);
+    criticalGrid.append(requirements); conditions.append(conditionsHeading, criticalGrid);
   } else conditions.append(conditionsHeading, createGuidedPhaseList(phase.conditions));
   const checks = guidedTacticalCheckDefinitions.filter((check) => check.phaseId === phase.id);
   if (checks.length && incident) {
@@ -9714,8 +9725,8 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
     ]));
     readiness.append(readinessSummary, readinessBody); conditions.append(readiness);
   }
-  const stop = phase.id === 'mitigation-strategy' ? null : document.createElement('section');
-  if (stop) { const stopHeading = document.createElement('h3'); stopHeading.textContent = 'STOP / WITHDRAW / REASSESS'; stop.append(stopHeading, createGuidedPhaseList(phase.stop)); }
+  const stop = document.createElement('section');
+  stop.className = 'guided-stop-panel'; const stopHeading = document.createElement('h3'); stopHeading.textContent = 'STOP / WITHDRAW / REASSESS'; stop.append(stopHeading, createGuidedPhaseList(phase.stop));
   const goalStatus = document.createElement('section'); goalStatus.className = 'guided-goal-status';
   const goalStatusHeading = document.createElement('h3'); goalStatusHeading.textContent = 'Goal Status';
   const goalStatusNote = document.createElement('small');
@@ -9740,7 +9751,8 @@ function createGuidedPhaseCard(phase, model, profile, incident, phaseState, curr
   const decisionGrid = document.createElement('div'); decisionGrid.className = 'guided-phase-decision-grid';
   decisionGrid.append(nextDecision);
   const stepFourEquipment = phase.id === 'mitigation-strategy' ? createGuidedStepFourEquipment(incident, record) : null;
-  body.append(goal, ...(phase.id === 'mitigation-strategy' ? [scenario] : []), objectives, editPlan, ...(stepFourEquipment ? [stepFourEquipment] : []), conditions, ...(stop ? [stop] : []), decisionGrid, ...(phase.id === 'mitigation-strategy' ? [] : [scenario]));
+  const statusGrid = document.createElement('div'); statusGrid.className = 'guided-phase-status-grid'; statusGrid.append(goalStatus);
+  body.append(goal, ...(phase.id === 'mitigation-strategy' ? [scenario] : []), objectives, editPlan, decisionGrid, ...(stepFourEquipment ? [stepFourEquipment] : []), conditions, ...(stop ? [stop] : []), ...(phase.id === 'mitigation-strategy' ? [] : [scenario]), statusGrid);
   if (phase.id === 'withdraw-decon-rehab') {
     const care = document.createElement('details'); care.className = 'guided-operational-guidance';
     const careHeading = document.createElement('summary'); careHeading.textContent = 'Decontamination & Medical / Rehab Guidance';
@@ -9816,18 +9828,52 @@ function createGuidedCommandFlow(model, context = {}) {
   const scenarioSummary = guidedScenarioSummary(incident, profile, savedPlume);
   const currentPhase = guidedPhaseDefinitions.find((phase) => !guidedPhaseIsAccomplished(phaseState[phase.id]))?.id || guidedPhaseDefinitions.at(-1).id;
   const referenceContext = { ...context, gapKeys: new Set() };
+  const layout = document.createElement('div'); layout.className = 'guided-phase-layout';
+  const navigation = document.createElement('nav'); navigation.className = 'guided-phase-navigation';
+  navigation.setAttribute('aria-label', 'Guided Response phases');
+  const navigationHeading = document.createElement('h3'); navigationHeading.textContent = 'RESPONSE PHASES';
+  const navigationList = document.createElement('div'); navigationList.className = 'guided-phase-navigation-list';
   const grid = document.createElement('div'); grid.className = 'guided-phase-grid';
-  guidedPhaseDefinitions.forEach((phase) => grid.append(createGuidedPhaseCard(
-    strategyPhaseDefinition(phase, context.strategy, context),
-    model,
-    profile,
-    incident,
-    phaseState,
-    currentPhase,
-    scenarioSummary,
-    referenceContext,
-  )));
-  flow.append(heading, notice, grid);
+  const phaseCards = new Map();
+  const phaseButtons = new Map();
+  const activatePhase = (phaseId, { focus = false } = {}) => {
+    phaseCards.forEach((card, id) => { card.hidden = id !== phaseId; });
+    phaseButtons.forEach((button, id) => {
+      const active = id === phaseId;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-current', active ? 'step' : 'false');
+    });
+    const card = phaseCards.get(phaseId);
+    if (card) {
+      card.open = true;
+      if (focus) card.querySelector('summary')?.focus({ preventScroll: true });
+    }
+  };
+  guidedPhaseDefinitions.forEach((phase) => {
+    const definition = strategyPhaseDefinition(phase, context.strategy, context);
+    const status = guidedGoalStatus(phaseState[phase.id], phase.id, currentPhase);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `guided-phase-navigation-item ${guidedPhaseStatusClass(status)}${phase.id === currentPhase ? ' is-active' : ''}`;
+    button.dataset.phaseId = phase.id;
+    button.setAttribute('aria-current', phase.id === currentPhase ? 'step' : 'false');
+    const number = document.createElement('span'); number.className = 'guided-phase-navigation-number'; number.textContent = String(phase.number);
+    const copy = document.createElement('span'); copy.className = 'guided-phase-navigation-copy';
+    const title = document.createElement('strong'); title.textContent = definition.title;
+    const state = document.createElement('small'); state.textContent = status;
+    copy.append(title, state); button.append(number, copy);
+    button.addEventListener('click', () => activatePhase(phase.id, { focus: true }));
+    navigationList.append(button); phaseButtons.set(phase.id, button);
+    const card = createGuidedPhaseCard(definition, model, profile, incident, phaseState, currentPhase, scenarioSummary, referenceContext);
+    card.hidden = phase.id !== currentPhase;
+    grid.append(card); phaseCards.set(phase.id, card);
+  });
+  navigation.append(navigationHeading, navigationList);
+  const workspaceHeading = document.createElement('h3'); workspaceHeading.className = 'guided-phase-workspace-heading'; workspaceHeading.textContent = 'CURRENT PHASE WORKSPACE';
+  const workspace = document.createElement('section'); workspace.className = 'guided-phase-workspace'; workspace.setAttribute('aria-label', 'Current Guided Response phase');
+  workspace.append(workspaceHeading, grid);
+  layout.append(navigation, workspace);
+  flow.append(heading, notice, layout);
   return flow;
 }
 
@@ -9842,6 +9888,18 @@ function renderGuidedIncidentSupport() {
   if (!aside) return;
   aside.replaceChildren();
   const incident = getActiveIncident();
+  const context = getIncidentChemicalContext(incident);
+  const profile = (Object.keys(context?.profile || {}).length ? context.profile : incident?.chemicalProfile) || activeChemicalRecord?.profile || {};
+  const savedPlume = incident?.plumeModelResults?.plumeResult || incident?.plumeModelResults || null;
+  const facts = document.createElement('section'); facts.className = 'guided-support-card guided-facts-card';
+  const factsHeading = document.createElement('h2'); factsHeading.textContent = 'Incident Facts';
+  const factsNote = document.createElement('p'); factsNote.textContent = 'Recorded incident data only. Missing values remain unconfirmed.';
+  const factsList = document.createElement('dl'); factsList.className = 'guided-support-facts';
+  guidedScenarioSummary(incident, profile, savedPlume).forEach(([label, value]) => {
+    const row = document.createElement('div'); const term = document.createElement('dt'); term.textContent = label;
+    const detail = document.createElement('dd'); detail.textContent = guidedDisplayValue(value); row.append(term, detail); factsList.append(row);
+  });
+  facts.append(factsHeading, factsNote, factsList); aside.append(facts);
   const teams = document.createElement('section'); teams.className = 'guided-support-card';
   const heading = document.createElement('h2'); heading.textContent = 'Assigned Teams';
   const note = document.createElement('p'); note.textContent = 'Shared with Command Dashboard Assignments.';

@@ -59,6 +59,18 @@ describe('Incident Command plume ownership', () => {
     expect(script).toContain('plumeResult.controlInputs = {');
     expect(script).toContain('restoreSavedPlumeControls(workflow);');
   });
+
+  it('treats a refreshed weather observation as stale even when wind values are unchanged', () => {
+    const start = script.indexOf('function normalizedChemicalName');
+    const end = script.indexOf('function cleanIncidentOperationalMode');
+    const context = { normalizeChemicalSelectionId: (value: unknown) => value };
+    const result = runInNewContext(`${script.slice(start, end)}; (() => {
+      const incident = { incidentId: 'weather-refresh', selectedChemicalId: 10, chemicalName: 'Ammonia (anhydrous)', windSpeed: '5', windDirection: '180', weather: 'Clear', weatherSource: 'NWS', weatherObservationTime: '2026-12-17T18:00:00.000Z', weatherSourceStatus: 'Current' };
+      const plume = { incidentId: incident.incidentId, chemical: { masterChemicalId: 10, chemicalName: incident.chemicalName }, incidentInputSnapshot: plumeIncidentInputSnapshot(incident) };
+      return { current: isIncidentPlumeCurrent(plume, incident), refreshed: isIncidentPlumeCurrent(plume, { ...incident, weatherObservationTime: '2026-12-17T18:15:00.000Z' }) };
+    })()`, context);
+    expect(result).toEqual({ current: true, refreshed: false });
+  });
   it('rejects a Hydrazine plume when Ammonia is the active incident', () => {
     const isCurrent = plumeIdentityApi();
     expect(isCurrent({

@@ -21,6 +21,25 @@ const lookupHtml = html.slice(
 );
 
 describe("Guided Response workflow", () => {
+  it("uses a seven-phase navigation rail and a single current-phase workspace", () => {
+    expect(script).toContain("className = 'guided-phase-layout'");
+    expect(script).toContain("className = 'guided-phase-navigation'");
+    expect(script).toContain("className = 'guided-phase-workspace'");
+    expect(script).toContain("card.hidden = phase.id !== currentPhase");
+    expect(script).toContain("guided-phase-navigation-item ${guidedPhaseStatusClass(status)}");
+    expect(styles).toContain('.guided-phase-navigation-item.is-reassess');
+    expect(styles).toContain('.guided-phase-navigation-item.is-complete');
+    expect(styles).toContain('.guided-action-plan');
+    expect(styles).toContain('.guided-stop-panel');
+  });
+
+  it("keeps Incident Facts, Assigned Teams, and official ICS/IAP drafts as separate support panels", () => {
+    expect(script).toContain("factsHeading.textContent = 'Incident Facts'");
+    expect(script).toContain("heading.textContent = 'Assigned Teams'");
+    expect(script).toContain("title.textContent = 'ICS / IAP Drafts'");
+    expect(script).toContain('openIncidentIcsForm(current.incidentId, id)');
+  });
+
   it("uses the branded unified Hazard ID hero with one tabbed search console", () => {
     expect(styles).toContain('url("assets/hazard-id-level-b-hero-v2.webp")');
     expect(lookupHtml.match(/data-hazard-search-tab=/g)).toHaveLength(3);
@@ -213,7 +232,7 @@ describe("Guided Response workflow", () => {
 
   it("does not render the redundant Source / Technical Detail box", () => {
     expect(script).not.toContain("createGuidedSupportingSection('SOURCE / TECHNICAL DETAIL'");
-    expect(script).toContain("flow.append(heading, notice, grid);");
+    expect(script).toContain("flow.append(heading, notice, layout);");
     expect(script).toContain("gapKeys: referenceContext.gapKeys || (referenceContext.gapKeys = new Set())");
   });
 
