@@ -83,6 +83,7 @@ try {
     status: storedAfterMap.status,
   }));
   assert.ok(storedAfterMap?.record?.incidentMapImageRef || storedAfterMap?.record?.incidentMapImage, 'Plume Model must persist an incident satellite map snapshot');
+  await page.locator('#plume-gis-map').screenshot({ path: 'artifacts/plume-model-satellite-map.png' });
 
   await page.locator('[data-view="report"]').first().click();
   console.log('evidence: reports view');
@@ -103,7 +104,8 @@ try {
   await page.evaluate(async () => window.HazMatIQ.reportsApi.openIncidentIcsForm('reports-ics-evidence-20261217', '201'));
   console.log('evidence: ICS 201 editor');
   await page.locator('#ics-form-editor').waitFor({ state: 'visible', timeout: 30000 });
-  await page.locator('#ics-form-corrections summary').click();
+  const correctionsSummary = page.locator('#ics-form-corrections summary');
+  if (await correctionsSummary.count()) await correctionsSummary.click();
   const editableFields = page.locator('#ics-form-fields input:visible, #ics-form-fields textarea:visible');
   const fieldIndex = await editableFields.evaluateAll((items) => items.findIndex((item) => !item.name.startsWith('4 MapSketch')));
   assert.ok(fieldIndex >= 0, 'An editable non-map official ICS field must be available');
