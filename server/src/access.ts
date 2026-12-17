@@ -396,22 +396,16 @@ accessRoutes.post('/admin-code', async (c) => {
     const trustedHash = trustedToken ? hash(trustedToken) : '';
     const trustedDeviceValid = Boolean(trustedHash && owner.trustedDeviceHash && owner.trustedDeviceExpiresAt && owner.trustedDeviceExpiresAt > now
       && trustedHash === owner.trustedDeviceHash);
-    if (trustedDeviceValid) {
-      const token = randomBytes(32).toString('hex');
-      const expiresAt = now + (remember ? persistentSessionMs : sessionMs);
-      const csrf = randomBytes(32).toString('hex');
-      db.prepare('INSERT INTO app_sessions(token_hash,username,user_id,csrf,expires_at) VALUES(?,?,?,?,?)').run(hash(token), owner.username, owner.userId, csrf, expiresAt);
-      setCookie(c, cookieName, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production' || new URL(c.req.url).protocol === 'https:', sameSite: 'Strict', path: '/api', maxAge: (remember ? persistentSessionMs : sessionMs) / 1000 });
-      auditEvent(owner.username, 'owner-trusted-device-login', owner.userId);
-      return c.json({ user: safeAccount(session(token)), trustedDevice: true });
-    }
-    const mfaCode = String(randomBytes(4).readUInt32BE(0) % 1000000).padStart(6, '0');
-    const challengeId = randomBytes(32).toString('hex');
-    ownerMfaChallenges.set(challengeId, { userId: owner.userId, codeHash: hash(mfaCode), expiresAt: now + 10 * 60 * 1000, attempts: 0 });
-    try { await sendOwnerMfaCode(owner.verifiedEmail, owner.displayName, mfaCode); }
-    catch (error) { ownerMfaChallenges.delete(challengeId); console.error('[email] owner MFA failed', error instanceof Error ? error.message : 'unknown error'); return c.json({ error: 'Administrative verification could not be delivered.' }, 502); }
-    auditEvent(owner.username, 'owner-access-code-mfa-issued', owner.userId, { remember });
-    return c.json({ mfaRequired: true, challengeId });
+    // The dedicated Platform Owner access code is the primary credential.
+    // Keep the verified owner identity, code hash, attempt limits and session
+    // controls intact; a new device no longer requires an emailed challenge.
+    const token = randomBytes(32).toString('hex');
+    const expiresAt = now + (remember ? persistentSessionMs : sessionMs);
+    const csrf = randomBytes(32).toString('hex');
+    db.prepare('INSERT INTO app_sessions(token_hash,username,user_id,csrf,expires_at) VALUES(?,?,?,?,?)').run(hash(token), owner.username, owner.userId, csrf, expiresAt);
+    setCookie(c, cookieName, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production' || new URL(c.req.url).protocol === 'https:', sameSite: 'Strict', path: '/api', maxAge: (remember ? persistentSessionMs : sessionMs) / 1000 });
+    auditEvent(owner.username, trustedDeviceValid ? 'owner-trusted-device-login' : 'owner-access-code-login', owner.userId, { remember });
+    return c.json({ user: safeAccount(session(token)), trustedDevice: trustedDeviceValid });
   } finally { db.close(); }
 });
 
