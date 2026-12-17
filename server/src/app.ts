@@ -1349,8 +1349,8 @@ function automaticIcsValue(fieldName: string, incident: Record<string, unknown>,
     return [profileText(medical.firstAid), profileText(medical.treatmentNotes), profileText(medical.antidotes)]
       .filter(Boolean).join("\n").slice(0, 1800);
   }
-  if (/^6hazardsrisksrow1$/.test(normalized)) return chemicalSafetyForIcs(incident);
-  if (/^7mitigationsrow1$/.test(normalized)) return chemicalMitigationsForIcs(incident);
+  if (/^6hazardsrisksrow1$/.test(normalized)) return chemicalSafetyForIcs(incident).split(/\n/).slice(0, 3).join(' ');
+  if (/^7mitigationsrow1$/.test(normalized)) return chemicalMitigationsForIcs(incident).split(/\n/).slice(0, 3).join(' ');
   if (normalized === "33emergencyprocedures") {
     return [chemicalSafetyForIcs(incident), chemicalMitigationsForIcs(incident)].filter(Boolean).join("\n").slice(0, 1800);
   }
@@ -3341,11 +3341,23 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
       const hasSaved = Object.prototype.hasOwnProperty.call(savedFields, field.getName());
       const saved = textValue(savedFields[field.getName()]);
       const automatic = automaticIcsValue(field.getName(), incident, loaded.definition[0]);
+      const widget = field.acroField.getWidgets()[0];
+      const pageIndex = widget
+        ? loaded.pdf.getPages().findIndex((page) => page.ref === widget.P())
+        : -1;
+      const rect = widget?.getRectangle();
+      const page = pageIndex >= 0 ? loaded.pdf.getPages()[pageIndex] : undefined;
       return {
         name: field.getName(),
         value: hasSaved ? saved : automatic,
         source: hasSaved ? "manual" : automatic ? "automatic" : "blank",
         multiline: field.isMultiline(),
+        // Coordinates keep the editor and PDF evidence tied to the original
+        // FEMA field placement; the browser UI can use them for direct-form
+        // overlays without guessing from field names.
+        page: pageIndex >= 0 ? pageIndex + 1 : 1,
+        rect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+        pageSize: page ? { width: page.getWidth(), height: page.getHeight() } : null,
       };
     });
   return c.json({ id: loaded.definition[0], title: loaded.definition[1], pages: loaded.pdf.getPageCount(),

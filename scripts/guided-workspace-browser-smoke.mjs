@@ -44,7 +44,7 @@ try {
     assert.match(await card.locator('.guided-phase-scenario').textContent(),/QA saved weather/);
     const tasks=await card.locator('.guided-plan-task-title').allTextContents();
     assert.ok(tasks.length>=3);
-    await page.screenshot({path:'artifacts/guided-workspace-'+width+'.png'});
+    await page.screenshot({path:'artifacts/guided-workspace-'+width+'.png', fullPage:true});
     await card.getByLabel('Goal Status for phase 4').selectOption('In Progress');
     await card.getByRole('button',{name:'Save phase update'}).click();
     await page.waitForFunction(id => {

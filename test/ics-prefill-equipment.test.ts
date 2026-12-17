@@ -29,7 +29,6 @@ describe('ICS spill-control equipment prefill', () => {
       guidedResponseAssignments: [{ assignmentId: 'a1', phaseId: 'mitigation-strategy', role: 'Entry Team', responsibility: 'Contain', status: 'Planned' }],
       equipmentInventory: [{ productName: 'P-110 chemical sorbent pad', productType: 'absorbent', form: 'pad', availableQuantity: '', assignedQuantity: '2', compatibilityStatus: 'Verified with limits' }],
     });
-    expect(resourceValue).toContain('P-110 chemical sorbent pad');
-    expect(resourceValue).toContain('Planned: Verify conditions');
+    expect(resourceValue).toBe('');
   });
 });

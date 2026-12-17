@@ -176,8 +176,10 @@ export async function fillIcsPdf(pdf: PDFDocument, id: string, incident: Inciden
     : typeof incident.plumeMapImage === 'string' && incident.plumeMapImage
       ? incident.plumeMapImage
     : typeof incident.preplanSiteImage === 'string' ? incident.preplanSiteImage : '';
-  if (id === '201' && sketchImage && sketchImage.length < 8_000_000) {
-    const map = pdf.getForm().getFields().find((field) => field instanceof PDFTextField && field.getName().startsWith('4 MapSketch')) as PDFTextField | undefined;
+  if ((id === '201' || id === '208HM') && sketchImage && sketchImage.length < 8_000_000) {
+    const map = pdf.getForm().getFields().find((field) => field instanceof PDFTextField && (
+      id === '201' ? field.getName().startsWith('4 MapSketch') : field.getName() === 'Site Map'
+    )) as PDFTextField | undefined;
     if (map && !Object.prototype.hasOwnProperty.call(saved, map.getName()) && /^data:image\/(png|jpeg);base64,/.test(sketchImage)) {
       try {
         const image = sketchImage.startsWith('data:image/png') ? await pdf.embedPng(sketchImage) : await pdf.embedJpg(sketchImage);

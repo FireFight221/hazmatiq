@@ -7,10 +7,11 @@ const plumeStyles = readFileSync(new URL('../server/public/plume-overrides.css',
 
 describe('Plume Model Tactical 3D map restoration', () => {
   it('provides the requested map modes and one shared map surface', () => {
-    for (const mode of ['satellite', 'plume3d', 'street', 'terrain3d']) {
+    for (const mode of ['satellite', 'street', 'terrain3d']) {
       expect(html).toContain(`data-plume-map-view="${mode}"`);
     }
-    expect(html).toContain('3D Plume');
+    expect(html).not.toContain('3D Plume — Coming Later');
+    expect(html).not.toContain('data-plume-map-view="plume3d"');
     expect(html).toContain('>Street</button>');
     expect(html).not.toContain('Street / Standard');
     expect(html).toContain('id="plume-gis-map"');

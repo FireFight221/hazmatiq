@@ -1,0 +1,555 @@
+/*
+ * Production acceptance layer.
+ *
+ * This file is deliberately last in the cascade. The previous production
+ * regression was caused by a late mobile/layout rule winning over the approved
+ * desktop composition. Keep these rules scoped to the affected workspaces and
+ * leave the model's data and geometry untouched.
+ */
+
+/* Guided Response: approved high-definition command-board hierarchy. */
+#guided-response .guided-seven-phase-flow,
+#guided-response .guided-action-workspace {
+  color: #102d43;
+}
+
+#guided-response .guided-phase-nav {
+  background: #071f35 !important;
+  border: 2px solid #174769 !important;
+  box-shadow: 0 12px 28px rgba(4, 18, 31, .2) !important;
+}
+#guided-response .guided-phase-nav h2,
+#guided-response .guided-phase-nav strong,
+#guided-response .guided-phase-nav small {
+  color: #fff !important;
+}
+#guided-response .guided-phase-nav-button {
+  color: #d9edf8 !important;
+  background: #0d2d48 !important;
+  border-color: #35637f !important;
+  font-weight: 850 !important;
+}
+#guided-response .guided-phase-nav-button:hover,
+#guided-response .guided-phase-nav-button:focus-visible,
+#guided-response .guided-phase-nav-button.is-selected {
+  color: #071d31 !important;
+  background: #f4c84c !important;
+  border-color: #ffe17b !important;
+}
+#guided-response .guided-phase-nav-button.is-complete {
+  color: #052417 !important;
+  background: #8fe0ad !important;
+  border-color: #c1f4d0 !important;
+}
+
+#guided-response .guided-phase-card,
+#guided-response .guided-phase-card.is-selected,
+#guided-response .guided-phase-card.is-current {
+  color: #102d43 !important;
+  background: #fff !important;
+  border: 2px solid #86a7bb !important;
+  box-shadow: 0 10px 24px rgba(6, 25, 42, .12) !important;
+}
+#guided-response .guided-phase-summary {
+  color: #102d43 !important;
+  background: linear-gradient(135deg, #f8fcfe 0%, #e8f2f7 100%) !important;
+  border-bottom: 4px solid #1c6687 !important;
+}
+#guided-response .guided-phase-summary .guided-phase-title,
+#guided-response .guided-phase-summary .guided-phase-number,
+#guided-response .guided-phase-summary .guided-phase-state {
+  color: #08243a !important;
+  text-shadow: none !important;
+}
+#guided-response .guided-phase-summary .guided-phase-title,
+#guided-response .guided-phase-column h3,
+#guided-response .guided-phase-body h3,
+#guided-response .guided-action-plan h3,
+#guided-response .guided-next-decision h3,
+#guided-response .guided-phase-stop h3 {
+  font-family: var(--hazmatiq-font-heading, "Black Ops One", Arial, sans-serif) !important;
+  font-weight: 950 !important;
+  letter-spacing: .035em !important;
+  text-transform: uppercase !important;
+}
+#guided-response .guided-phase-body,
+#guided-response .guided-phase-column,
+#guided-response .guided-phase-column > section {
+  color: #193a50 !important;
+  background: #fff !important;
+}
+#guided-response .guided-phase-body p,
+#guided-response .guided-phase-body li,
+#guided-response .guided-phase-body dd,
+#guided-response .guided-phase-body dt,
+#guided-response .guided-phase-body label,
+#guided-response .guided-phase-body span {
+  color: #193a50 !important;
+}
+#guided-response .guided-phase-column .guided-phase-list,
+#guided-response .guided-phase-column .guided-phase-list li,
+#guided-response .guided-phase-column > details > summary,
+#guided-response .guided-phase-column h3,
+#guided-response .guided-phase-column h4,
+#guided-response .guided-phase-column p,
+#guided-response .guided-phase-column strong,
+#guided-response .guided-step-four-action-plan .guided-phase-list,
+#guided-response .guided-step-four-action-plan .guided-phase-list li,
+#guided-response .guided-step-four-action-plan p,
+#guided-response .guided-step-four-action-plan strong,
+#guided-response .guided-step-four-action-plan span,
+#guided-response .guided-step-four-critical .guided-phase-list,
+#guided-response .guided-step-four-critical p,
+#guided-response .guided-step-four-critical strong {
+  color: #193a50 !important;
+}
+#guided-response .guided-action-plan .guided-phase-list,
+#guided-response .guided-action-plan .guided-phase-list li,
+#guided-response .guided-action-plan p,
+#guided-response .guided-action-plan strong,
+#guided-response .guided-action-plan span {
+  color: #4b3500 !important;
+}
+#guided-response .guided-phase-goal {
+  color: #063820 !important;
+  background: #e2f8e9 !important;
+  border: 2px solid #42a867 !important;
+  border-left: 8px solid #168247 !important;
+  font-size: 1.05rem !important;
+  font-weight: 900 !important;
+  line-height: 1.35 !important;
+}
+#guided-response .guided-action-plan,
+#guided-response .guided-step-four-action-plan {
+  color: #4b3500 !important;
+  background: #fff9df !important;
+  border: 2px solid #d39b18 !important;
+  border-left: 8px solid #e0a61b !important;
+}
+#guided-response .guided-next-decision {
+  color: #064227 !important;
+  background: #edfbf0 !important;
+  border: 2px solid #58b977 !important;
+  border-left: 8px solid #218b55 !important;
+  font-weight: 800 !important;
+}
+#guided-response .guided-phase-stop,
+#guided-response .guided-stop-panel {
+  color: #6e111b !important;
+  background: #fff0f2 !important;
+  border: 2px solid #d85863 !important;
+  border-left: 8px solid #c62835 !important;
+  font-weight: 800 !important;
+}
+#guided-response .guided-goal-status {
+  color: #07502d !important;
+  background: #d8f3e1 !important;
+  border-color: #38a867 !important;
+}
+#guided-response .guided-phase-footer,
+#guided-response .guided-reference-disclosure {
+  color: #365368 !important;
+  background: #f5f9fb !important;
+  border-color: #b6cbd7 !important;
+}
+
+/* Plume toolbar: desktop is a single compact bar; handheld layouts wrap. */
+#plume.view.active .plume-v2-map-controls,
+#plume.view.active .plume-v2-map-card.map-options-open .plume-v2-map-controls,
+#plume.view.active .plume-v2-map-card:not(.map-options-open) .plume-v2-map-controls {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 4px !important;
+  width: auto !important;
+  max-height: none !important;
+  height: auto !important;
+  min-height: 42px !important;
+  padding: 4px 6px !important;
+  overflow: visible !important;
+  white-space: normal !important;
+  box-sizing: border-box !important;
+}
+#plume.view.active .plume-v2-map-controls > .plume-map-mode-controls,
+#plume.view.active .plume-v2-map-controls > .plume-map-layer-controls,
+#plume.view.active .plume-v2-map-controls > .plume-map-action-controls {
+  display: flex !important;
+  align-items: center !important;
+  flex: 0 1 auto !important;
+  flex-wrap: nowrap !important;
+  gap: 3px !important;
+  min-width: 0 !important;
+  min-height: 32px !important;
+  padding: 0 5px 0 0 !important;
+  border-right: 1px solid rgba(185, 209, 223, .42) !important;
+  white-space: nowrap !important;
+}
+#plume.view.active .plume-v2-map-controls > .plume-map-action-controls { border-right: 0 !important; }
+#plume.view.active .plume-v2-map-controls .plume-map-control-label {
+  width: auto !important;
+  min-width: 0 !important;
+  margin: 0 2px 0 0 !important;
+  font-size: 8px !important;
+  white-space: nowrap !important;
+}
+#plume.view.active .plume-v2-map-controls .plume-layer-button {
+  min-width: 0 !important;
+  min-height: 30px !important;
+  padding: 4px 6px !important;
+  font-size: clamp(8px, .58vw, 10px) !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+}
+#plume.view.active .plume-zone-opacity-control {
+  display: grid !important;
+  flex: 0 1 130px !important;
+  grid-template-columns: auto minmax(46px, 1fr) auto !important;
+  min-width: 115px !important;
+  gap: 4px !important;
+  font-size: 8px !important;
+}
+
+@media (min-width: 951px) {
+  #plume.view.active .plume-v2-map-controls,
+  #plume.view.active .plume-v2-map-card.map-options-open .plume-v2-map-controls,
+  #plume.view.active .plume-v2-map-card:not(.map-options-open) .plume-v2-map-controls {
+    position: absolute !important;
+    z-index: 26 !important;
+    top: 8px !important;
+    left: 8px !important;
+    right: 8px !important;
+    flex-wrap: wrap !important;
+    gap: 2px !important;
+  }
+  #plume.view.active .plume-v2-map-controls > .plume-map-mode-controls,
+  #plume.view.active .plume-v2-map-controls > .plume-map-layer-controls,
+  #plume.view.active .plume-v2-map-controls > .plume-map-action-controls {
+    gap: 2px !important;
+    padding-right: 5px !important;
+  }
+  #plume.view.active .plume-v2-map-controls .plume-layer-button {
+    padding: 4px 6px !important;
+    font-size: clamp(8px, .58vw, 10px) !important;
+  }
+  #plume.view.active .plume-v2-map-controls .plume-map-control-label { font-size: 8px !important; }
+  #plume.view.active .plume-zone-opacity-control {
+    flex-basis: 130px !important;
+    min-width: 115px !important;
+    gap: 4px !important;
+    font-size: 8px !important;
+  }
+}
+@media (max-width: 950px) {
+  #plume.view.active .plume-v2-map-controls,
+  #plume.view.active .plume-v2-map-card.map-options-open .plume-v2-map-controls,
+  #plume.view.active .plume-v2-map-card:not(.map-options-open) .plume-v2-map-controls {
+    position: relative !important;
+    inset: auto !important;
+    overflow: visible !important;
+    align-items: stretch !important;
+  }
+  #plume.view.active .plume-v2-map-controls > .plume-map-mode-controls,
+  #plume.view.active .plume-v2-map-controls > .plume-map-layer-controls,
+  #plume.view.active .plume-v2-map-controls > .plume-map-action-controls {
+    flex: 1 1 100% !important;
+    flex-wrap: wrap !important;
+    padding: 3px 0 5px !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid rgba(185, 209, 223, .35) !important;
+    white-space: normal !important;
+  }
+  #plume.view.active .plume-v2-map-controls > .plume-map-action-controls { border-bottom: 0 !important; }
+  #plume.view.active .plume-v2-map-controls .plume-map-control-label { flex: 0 0 100% !important; }
+  #plume.view.active .plume-zone-opacity-control { flex: 1 1 100% !important; min-width: 0 !important; }
+}
+
+/* Official forms: the editing surface is named and presented as the form
+   itself, with the saved fields kept beside the official preview. */
+#ics-form-editor .ics-official-form-editor {
+  margin-top: 16px !important;
+  border: 2px solid #7695a8 !important;
+  border-radius: 8px !important;
+  background: #eaf1f5 !important;
+  box-shadow: 0 10px 24px rgba(13, 43, 63, .12) !important;
+}
+#ics-form-editor .ics-native-toolbar h3 {
+  font-family: var(--hazmatiq-font-heading, "Black Ops One", Arial, sans-serif) !important;
+  letter-spacing: .04em !important;
+  text-transform: uppercase !important;
+}
+#ics-form-editor .ics-native-toolbar h3::after { content: " · EDITABLE OFFICIAL FORM FIELDS"; color: #527187; font: 800 .65em Arial, sans-serif; letter-spacing: .08em; }
+#ics-form-editor .ics-form-fields { gap: 8px !important; }
+#ics-form-editor .ics-form-field { border-radius: 4px !important; border-color: #a2b8c6 !important; box-shadow: 0 2px 5px rgba(12, 40, 58, .06) !important; }
+#ics-form-editor .ics-form-field textarea,
+#ics-form-editor .ics-form-field input:not([type="checkbox"]) { font-size: 16px !important; line-height: 1.35 !important; }
+#ics-form-editor .ics-form-continuations { background: #fff9e2 !important; border-color: #d5aa32 !important; }
+
+/* Guided Response owner reference composition: dark tactical board with
+   high-contrast status surfaces. */
+#guided-response {
+  color: #f4f8fb !important;
+  background: radial-gradient(circle at 50% 0%, #123b55 0%, #061a2d 48%, #031321 100%) !important;
+}
+#guided-response > .guided-response-page-header {
+  min-height: 82px !important;
+  margin: 0 !important;
+  padding: 8px 18px !important;
+  border-bottom: 2px solid #d5a92e !important;
+  background: linear-gradient(90deg, #06192b 0%, #0d2c43 65%, #082238 100%) !important;
+}
+#guided-response > .guided-response-page-header .hazmat-page-hero-content {
+  max-width: none !important;
+}
+#guided-response > .guided-response-page-header .hazmat-hero-title {
+  color: #f7f9fb !important;
+  font-family: var(--hazmatiq-font-heading, "Black Ops One", Arial, sans-serif) !important;
+  font-size: clamp(1.7rem, 3vw, 2.75rem) !important;
+  font-weight: 950 !important;
+  letter-spacing: .035em !important;
+  text-transform: uppercase !important;
+}
+#guided-response > .guided-response-page-header .hazmat-hero-subtitle {
+  color: #d9e7ee !important;
+  font-weight: 850 !important;
+  letter-spacing: .11em !important;
+  text-transform: uppercase !important;
+}
+#guided-response .guided-response-workspace {
+  gap: 8px !important;
+  padding: 8px 4px 0 !important;
+  background: transparent !important;
+}
+#guided-response .guided-command-actions {
+  color: #edf5f9 !important;
+  background: #09243a !important;
+  border: 1px solid #39708c !important;
+  border-radius: 8px !important;
+  box-shadow: 0 5px 12px rgba(0, 0, 0, .25) !important;
+}
+#guided-response .guided-command-actions h3,
+#guided-response .guided-command-actions p,
+#guided-response .guided-command-actions #guided-response-mode-status {
+  color: #edf5f9 !important;
+}
+#guided-response .guided-chemical-bar-slot .guided-chemical-strip {
+  color: #fff !important;
+  background: #09243a !important;
+  border-color: #d5a92e !important;
+}
+#guided-response .guided-chemical-bar-slot .guided-chemical-strip span { color: #f4c83f !important; }
+#guided-response .guided-chemical-bar-slot .guided-chemical-strip strong { color: #fff !important; }
+#guided-response .guided-operational-strategy {
+  color: #fff !important;
+  background: #09243a !important;
+  border-color: #39708c !important;
+}
+#guided-response .guided-operational-strategy h2,
+#guided-response .guided-operational-strategy label,
+#guided-response .guided-strategy-timestamp,
+#guided-response .guided-operational-strategy-status { color: #edf5f9 !important; }
+#guided-response .guided-operational-strategy-controls select {
+  color: #fff !important;
+  background: #24465d !important;
+  border-color: #7699aa !important;
+}
+#guided-response .guided-critical-action-bar {
+  color: #f5f8fa !important;
+  background: #0a2539 !important;
+  border-color: #3b718a !important;
+}
+#guided-response .guided-critical-action-heading h2,
+#guided-response .guided-critical-action-heading span { color: #fff !important; }
+#guided-response .guided-critical-actions article {
+  color: #f6fbfd !important;
+  background: #103049 !important;
+  border-color: #527d93 !important;
+}
+#guided-response .guided-critical-actions article span,
+#guided-response .guided-critical-actions article strong {
+  color: #f6fbfd !important;
+}
+
+#guided-response .guided-phase-nav,
+#guided-response .guided-phase-card,
+#guided-response .guided-phase-card.is-selected,
+#guided-response .guided-phase-card.is-current,
+#guided-response .guided-phase-body,
+#guided-response .guided-phase-column,
+#guided-response .guided-phase-column > section,
+#guided-response .guided-phase-column > details {
+  color: #f2f7fa !important;
+  background: #09243a !important;
+  border-color: #3b718a !important;
+}
+#guided-response .guided-phase-nav { border-width: 1px !important; }
+#guided-response .guided-phase-nav-button {
+  color: #f2f7fa !important;
+  background: #102f46 !important;
+  border-color: #47748b !important;
+}
+#guided-response .guided-phase-nav-button strong { color: #fff !important; }
+#guided-response .guided-phase-nav-button small { color: #b7d0dc !important; }
+#guided-response .guided-phase-nav-button.is-complete {
+  color: #06351f !important;
+  background: linear-gradient(135deg, #dff5e8, #bce5cc) !important;
+  border-color: #54b978 !important;
+}
+#guided-response .guided-phase-nav-button.is-complete strong,
+#guided-response .guided-phase-nav-button.is-complete small { color: #075a31 !important; }
+#guided-response .guided-phase-nav-button.is-complete .guided-rail-number {
+  color: #fff !important;
+  background: #159447 !important;
+}
+#guided-response .guided-phase-nav-button.is-selected {
+  color: #132c3b !important;
+  background: linear-gradient(135deg, #ffe68a, #e7b92f) !important;
+  border-color: #ffe17b !important;
+}
+#guided-response .guided-phase-nav-button.is-selected strong,
+#guided-response .guided-phase-nav-button.is-selected small { color: #142b3c !important; }
+#guided-response .guided-phase-nav-button.is-selected .guided-rail-number {
+  color: #102b3e !important;
+  background: #fff4b7 !important;
+}
+#guided-response .guided-phase-card.is-selected > .guided-phase-summary,
+#guided-response .guided-phase-summary {
+  color: #fff !important;
+  background: linear-gradient(90deg, #0b2c44, #123d58) !important;
+  border-bottom: 2px solid #e0b432 !important;
+}
+#guided-response .guided-phase-summary .guided-phase-title,
+#guided-response .guided-phase-summary .guided-phase-state { color: #fff !important; }
+#guided-response .guided-phase-summary .guided-phase-state { color: #f4ca43 !important; }
+#guided-response .guided-phase-summary .guided-phase-number {
+  color: #112b3c !important;
+  background: #e4b82e !important;
+}
+#guided-response .guided-phase-summary .guided-phase-icon { color: #96d9e4 !important; }
+#guided-response .guided-phase-goal {
+  color: #f4fffa !important;
+  background: linear-gradient(90deg, #075746, #0e3d42) !important;
+  border: 2px solid #13c79a !important;
+  border-left: 7px solid #1ee1ae !important;
+}
+#guided-response .guided-phase-goal::first-letter { color: #fff !important; }
+#guided-response .guided-action-plan,
+#guided-response .guided-step-four-action-plan {
+  color: #f4f8fb !important;
+  background: #0b2b42 !important;
+  border: 1px solid #527c91 !important;
+  border-top: 0 !important;
+  border-left: 0 !important;
+  box-shadow: inset 0 3px 0 #e0b432 !important;
+}
+#guided-response .guided-action-plan h3,
+#guided-response .guided-step-four-action-plan h3 {
+  color: #fff !important;
+  border-bottom: 2px solid #e0b432 !important;
+}
+#guided-response .guided-action-plan .guided-phase-list,
+#guided-response .guided-action-plan .guided-phase-list li,
+#guided-response .guided-action-plan p,
+#guided-response .guided-action-plan strong,
+#guided-response .guided-action-plan span,
+#guided-response .guided-step-four-action-plan .guided-phase-list,
+#guided-response .guided-step-four-action-plan .guided-phase-list li,
+#guided-response .guided-step-four-action-plan p,
+#guided-response .guided-step-four-action-plan strong { color: #f3f8fb !important; }
+#guided-response .guided-plan-task-title { color: #fff !important; }
+#guided-response .guided-plan-task-note,
+#guided-response .guided-plan-inline-fact { color: #c9dce5 !important; }
+#guided-response .guided-next-decision,
+#guided-response .guided-phase-column .guided-next-decision {
+  color: #fff !important;
+  background: linear-gradient(135deg, #39320e, #1f2819) !important;
+  border: 2px solid #e5b932 !important;
+  border-left: 6px solid #f4c83f !important;
+}
+#guided-response .guided-next-decision h3,
+#guided-response .guided-next-decision p { color: #fff !important; }
+#guided-response .guided-phase-stop,
+#guided-response .guided-stop-panel,
+#guided-response .guided-phase-column .guided-step-four-critical {
+  color: #fff !important;
+  background: linear-gradient(135deg, #451824, #2a1721) !important;
+  border: 2px solid #ef4a53 !important;
+  border-left: 6px solid #ff3542 !important;
+}
+#guided-response .guided-phase-stop h3,
+#guided-response .guided-phase-stop li,
+#guided-response .guided-step-four-critical h3,
+#guided-response .guided-step-four-critical strong,
+#guided-response .guided-step-four-critical li { color: #fff !important; }
+#guided-response .guided-phase-stop .guided-phase-list,
+#guided-response .guided-phase-stop .guided-phase-list li,
+#guided-response .guided-conditions summary,
+#guided-response .guided-conditions > summary {
+  color: #fff !important;
+}
+#guided-response .guided-step-four-critical .guided-phase-list,
+#guided-response .guided-step-four-critical .guided-phase-list li,
+#guided-response .guided-step-four-critical .guided-phase-list li::marker {
+  color: #fff !important;
+}
+#guided-response .guided-phase-scenario {
+  color: #fff !important;
+  background: #0b2b42 !important;
+  border-color: #527c91 !important;
+}
+#guided-response .guided-phase-scenario h3,
+#guided-response .guided-phase-scenario span,
+#guided-response .guided-phase-scenario strong,
+#guided-response .guided-phase-scenario p { color: #fff !important; }
+#guided-response .guided-phase-footer,
+#guided-response .guided-reference-disclosure {
+  color: #e9f4f8 !important;
+  background: #08233a !important;
+  border-color: #456f86 !important;
+}
+#guided-response .guided-phase-footer h3,
+#guided-response .guided-phase-footer span,
+#guided-response .guided-phase-footer textarea,
+#guided-response .guided-reference-disclosure summary,
+#guided-response .guided-reference-disclosure p { color: #fff !important; }
+#guided-response .guided-phase-savebar {
+  color: #fff !important;
+  background: #071e32 !important;
+  border-color: #527d93 !important;
+}
+#guided-response .guided-phase-savebar .guided-goal-status h3 { color: #fff !important; }
+#guided-response .guided-phase-savebar .guided-goal-status select {
+  color: #fff !important;
+  background: #294a60 !important;
+}
+#guided-response .guided-support-card,
+#guided-response .guided-support-equipment {
+  color: #f2f7fa !important;
+  background: #09243a !important;
+  border-color: #3b718a !important;
+}
+#guided-response .guided-support-card h2,
+#guided-response .guided-support-card h3,
+#guided-response .guided-support-card p,
+#guided-response .guided-support-card small,
+#guided-response .guided-support-card summary,
+#guided-response .guided-support-card .guided-iap-form { color: #fff !important; }
+#guided-response .guided-support-card .guided-iap-form {
+  background: #f6f8f9 !important;
+  border-color: #aebbc2 !important;
+  color: #102c40 !important;
+}
+#guided-response .guided-response-disclaimers {
+  color: #132f42 !important;
+  background: #f3eee2 !important;
+  border-top: 2px solid #d5a92e !important;
+}
+
+@media (max-width: 720px) {
+  #guided-response > .guided-response-page-header { padding: 8px 12px !important; }
+  #guided-response > .guided-response-page-header .hazmat-hero-title { font-size: 1.65rem !important; }
+  #guided-response .guided-response-workspace { padding-inline: 4px !important; }
+  #guided-response .guided-phase-nav { background: #09243a !important; }
+  #guided-response .guided-phase-nav-button.is-complete,
+  #guided-response .guided-phase-nav-button.is-selected { min-height: 48px !important; }
+}
+

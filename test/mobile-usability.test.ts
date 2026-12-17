@@ -64,7 +64,7 @@ describe("source and value de-duplication", () => {
 describe("phone layout", () => {
   it("loads the mobile layer last and keeps the map toolbar immediately visible", () => {
     const sheets = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map((m) => m[1]);
-    expect(sheets.at(-1)).toMatch(/^mobile-usability\.css/);
+    expect(sheets.at(-1)).toMatch(/^production-regression-overrides\.css/);
     expect(html).toContain('<script src="mobile-usability.js?v=1"></script>');
     expect(html).not.toContain('id="plume-map-options-toggle"');
     expect(html).toContain('id="plume-map-controls"');

@@ -4492,7 +4492,7 @@ async function openIncidentIcsForm(incidentId, formId) {
   document.getElementById('ics-form-continuations').replaceChildren();
   document.getElementById('ics-form-continuations').hidden = true;
   fieldsContainer.replaceChildren();
-  status.textContent = 'Preparing incident worksheet…';
+  status.textContent = 'Preparing official form…';
   document.getElementById('download-ics-form-btn').disabled = true;
   document.getElementById('ics-original-download').href = `/api/ics-forms/${encodeURIComponent(formId)}/original`;
   setText('ics-original-download', formId === 'NOTES' ? 'Blank Command Notes sheet' : 'Original FEMA form & instructions');
@@ -4623,7 +4623,7 @@ async function refreshIcsPdfPreview(incident, selection = openIcsForm) {
     download.download = `${incident.incidentName || 'incident'}-ICS-${selection.formId}.pdf`;
     download.hidden = false;
   }
-  if (status) status.textContent = 'PDF generated from saved incident fields. Continuation pages preserve details that do not fit. Print from the opened PDF or download a copy. Edit and save in the incident worksheet.';
+  if (status) status.textContent = 'PDF generated from saved incident fields. Continuation pages preserve details that do not fit. Print from the opened PDF or download a copy. Edit and save directly in the official form editor.';
 }
 
 async function openIcsPdf() {
@@ -4674,7 +4674,7 @@ async function refreshOpenIcsForm() {
     });
     renderIcsContinuationDetails(prepared); filterIcsWorksheetFields();
   } catch {
-    if (openIcsForm === selection) setText('ics-form-editor-status', 'Saved incident retained. Worksheet refresh unavailable; retry when connected.');
+    if (openIcsForm === selection) setText('ics-form-editor-status', 'Saved incident retained. Official form refresh unavailable; retry when connected.');
   }
 }
 window.addEventListener('hazmatiq:incident-record-saved', () => {
@@ -10345,8 +10345,7 @@ function renderGuidedResponse() {
     saveIncidentButton.title = activeIncident ? '' : 'Start or select an active incident to save this guided response.';
   }
   const guidedBackButton = document.getElementById('guided-back-btn');
-  const guidedOrigin = readGuidedNavigationState()?.origin || 'incident';
-  if (guidedBackButton) guidedBackButton.textContent = guidedOrigin === 'plume' ? 'Back to Plume Model' : 'Open Command Dashboard';
+  if (guidedBackButton) guidedBackButton.textContent = 'Open Command Dashboard';
 
   const incidentChemicalContext = activeIncident ? getIncidentChemicalContext(activeIncident) : null;
   const scopedChemical = activeIncident ? incidentChemicalContext?.chemical : activeChemical;
@@ -20637,23 +20636,12 @@ async function openGuidedResponseWorkspace(context = {}) {
 
 function returnToGuidedOrigin() {
   const navigation = readGuidedNavigationState() || { origin: 'incident' };
-  const origin = navigation.origin === 'plume' ? 'plume' : 'incident';
   const incident = navigation.incidentId
     ? readIncidents().find((item) => item.incidentId === navigation.incidentId && item.status !== 'Completed')
     : getActiveIncident();
   clearGuidedNavigationState();
   if (incident && getActiveIncident()?.incidentId !== incident.incidentId) {
     switchActiveIncident(incident.incidentId);
-    return;
-  }
-  if (origin === 'plume') {
-    openPlumeModel({
-      sourcePage: 'guided-response',
-      incident,
-      incidentId: incident?.incidentId,
-      chemical: activeChemical,
-      chemicalRecord: activeChemicalRecord,
-    });
     return;
   }
   showView('incident', { sourcePage: 'guided-response', incidentId: incident?.incidentId || null });

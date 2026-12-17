@@ -36,6 +36,7 @@
     <link rel="stylesheet" href="settings-preferences.css?v=1" />
     <link rel="stylesheet" href="input-contrast.css?v=2" />
     <link rel="stylesheet" href="mobile-usability.css?v=2" />
+    <link rel="stylesheet" href="production-regression-overrides.css?v=1" />
   </head>
   <body>
     <div class="em-platform-bar-spacer" aria-hidden="true"></div>
@@ -1463,15 +1464,14 @@
                         <button class="plume-layer-button active" type="button" data-plume-map-view="satellite" aria-pressed="true">Satellite</button>
                         <button class="plume-layer-button" type="button" data-plume-map-view="street" aria-pressed="false">Street</button>
                         <button class="plume-layer-button" type="button" data-plume-map-view="terrain3d" aria-pressed="false">3D Terrain</button>
-                        <button class="plume-layer-button" type="button" data-plume-map-view="plume3d" aria-pressed="false" disabled title="Planned for a later release">3D Plume — Coming Later</button>
                       </div>
                       <div class="plume-map-layer-controls" role="group" aria-label="Map layers and overlays">
                         <span class="plume-map-control-label">LAYERS</span>
-                        <button class="plume-layer-button" type="button" data-plume-layer="zones" aria-pressed="false">Modeled AEGL Zones</button>
-                        <button class="plume-layer-button" type="button" data-plume-layer="centerline" aria-pressed="false">Modeled Plume / Centerline</button>
+                        <button class="plume-layer-button" type="button" data-plume-layer="zones" aria-pressed="false" title="Modeled AEGL zones">AEGL Zones</button>
+                        <button class="plume-layer-button" type="button" data-plume-layer="centerline" aria-pressed="false" title="Modeled plume and centerline">Plume / Centerline</button>
                         <button class="plume-layer-button" type="button" data-plume-layer="distance" aria-pressed="false">Distance</button>
-                        <button class="plume-layer-button" type="button" data-plume-layer="ergProtective" aria-pressed="false">ERG Protective Action</button>
-                        <button class="plume-layer-button" id="plume-isolation-toggle" type="button" aria-pressed="false" title="ERG initial isolation rings around the incident. Shown automatically until a plume is run.">Isolation</button>
+                        <button class="plume-layer-button" type="button" data-plume-layer="ergProtective" aria-pressed="false" title="ERG downwind protective-action guidance">ERG Protective Action</button>
+                        <button class="plume-layer-button" id="plume-isolation-toggle" type="button" aria-pressed="false" title="ERG initial isolation circle in all directions around the release point">ERG Initial Isolation</button>
                         <button class="plume-layer-button" id="plume-buildings-toggle" type="button" aria-pressed="false" disabled>Buildings</button>
                       </div>
                       <label class="plume-zone-opacity-control" for="plume-zone-opacity"><span>AEGL OPACITY</span><input id="plume-zone-opacity" type="range" min="0.45" max="1" step="0.05" value="0.85" aria-describedby="plume-zone-opacity-value"><output id="plume-zone-opacity-value">85%</output></label>
@@ -2155,9 +2155,9 @@
                 <p class="muted" id="ics-form-editor-status" role="status" aria-live="polite"></p>
                 <div class="ics-pdf-actions"><a id="ics-pdf-download" class="ghost-btn" hidden>Download generated PDF</a><a id="ics-original-download" target="_blank" rel="noopener">Original fillable form &amp; instructions</a></div>
                 <iframe id="ics-pdf-preview" class="ics-pdf-preview" title="Official FEMA ICS form populated from the incident"></iframe>
-                <section id="ics-form-corrections" class="ics-native-worksheet" aria-label="Editable incident worksheet">
+                <section id="ics-form-corrections" class="ics-official-form-editor ics-official-form-fields" aria-label="Editable official ICS form">
                   <div class="ics-native-toolbar">
-                    <div><h3>Incident worksheet</h3><p>Auto-filled fields update from the incident. Edit any field to save a manual correction.</p></div>
+                    <div><h3>Official form editor</h3><p>Fields are saved with this incident and are used for the preview and exported PDF.</p></div>
                     <label>Find a field<input id="ics-field-search" type="search" placeholder="Search field names" /></label>
                     <label>Show fields<select id="ics-field-filter"><option value="recorded">Recorded fields</option><option value="all">All fields</option></select></label>
                   </div>

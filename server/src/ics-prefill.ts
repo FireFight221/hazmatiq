@@ -168,6 +168,12 @@ function incidentEquipmentSummary(incident: RecordValue): string {
 }
 export function recordedIcsValue(formId: string, fieldName: string, incident: RecordValue): string | undefined {
   const n = normalize(fieldName);
+  if (formId === '215' && /^(?:6resources|workassignment|specialequipment|total(?:singleresources|striketeam)|reportinglocation)/.test(n)) {
+    // ICS 215 is an operational planning worksheet. Do not turn inventory or
+    // the guided roster into an assignment/order; Logistics completes these
+    // rows manually. Saved operator corrections are applied before this mapper.
+    return '';
+  }
   const plan = (incident.operationalActionPlan || {}) as RecordValue;
   const phases = (Array.isArray(plan.phases) ? plan.phases : []).filter((phase): phase is RecordValue => Boolean(phase && typeof phase === 'object'));
   const lines = (value: unknown) => (Array.isArray(value) ? value : []).map(text).filter(Boolean);
@@ -222,8 +228,8 @@ export function recordedIcsValue(formId: string, fieldName: string, incident: Re
   }
   if (formId === '215A' && phases.length) {
     const phase = phases[index];
-    if (/^6hazardsrisksrow/.test(n)) return text(phase?.hazards); // Only a recorded hazard description belongs here.
-    if (/^7mitigationsrow/.test(n)) return lines(phase?.stop).join('\n');
+    if (/^6hazardsrisksrow/.test(n)) return text(phase?.hazards) || undefined; // Only a recorded hazard description belongs here.
+    if (/^7mitigationsrow/.test(n)) return lines(phase?.stop).join('\n') || undefined;
   }
   if (formId === '209') {
     if (n.startsWith('4incidentcommanders')) return [incident.commanderName, incident.agencyName].map(text).filter(Boolean).join(' | ');

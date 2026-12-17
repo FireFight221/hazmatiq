@@ -486,9 +486,10 @@ describe("plume map views", () => {
   });
 
   it("provides safe basemap, terrain, building, compass, and wind-direction controls", () => {
-    for (const view of ['plume3d', 'satellite', 'street', 'terrain3d']) {
+    for (const view of ['satellite', 'street', 'terrain3d']) {
       expect(plumeHtml).toContain(`data-plume-map-view="${view}"`);
     }
+    expect(plumeHtml).not.toContain('data-plume-map-view="plume3d"');
     expect(plumeHtml).toContain('id="plume-buildings-toggle" type="button" aria-pressed="false" disabled');
     expect(plumeHtml).toContain('id="plume-reset-view-btn"');
     expect(plumeHtml).toContain('data-plume-layer="distance" aria-pressed="false">Distance</button>');
