@@ -454,6 +454,14 @@ describe("plume map views", () => {
     expect(plumeHtml).not.toMatch(/plume-weather-verification[\s\S]*<details class="plume-input-review plume-weather-review"/);
   });
 
+  it('keeps weather verification source rows readable and timezone-aware across the control width', () => {
+    expect(plumeHtml).toContain('id="plume-weather-station-name"');
+    expect(plumeHtml).toContain('id="plume-weather-local-time"');
+    expect(plumeUi).toContain('function formatLocalWeatherObservation');
+    expect(plumeStyles).toContain('grid-column: 1 / -1 !important;');
+    expect(plumeStyles).toContain('.plume-weather-review .plume-weather-verification > small');
+  });
+
   it("coalesces live-weather requests and retains a current location-matched observation during provider failures", () => {
     expect(plumeUi).toContain("async function fetchWeatherSources(lat, lon, { force = false } = {})");
     expect(plumeUi).toContain("fetchJson(`/api/weather/current?${proxyQuery}`");

@@ -61,6 +61,8 @@ describe('Incident Command operational hub', () => {
     expect(html).toContain('id="incident-personnel-dialog"');
     expect(html).toContain('id="incident-manage-personnel-btn"');
     expect(html).toContain('id="incident-join-request-badge"');
+    expect(incidentOverrides).toContain('.incident-personnel-action-row .incident-personnel-btn');
+    expect(incidentOverrides).toContain('width: auto !important;');
     const entry = script.slice(script.indexOf('function openNewIncidentEntry()'), script.indexOf('function switchActiveIncident('));
     expect(entry).toContain("beginNewIncident({ createRecord: true });");
     expect(script).toContain("incident.status === 'Active'");
@@ -76,6 +78,13 @@ describe('Incident Command operational hub', () => {
     expect(script).toContain("if (targetId === 'incident') window.HazMatIQ.initializeIncidentCommand?.(context);");
     expect(script).toContain("window.dispatchEvent(new CustomEvent('hazmatiq:incident-command-updated'");
     expect(reports).toContain('context.incidentId');
+  });
+
+  it('hydrates the Command Dashboard plume snapshot from the incident record and labels stale results', () => {
+    expect(script).toContain('function incidentPlumeCommandForDashboard(incident)');
+    expect(script).toContain('Previous plume retained — reassessment required');
+    expect(script).toContain('OUTDATED RESULT — reassessment required before operational use.');
+    expect(script).toContain('renderIncidentCommandSnapshot();');
   });
 
   it('keeps incident navigation in Reports without an extra Command tab bar', () => {

@@ -33,4 +33,36 @@ describe('Deferred 3D and saved report images', () => {
     expect(payload?.incidents[0].plumeMapImage).toBe('data:image/jpeg;base64,training');
     expect(incidentOutbox.acknowledge).toHaveBeenCalledWith('trial', 1, 1);
   });
+
+  it('does not turn an older plume sync conflict into a block for a newer local save', async () => {
+    let batchReads = 0;
+    const incidentOutbox = {
+      batch: vi.fn(() => {
+        batchReads += 1;
+        return batchReads === 1
+          ? [{ id: 'trial', base: 3, mutation: 'older-plume-save' }]
+          : [{ id: 'trial', base: 3, mutation: 'newer-plume-save' }];
+      }),
+      count: vi.fn(() => 1),
+      acknowledge: vi.fn(),
+    };
+    const showConflicts = vi.fn();
+    const context = {
+      incidentSyncBusy: false, incidentSyncPromise: null, incidentLocalSaveFailed: false,
+      navigator: { onLine: true }, incidentOutbox, incidentConflicts: [],
+      readIncidents: () => [{ incidentId: 'trial', plumeModelResults: { incidentId: 'trial' } }],
+      isIncidentDeletionMarked: () => false, pruneIncidentOutbox: vi.fn(),
+      fetch: async () => ({ ok: false, status: 409, json: async () => ({ accepted: [], conflicts: [{ incidentId: 'trial', reason: 'revision-changed', server: { _syncRevision: 4 } }] }) }),
+      AbortSignal: { timeout: vi.fn(() => undefined) },
+      showIncidentSyncConflicts: showConflicts, showIncidentSyncStatus: vi.fn(),
+      console,
+    };
+    const syncStart = script.indexOf('async function syncIncidentsToBackend(');
+    const sync = script.slice(syncStart, script.indexOf('function incidentModifiedAt(', syncStart));
+    await runInNewContext(`${sync}\nsyncIncidentsToBackend()`, context);
+
+    expect(incidentOutbox.acknowledge).toHaveBeenCalledWith('trial', 'older-plume-save', 4);
+    expect(showConflicts).toHaveBeenCalledWith([]);
+    expect(incidentOutbox.count()).toBe(1);
+  });
 });

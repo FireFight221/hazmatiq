@@ -96,6 +96,20 @@ describe("incident authorization reconciliation", () => {
     expect(tracker.count()).toBe(0);
     expect(tracker.blocked()).toEqual([]);
   });
+
+  it("advances a newer pending mutation when an older in-flight mutation is acknowledged", () => {
+    const tracker = fixture().create();
+    tracker.observe("plume-incident", 7);
+    tracker.enqueue("plume-incident");
+    const older = tracker.batch()[0];
+    tracker.enqueue("plume-incident");
+    const newer = tracker.batch()[0];
+
+    tracker.acknowledge("plume-incident", older.mutation, 8);
+
+    expect(tracker.batch()).toEqual([{ ...newer, base: 8 }]);
+    expect(tracker.count()).toBe(1);
+  });
 });
 
 describe("client authorization safeguards", () => {
@@ -111,6 +125,8 @@ describe("client authorization safeguards", () => {
     expect(platform).toContain("Download Local Copy");
     expect(platform).toContain("Retry After Access Is Restored");
     expect(platform).toMatch(/demonstrationConflicts = conflicts\.filter\(\(conflict\) => conflict\.reason !== 'not-authorized'/);
+    expect(script).toContain("const actionableConflicts = (result.conflicts || []).filter");
+    expect(script).toContain("incidentOutbox.acknowledge(conflict.incidentId, sent.mutation, serverRevision)");
   });
 
   it("keeps tenant and membership authorization fail-closed while allowing valid queue entries in the same request", () => {

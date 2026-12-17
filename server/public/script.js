@@ -2269,8 +2269,21 @@ async function syncIncidentsToBackend() {
           : incident);
         writeIncidents(acknowledged, { sync: false });
       }
-      if (typeof quarantineUnauthorizedConflicts === 'function') quarantineUnauthorizedConflicts(result.conflicts || []);
-      showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...(result.conflicts || [])]);
+      // A response can be older than a local edit made while its request was
+      // in flight. Never let that old response block the newer mutation. The
+      // tracker acknowledgement also advances the newer mutation's base
+      // revision without removing it from the queue.
+      const currentPending = new Map(incidentOutbox.batch().map((item) => [item.id, item]));
+      const actionableConflicts = (result.conflicts || []).filter((conflict) => {
+        const sent = batch.find((item) => item.id === conflict.incidentId);
+        const current = currentPending.get(conflict.incidentId);
+        if (!sent || !current || current.mutation === sent.mutation) return true;
+        const serverRevision = Number(conflict.server?._syncRevision);
+        if (Number.isFinite(serverRevision)) incidentOutbox.acknowledge(conflict.incidentId, sent.mutation, serverRevision);
+        return false;
+      });
+      if (typeof quarantineUnauthorizedConflicts === 'function') quarantineUnauthorizedConflicts(actionableConflicts);
+      showIncidentSyncConflicts([...incidentConflicts.filter((item) => !batch.some((sent) => sent.id === item.incidentId)), ...actionableConflicts]);
       const conflicts = incidentConflicts.length;
       const blocked = incidentConflicts.filter((conflict) => conflict.reason === 'not-authorized').length;
       const pending = incidentOutbox.count();
@@ -3281,7 +3294,7 @@ function renderIncidentCommandHeader(model) {
     ? 'Open-Meteo'
     : weather?.displayStation || weather?.source || unavailable;
   const updatedAt = weather?.observedAt && Number.isFinite(Date.parse(weather.observedAt))
-    ? new Date(weather.observedAt).toLocaleString()
+    ? formatLocalWeatherObservation(weather.observedAt)
     : unavailable;
   const stability = plumeStabilityDisplay();
   const description = weather?.description || (weather ? weather.conditions?.split(' · ')[1] : '') || 'Current observation unavailable';
@@ -3325,6 +3338,7 @@ function renderIncidentCommandDashboard() {
   renderCommandWeatherBrief(model.incident);
   if (!model.hasActiveIncident) return;
   renderIncidentCommandOverview(model);
+  renderIncidentCommandSnapshot();
   try { renderIncidentCommandFlow(); } catch (error) { console.error('Command Flow rendering failed.', error); }
 
   const incidentNameInput = document.getElementById('incidentName');
@@ -11528,10 +11542,18 @@ function renderIncidentCommandSnapshot() {
       `DOT class: ${incidentCommandValue(chemicalData.hazardClass)}`,
     ] : [], 'Loading chemical data…');
 
-    setText('command-plume-status', activePlumeCommand ? readinessStatus.planning : readinessStatus.missing);
-    setText('command-plume-title', activePlumeCommand?.title || 'No active plume');
-    setText('command-plume-summary', activePlumeCommand?.summary || 'Confirm the release and weather inputs before plotting.');
-    replaceCommandList('command-plume-details', activePlumeCommand?.details || [], 'No plume model has been plotted.');
+    const persistedPlume = incidentPlumeCommandForDashboard(activeIncident);
+    const plumeCommand = persistedPlume?.stale ? persistedPlume : (activePlumeCommand || persistedPlume);
+    setText('command-plume-status', activePlumeCommand && !persistedPlume?.stale
+      ? readinessStatus.planning
+      : persistedPlume?.stale
+        ? readinessStatus.verify
+        : persistedPlume
+          ? 'Plotted'
+          : readinessStatus.missing);
+    setText('command-plume-title', plumeCommand?.title || 'No active plume');
+    setText('command-plume-summary', plumeCommand?.summary || 'Confirm the release and weather inputs before plotting.');
+    replaceCommandList('command-plume-details', plumeCommand?.details || [], 'No plume model has been plotted.');
     setText('command-protective-status', activeChemicalRecord ? readinessStatus.imported : readinessStatus.missing);
     renderProtectiveActionGuidance('command-protective-guidance');
 
@@ -11552,6 +11574,32 @@ function renderIncidentCommandSnapshot() {
   replaceCommandList('command-weather-details', activeWeatherCommand?.details || [], 'No live weather data loaded.');
   renderIncidentGuidance();
   try { renderIncidentCommandFlow(); } catch (error) { console.error('Command Flow rendering failed.', error); }
+}
+
+function incidentPlumeCommandForDashboard(incident) {
+  const workflow = incident?.plumeModelResults;
+  const record = plumeRecordPayload(workflow);
+  if (!record || String(record.incidentId || '') !== String(incident?.incidentId || '')) return null;
+  const result = savedPlumeDisplayResult(workflow);
+  const summary = workflow.commandSummary || result?.commandSummary || {};
+  const stale = !isIncidentPlumeCurrent(workflow, incident);
+  const updated = incident.plumeUpdatedAt || result?.updatedAt || result?.computedAt;
+  const timestamp = updated && Number.isFinite(Date.parse(updated)) ? new Date(updated).toLocaleString() : '';
+  const baseDetails = Array.isArray(summary.details) ? summary.details : [];
+  if (stale) {
+    return {
+      stale: true,
+      title: 'Previous plume retained — reassessment required',
+      summary: `A saved plume${timestamp ? ` from ${timestamp}` : ''} does not match the current incident inputs. Recalculate before relying on the footprint.`,
+      details: [...baseDetails, 'OUTDATED RESULT — reassessment required before operational use.'],
+    };
+  }
+  return {
+    stale: false,
+    title: summary.title || result?.modelModeLabel || 'Saved plume assessment',
+    summary: summary.summary || result?.textSummary || 'Saved plume assessment linked to this incident.',
+    details: baseDetails.length ? baseDetails : [timestamp ? `Saved: ${timestamp}` : 'Saved plume result linked to this incident.'],
+  };
 }
 
 function updateIncidentPpeSelection(selection) {
@@ -17181,13 +17229,26 @@ function updatePlumeWindIndicator({ source = '', observationTime = '', message =
 
 function updatePlumeWeatherSourceStatus(source, observationTime = '', message = '') {
   const freshness = getWeatherFreshness(observationTime);
+  const station = latestPlumeWeather?.displayStation
+    || latestPlumeWeather?.stationName
+    || (document.getElementById('columbia-station-name')?.textContent?.trim() || '');
   setText('plume-weather-source-name', source || 'Not available');
+  setText('plume-weather-station-name', station && !/^not available$/i.test(station) ? station : 'Not available');
   setText('plume-weather-source-state', message || freshness.status);
   setText('plume-weather-observation-time', observationTime || 'Not available');
+  setText('plume-weather-local-time', formatLocalWeatherObservation(observationTime));
   setText('plume-advanced-weather-time', observationTime || 'Not available');
   setText('plume-weather-age', freshness.ageMinutes === null ? 'Unknown' : `${Math.round(freshness.ageMinutes)} minutes`);
   updatePlumeWindIndicator({ source, observationTime, message });
   updatePlumeInputSummaries();
+}
+
+function formatLocalWeatherObservation(value) {
+  const parsed = value ? new Date(value) : null;
+  if (!parsed || Number.isNaN(parsed.getTime())) return 'Not available';
+  return parsed.toLocaleString([], {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  });
 }
 
 function getPlumeWeatherObservationTime() {
@@ -19078,10 +19139,16 @@ function savePlumeResult(command, workflowRecord, mapImage = '') {
     ...(mapImage ? { plumeMapImage: mapImage } : {}),
   };
   try {
-    writeIncidents(incidents);
+    if (!writeIncidents(incidents)) {
+      showPlumeWorkflowMessage('PLUME SAVE WARNING — result retained in this session, but local incident storage is unavailable. Export or restore storage before leaving this incident.');
+      return 'local-only';
+    }
   } catch {
     delete incidents[index].plumeMapImage;
-    writeIncidents(incidents);
+    if (!writeIncidents(incidents)) {
+      showPlumeWorkflowMessage('PLUME SAVE WARNING — result retained in this session, but local incident storage is unavailable. Export or restore storage before leaving this incident.');
+      return 'local-only';
+    }
   }
   return 'active-incident';
 }
