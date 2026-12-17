@@ -25,6 +25,9 @@ describe('Tactical worksheet shared facts',()=>{
   expect(script).toContain("itemInfo.className = 'incident-assignment-item-info';");
   expect(script).toContain("detailItem.className = 'incident-assignment-detail';");
   expect(script).toContain("detail.textContent = value || 'Not recorded';");
+  expect(worksheet).toContain("['==', ['get', 'overlayMode'], 'erg-protective-action'], '#00D4FF'");
+  expect(worksheet).toContain("['==', ['get', 'overlayMode'], 'erg-initial-isolation'], '#B86BFF'");
+  expect(worksheet).toContain("3, '#FF003C', 2, '#FF7800', '#EEFF41'");
  });
  it('uses explicit organization metadata and keeps saved child assignments under recorded parents',()=>{
   expect(worksheet).toContain("cardElement.dataset.parentRoleId");

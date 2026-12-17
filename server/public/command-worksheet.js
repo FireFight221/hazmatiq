@@ -406,7 +406,7 @@
     if (geometry?.type === 'FeatureCollection') {
       const source = map.getSource('worksheet-plume');
       if (source) source.setData(geometry);
-      else { map.addSource('worksheet-plume', { type: 'geojson', data: geometry }); map.addLayer({ id: 'worksheet-plume', type: 'fill', source: 'worksheet-plume', paint: { 'fill-color': ['match', ['to-number', ['coalesce', ['get', 'threatRank'], ['get', 'thresholdLevel'], ['get', 'zoneRank'], 1]], 3, '#f43f5e', 2, '#fb923c', '#facc15'], 'fill-opacity': .25 } }); }
+      else { map.addSource('worksheet-plume', { type: 'geojson', data: geometry }); map.addLayer({ id: 'worksheet-plume', type: 'fill', source: 'worksheet-plume', paint: { 'fill-color': ['case', ['==', ['get', 'overlayMode'], 'erg-protective-action'], '#00D4FF', ['==', ['get', 'overlayMode'], 'erg-initial-isolation'], '#B86BFF', ['match', ['to-number', ['coalesce', ['get', 'threatRank'], ['get', 'thresholdLevel'], ['get', 'zoneRank'], 1]], 3, '#FF003C', 2, '#FF7800', '#EEFF41']], 'fill-opacity': .25 } }); }
     } else if (map.getSource('worksheet-plume')) map.getSource('worksheet-plume').setData({ type: 'FeatureCollection', features: [] });
     const bounds = new window.maplibregl.LngLatBounds(); points.forEach((point) => bounds.extend([Number(point.lng), Number(point.lat)]));
     if (points.length > 1) map.fitBounds(bounds, { padding: 45, maxZoom: 15, duration: 0 });

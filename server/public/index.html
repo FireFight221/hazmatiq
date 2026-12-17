@@ -1460,6 +1460,7 @@
                         <button class="plume-layer-button" id="plume-isolation-toggle" type="button" aria-pressed="false" title="ERG initial isolation rings around the incident. Shown automatically until a plume is run.">Isolation</button>
                         <button class="plume-layer-button" id="plume-buildings-toggle" type="button" aria-pressed="false" disabled>Buildings</button>
                       </div>
+                      <label class="plume-zone-opacity-control" for="plume-zone-opacity"><span>AEGL OPACITY</span><input id="plume-zone-opacity" type="range" min="0.45" max="1" step="0.05" value="0.85" aria-describedby="plume-zone-opacity-value"><output id="plume-zone-opacity-value">85%</output></label>
                       <div class="plume-map-action-controls" role="group" aria-label="Map actions">
                         <span class="plume-map-control-label">ACTIONS</span>
                         <button class="plume-layer-button" id="plume-fit-view-btn" type="button">Fit Plume</button>
@@ -1501,6 +1502,13 @@
                       <p id="plume-3d-fact-limitations"></p>
                     </details>
                     <div class="plume-wind-direction-status" id="plume-wind-direction-status">Missing Wind Direction</div>
+                    <div class="plume-aegl-legend" id="plume-aegl-legend" aria-label="Plume overlay legend">
+                      <strong>CALCULATED AEGL ZONES</strong>
+                      <span class="plume-aegl-legend-item level-3"><i aria-hidden="true"></i>AEGL-3</span>
+                      <span class="plume-aegl-legend-item level-2"><i aria-hidden="true"></i>AEGL-2</span>
+                      <span class="plume-aegl-legend-item level-1"><i aria-hidden="true"></i>AEGL-1</span>
+                      <span class="plume-aegl-legend-item erg"><i aria-hidden="true"></i>ERG protective action / isolation — separate guide</span>
+                    </div>
                     <div class="plume-compass-control plume-nav-compact" id="plume-compass-control" role="group" aria-label="Map navigation: compass, zoom and tilt">
                       <button class="plume-nav-compass" id="plume-nav-compass" type="button" data-plume-camera="reset-north" aria-label="Compass. Click to reset north and flat view. Drag sideways to rotate, up or down to tilt. Arrow keys also rotate and tilt." title="Click: reset north · Drag: rotate / tilt">
                         <span class="plume-compass-ring" aria-hidden="true"><span class="plume-compass-arrow" id="plume-compass-arrow"><span class="plume-compass-north">N</span></span></span>

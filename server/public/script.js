@@ -4154,7 +4154,18 @@ function openIncidentSummary(incidentId, { preserveScroll = false } = {}) {
     const head = document.createElement('thead'); const row = document.createElement('tr');
     ['Zone', 'Downwind Distance', 'Threshold'].forEach((text) => { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = text; row.append(cell); }); head.append(row); zoneTable.append(head);
     const body = document.createElement('tbody');
-    model.zones.forEach((zone) => { const tr = document.createElement('tr'); [zone.name, zone.distance || 'Not recorded', zone.threshold || 'Not recorded'].forEach((text) => { const td = document.createElement('td'); td.textContent = text; tr.append(td); }); body.append(tr); });
+    model.zones.forEach((zone) => {
+      const tr = document.createElement('tr');
+      const level = Number(String(zone.name || '').match(/AEGL-([123])/i)?.[1]);
+      const zoneCell = document.createElement('td');
+      zoneCell.className = Number.isFinite(level) ? `report-aegl-cell report-aegl-${level}` : 'report-aegl-cell';
+      if (Number.isFinite(level)) {
+        const swatch = document.createElement('span'); swatch.className = 'report-aegl-swatch'; swatch.setAttribute('aria-hidden', 'true'); zoneCell.append(swatch);
+      }
+      zoneCell.append(document.createTextNode(zone.name)); tr.append(zoneCell);
+      [zone.distance || 'Not recorded', zone.threshold || 'Not recorded'].forEach((text) => { const td = document.createElement('td'); td.textContent = text; tr.append(td); });
+      body.append(tr);
+    });
     zoneTable.append(body); if (model.zones.length) plumeSection.append(zoneTable);
     const time = document.createElement('p'); time.className = 'report-brief-caption'; time.textContent = `Model saved: ${model.plumeTime || 'Time not recorded'}. Distances are modeled estimates.`; plumeSection.append(time);
   }
@@ -13064,8 +13075,72 @@ let plumeFallbackStyleApplied = false;
 let plumeBaseMapStyle = null;
 let plumeMapStyleMode = 'satellite';
 let plumeMapMaximized = false;
-const threatZoneColors = { 3: '#d71920', 2: '#f28c18', 1: '#ffd323' };
+const threatZoneColors = Object.freeze({ 3: '#FF003C', 2: '#FF7800', 1: '#EEFF41' });
 const threatZoneColorNames = { 3: 'red', 2: 'orange', 1: 'yellow' };
+const threatZoneFillOpacities = Object.freeze({ 3: 0.34, 2: 0.27, 1: 0.2 });
+const ERG_PROTECTIVE_ACTION_COLOR = '#00D4FF';
+const ERG_INITIAL_ISOLATION_COLOR = '#B86BFF';
+const plumeZoneOpacityStorageKey = 'emergenz.plume-zone-opacity.v1';
+const defaultPlumeZoneOpacity = 0.85;
+let plumeZoneOpacity = (() => {
+  try {
+    const value = Number(window.localStorage.getItem(plumeZoneOpacityStorageKey));
+    return Number.isFinite(value) ? Math.max(0.45, Math.min(1, value)) : defaultPlumeZoneOpacity;
+  } catch {
+    return defaultPlumeZoneOpacity;
+  }
+})();
+
+function normalizeAeglPresentationFeature(feature) {
+  const properties = feature?.properties || {};
+  if (String(properties.thresholdKind || '').toUpperCase() !== 'AEGL') return feature;
+  const threatRank = Math.max(1, Math.min(3, Number(properties.threatRank) || Number(properties.thresholdLevel) || 1));
+  return {
+    ...feature,
+    properties: {
+      ...properties,
+      colorName: threatZoneColorNames[threatRank],
+      color: threatZoneColors[threatRank],
+      fillOpacity: threatZoneFillOpacities[threatRank],
+      threatRank,
+    },
+  };
+}
+
+function normalizePlumePresentationGeometry(geometry) {
+  if (!geometry || geometry.type !== 'FeatureCollection') return geometry;
+  return { ...geometry, features: (geometry.features || []).map(normalizeAeglPresentationFeature) };
+}
+
+function plumeAeglFillOpacityExpression(multiplier = plumeZoneOpacity) {
+  return ['*', ['coalesce', ['get', 'fillOpacity'], 0.2], multiplier];
+}
+
+function plumeAeglShadeOpacityExpression() {
+  return plumeAeglFillOpacityExpression(Math.min(0.22, plumeZoneOpacity * 0.22));
+}
+
+function applyPlumeZoneOpacity() {
+  const expression = plumeAeglFillOpacityExpression();
+  const shadeExpression = plumeAeglShadeOpacityExpression();
+  if (plumeMap?.getLayer('hazmat-threat-zones-fill')) plumeMap.setPaintProperty('hazmat-threat-zones-fill', 'fill-opacity', expression);
+  if (plumeMap?.getLayer('hazmat-threat-zones-shade')) plumeMap.setPaintProperty('hazmat-threat-zones-shade', 'fill-opacity', shadeExpression);
+  if (commandPlumePreviewMap?.getLayer('command-plume-preview-zone-fill')) commandPlumePreviewMap.setPaintProperty('command-plume-preview-zone-fill', 'fill-opacity', expression);
+  if (commandPlumePreviewMap?.getLayer('command-plume-preview-zone-shade')) commandPlumePreviewMap.setPaintProperty('command-plume-preview-zone-shade', 'fill-opacity', shadeExpression);
+  const control = document.getElementById('plume-zone-opacity');
+  const output = document.getElementById('plume-zone-opacity-value');
+  if (control) control.value = String(plumeZoneOpacity);
+  if (output) output.textContent = `${Math.round(plumeZoneOpacity * 100)}%`;
+}
+
+function setPlumeZoneOpacity(value, { persist = true } = {}) {
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) plumeZoneOpacity = Math.max(0.45, Math.min(1, numeric));
+  if (persist) {
+    try { window.localStorage.setItem(plumeZoneOpacityStorageKey, String(plumeZoneOpacity)); } catch { /* visual preference remains session-local */ }
+  }
+  applyPlumeZoneOpacity();
+}
 
 // Keep the Command Dashboard preview live and independent from the primary
 // Plume Model canvas. The preview uses the saved GeoJSON geometry, not a
@@ -13088,7 +13163,7 @@ function commandPlumePreviewData(state) {
     output.isolationOverlay?.geometry || result.isolationOverlay?.geometry || nested.isolationOverlay?.geometry,
   ].filter((value) => value?.type === 'FeatureCollection');
   const geometry = geometries.length
-    ? { type: 'FeatureCollection', features: geometries.flatMap((value) => value.features || []) }
+    ? normalizePlumePresentationGeometry({ type: 'FeatureCollection', features: geometries.flatMap((value) => value.features || []) })
     : null;
   const location = result.location || nested.location || {};
   const latitude = Number(location.latitude);
@@ -13163,15 +13238,25 @@ function commandPlumePreviewAddLayers() {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-zone-fill', type: 'fill', source: 'command-plume-preview-zones',
       paint: {
-        'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
-        'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.28],
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglFillOpacityExpression(),
+      },
+    });
+  }
+  if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-shade')) {
+    commandPlumePreviewMap.addLayer({
+      id: 'command-plume-preview-zone-shade', type: 'fill', source: 'command-plume-preview-zones',
+      filter: ['==', ['get', 'thresholdKind'], 'AEGL'],
+      paint: {
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglShadeOpacityExpression(),
       },
     });
   }
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-outline')) {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-zone-outline', type: 'line', source: 'command-plume-preview-zones',
-      paint: { 'line-color': ['coalesce', ['get', 'color'], '#d71920'], 'line-width': 2.5 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]], 'line-width': 2.5, 'line-opacity': 0.98 },
     });
   }
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-zone-label')) {
@@ -13184,7 +13269,7 @@ function commandPlumePreviewAddLayers() {
   if (!commandPlumePreviewMap.getLayer('command-plume-preview-release-point')) {
     commandPlumePreviewMap.addLayer({
       id: 'command-plume-preview-release-point', type: 'circle', source: 'command-plume-preview-release',
-      paint: { 'circle-radius': 7, 'circle-color': '#d71920', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
+      paint: { 'circle-radius': 7, 'circle-color': threatZoneColors[3], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
     });
   }
   if (!commandPlumePreviewMap.getCanvas().__commandPreviewEventsBound) {
@@ -13244,6 +13329,7 @@ function renderCommandPlumePreviewMap(state) {
   if (commandPlumePreviewMapReady) {
     commandPlumePreviewAddLayers();
     commandPlumePreviewSetData(state);
+    applyPlumeZoneOpacity();
   }
   return true;
 }
@@ -13848,7 +13934,7 @@ function addErgIsolationLayer() {
       id: fillId,
       type: 'fill',
       source: sourceId,
-      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.24 },
+      paint: { 'fill-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.24] },
     });
   }
   if (!plumeMap.getLayer(lineId)) {
@@ -13856,7 +13942,7 @@ function addErgIsolationLayer() {
       id: lineId,
       type: 'line',
       source: sourceId,
-      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.96 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'line-width': 4, 'line-opacity': 0.98 },
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-isolation-label')) {
@@ -14158,7 +14244,7 @@ function ensurePlumeMap(location = null) {
   plumeMap.easeTo({ center: [locationToUse.lon, locationToUse.lat], zoom: Math.max(13, plumeMap.getZoom()), duration: 400 });
   if (!plumeSourceMarker) {
     plumeSourceMarker = new window.maplibregl.Marker({
-      color: '#d71920',
+      color: threatZoneColors[3],
       draggable: false,
       className: 'plume-source-marker',
     })
@@ -14340,7 +14426,7 @@ function ergOverlayToGeoJson(result, origin) {
         overlayType: 'ERG Protective Action Zone',
         threatRank: 2,
         colorName: 'orange',
-        color: '#ff7a00',
+        color: ERG_PROTECTIVE_ACTION_COLOR,
         fillOpacity: 0.3,
         maxDownwindM: protectiveM,
         windFromDeg,
@@ -14377,7 +14463,7 @@ function ergOverlayToGeoJson(result, origin) {
         tableReference: erg.reference || erg.initialIsolationDistance?.reference || erg.source,
         threatRank: 2,
         colorName: 'erg-isolation',
-        color: '#ff9d00',
+        color: ERG_INITIAL_ISOLATION_COLOR,
         fillOpacity: 0.16,
         maxDownwindM: isolationM,
       },
@@ -14494,10 +14580,10 @@ function syncInitialIsolationLabelMarkers(map, geojson, visible) {
   layout();
 }
 const INITIAL_ISOLATION_RING_STYLE = Object.freeze({
-  small: { color: '#ff3b30', dash: null },
-  large: { color: '#ff9d00', dash: [3, 2] },
-  fire: { color: '#ffd60a', dash: [1, 1.6] },
-  agent: { color: '#ff3b30', dash: null },
+  small: { color: ERG_INITIAL_ISOLATION_COLOR, dash: null },
+  large: { color: ERG_INITIAL_ISOLATION_COLOR, dash: [3, 2] },
+  fire: { color: '#FFB000', dash: [1, 1.6] },
+  agent: { color: ERG_INITIAL_ISOLATION_COLOR, dash: null },
 });
 
 function parseDistanceToMeters(value) {
@@ -14716,7 +14802,7 @@ async function renderErgOverlay(geojson, label) {
         ...feature.properties,
         zoneId: String(feature.properties?.zoneId || `erg-protective-${index}`),
         colorName: 'erg-protective-action',
-        color: '#ff7a00',
+        color: ERG_PROTECTIVE_ACTION_COLOR,
       },
     })),
   };
@@ -15257,8 +15343,9 @@ async function renderThreatZones(geojson, label) {
           ...feature.properties,
           zoneId: String(feature.properties?.zoneId ?? `zone-${index}`),
           threatRank,
-          colorName: feature.properties?.colorName || threatZoneColorNames[threatRank],
-          color: feature.properties?.color || threatZoneColors[threatRank],
+          colorName: feature.properties?.thresholdKind === 'AEGL' ? threatZoneColorNames[threatRank] : feature.properties?.colorName || threatZoneColorNames[threatRank],
+          color: feature.properties?.thresholdKind === 'AEGL' ? threatZoneColors[threatRank] : feature.properties?.color || threatZoneColors[threatRank],
+          fillOpacity: feature.properties?.thresholdKind === 'AEGL' ? threatZoneFillOpacities[threatRank] : feature.properties?.fillOpacity,
         },
       };
     }),
@@ -15742,9 +15829,9 @@ function setPlume3dEnvelopeVisibility(visible) {
 }
 
 function plume3dColorForRank(rank) {
-  if (rank >= 3) return [0.84, 0.035, 0.02, 0.54];
-  if (rank === 2) return [0.98, 0.25, 0.015, 0.4];
-  return [1, 0.78, 0.02, 0.29];
+  if (rank >= 3) return [1, 0, 60 / 255, 0.54];
+  if (rank === 2) return [1, 120 / 255, 0, 0.4];
+  return [238 / 255, 1, 65 / 255, 0.29];
 }
 
 function buildPlume3dMeshVertices(meshData) {
@@ -16025,7 +16112,7 @@ function addErgProtectiveActionLayers() {
       type: 'fill',
       source: sourceId,
       layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
-      paint: { 'fill-color': '#ff7a00', 'fill-opacity': 0.22 },
+      paint: { 'fill-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.22] },
     });
   }
   if (!plumeMap.getLayer('hazmat-erg-protective-action-line')) {
@@ -16034,7 +16121,7 @@ function addErgProtectiveActionLayers() {
       type: 'line',
       source: sourceId,
       layout: { visibility: plumeLayerState.ergProtective ? 'visible' : 'none' },
-      paint: { 'line-color': '#ff7a00', 'line-width': 4, 'line-opacity': 0.95 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], ERG_PROTECTIVE_ACTION_COLOR], 'line-width': 4, 'line-opacity': 0.98 },
     });
   }
 }
@@ -16069,8 +16156,21 @@ function addThreatZoneLayers() {
       source: 'hazmat-threat-zones',
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
-        'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
-        'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.2],
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglFillOpacityExpression(),
+      },
+    });
+  }
+  if (!plumeMap.getLayer('hazmat-threat-zones-shade')) {
+    plumeMap.addLayer({
+      id: 'hazmat-threat-zones-shade',
+      type: 'fill',
+      source: 'hazmat-threat-zones',
+      filter: ['==', ['get', 'thresholdKind'], 'AEGL'],
+      layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
+      paint: {
+        'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'fill-opacity': plumeAeglShadeOpacityExpression(),
       },
     });
   }
@@ -16082,7 +16182,7 @@ function addThreatZoneLayers() {
       filter: ['==', ['get', 'zoneId'], ''],
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
-        'line-color': ['coalesce', ['get', 'color'], '#d71920'],
+        'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
         'line-width': 8,
         'line-opacity': 0.38,
       },
@@ -16096,8 +16196,8 @@ function addThreatZoneLayers() {
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
         'line-color': '#17202a',
-        'line-width': 6,
-        'line-opacity': 0.62,
+        'line-width': 5,
+        'line-opacity': 0.72,
       },
     });
   }
@@ -16108,8 +16208,9 @@ function addThreatZoneLayers() {
       source: 'hazmat-threat-zones',
       layout: { visibility: plumeLayerState.zones ? 'visible' : 'none' },
       paint: {
-        'line-color': ['coalesce', ['get', 'color'], '#d71920'],
-        'line-width': 3,
+        'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+        'line-width': 2.5,
+        'line-opacity': 0.98,
       },
     });
   }
@@ -18200,7 +18301,7 @@ function updateOperationalPlumeReadiness(availability = latestPlumeAvailability,
     endpointLevels.replaceChildren();
     if (endpoint) {
       endpointLevels.append(document.createTextNode(`${endpoint.selectedDurationMinutes}-minute · `));
-      [['AEGL-1', endpoint.aegl1, '#ffd323'], ['AEGL-2', endpoint.aegl2, '#f28c18'], ['AEGL-3', endpoint.aegl3, '#d71920']]
+      [['AEGL-1', endpoint.aegl1, threatZoneColors[1]], ['AEGL-2', endpoint.aegl2, threatZoneColors[2]], ['AEGL-3', endpoint.aegl3, threatZoneColors[3]]]
         .forEach(([label, value, color], index, entries) => {
           const level = document.createElement('span');
           level.textContent = `${label} ${value} ${endpoint.units}`;
@@ -20665,6 +20766,10 @@ document.getElementById('plume-map-controls')?.addEventListener('click', (event)
 document.getElementById('plume-map-controls')?.addEventListener('dblclick', (event) => event.stopPropagation());
 document.getElementById('plume-map-controls')?.addEventListener('pointerdown', (event) => event.stopPropagation());
 document.getElementById('plume-map-controls')?.addEventListener('wheel', (event) => event.stopPropagation(), { passive: true });
+document.getElementById('plume-zone-opacity')?.addEventListener('input', (event) => {
+  setPlumeZoneOpacity(event.currentTarget.value);
+});
+setPlumeZoneOpacity(plumeZoneOpacity, { persist: false });
 document.querySelectorAll('[data-plume-layer]').forEach((button) => {
   button.addEventListener('click', async () => {
     const layerName = button.dataset.plumeLayer;
@@ -22961,19 +23066,20 @@ function updateLivePlumeOverlay() {
     ? 'Plume Overlay Active · Reassessment Required'
     : 'Plume Overlay Active');
   syncLiveMapOperationalStatuses();
+  const displayGeometry = normalizePlumePresentationGeometry(overlay.plumeGeometry);
   if (liveMap.getSource(livePlumeSourceId)) {
-    liveMap.getSource(livePlumeSourceId).setData(overlay.plumeGeometry);
+    liveMap.getSource(livePlumeSourceId).setData(displayGeometry);
     return;
   }
-  liveMap.addSource(livePlumeSourceId, { type: 'geojson', data: overlay.plumeGeometry });
+  liveMap.addSource(livePlumeSourceId, { type: 'geojson', data: displayGeometry });
   const firstSymbolLayer = liveMap.getStyle().layers.find((layer) => layer.type === 'symbol')?.id;
   liveMap.addLayer({
     id: livePlumeFillLayerId,
     type: 'fill',
     source: livePlumeSourceId,
     paint: {
-      'fill-color': ['coalesce', ['get', 'color'], '#d71920'],
-      'fill-opacity': 0.2,
+      'fill-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
+      'fill-opacity': plumeAeglFillOpacityExpression(),
     },
   }, firstSymbolLayer);
   liveMap.addLayer({
@@ -22981,7 +23087,7 @@ function updateLivePlumeOverlay() {
     type: 'line',
     source: livePlumeSourceId,
     paint: {
-      'line-color': ['coalesce', ['get', 'color'], '#d71920'],
+      'line-color': ['coalesce', ['get', 'color'], threatZoneColors[3]],
       'line-width': 3,
       'line-opacity': 0.9,
     },

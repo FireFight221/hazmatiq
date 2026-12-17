@@ -379,7 +379,7 @@
 #plume.view.active .plume-v2-map-controls {
   position: static;
   display: grid;
-  grid-template-columns: max-content max-content max-content;
+  grid-template-columns: minmax(150px, 1.05fr) minmax(240px, 1.6fr) minmax(145px, .8fr) minmax(190px, 1.2fr);
   align-items: center;
   gap: 14px;
   width: 100%;
@@ -397,11 +397,11 @@
 #plume.view.active .plume-map-layer-controls,
 #plume.view.active .plume-map-action-controls {
   display: flex;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  min-width: max-content;
+  min-width: 0;
   min-height: 30px;
   padding: 0 14px 0 0;
   border-right: 1px solid rgba(145, 190, 224, .28);
@@ -412,7 +412,7 @@
 #plume.view.active .plume-map-control-label {
   flex: 0 0 auto;
   width: auto;
-  min-width: max-content;
+  min-width: 0;
   margin-right: 2px;
   color: #a9c5d7;
   font-size: 8px;
@@ -424,7 +424,7 @@
 #plume.view.active .plume-layer-button {
   flex: 0 0 auto;
   width: auto;
-  min-width: max-content;
+  min-width: 0;
   min-height: 30px;
   padding: 5px 8px;
   white-space: nowrap;
@@ -433,6 +433,18 @@
 }
 #plume.view.active .plume-layer-button.active { border-color: var(--gold); background: var(--gold-surface); color: #061a2e; }
 #plume.view.active .plume-layer-button:disabled { cursor: not-allowed; opacity: .52; }
+#plume.view.active .plume-zone-opacity-control { display: grid; grid-template-columns: auto minmax(72px, 104px) auto; align-items: center; gap: 6px; min-width: 190px; color: #dcefff; font-size: 8px; font-weight: 950; letter-spacing: .06em; text-transform: uppercase; }
+#plume.view.active .plume-zone-opacity-control input { width: 100%; accent-color: #FF7800; }
+#plume.view.active .plume-zone-opacity-control output { min-width: 30px; color: #fff; font-size: 9px; text-align: right; }
+#plume.view.active .plume-aegl-legend { position: absolute; z-index: 18; left: 12px; bottom: 42px; display: grid; grid-template-columns: repeat(3, auto); gap: 5px 10px; max-width: min(520px, calc(100% - 72px)); padding: 7px 9px; border: 1px solid rgba(196, 225, 240, .7); border-radius: 6px; background: rgba(3, 17, 30, .86); box-shadow: 0 4px 14px rgba(0, 0, 0, .38); color: #fff; backdrop-filter: blur(5px); }
+#plume.view.active .plume-aegl-legend strong { grid-column: 1 / -1; color: #e9f8ff; font-size: 8px; letter-spacing: .08em; }
+#plume.view.active .plume-aegl-legend-item { display: inline-flex; align-items: center; gap: 5px; color: #fff; font-size: 9px; font-weight: 850; white-space: nowrap; }
+#plume.view.active .plume-aegl-legend-item i { display: inline-block; width: 11px; height: 11px; border: 1px solid rgba(255, 255, 255, .8); border-radius: 2px; box-shadow: inset 0 0 0 2px rgba(3, 17, 30, .14); }
+#plume.view.active .plume-aegl-legend-item.level-3 i { background: #FF003C; }
+#plume.view.active .plume-aegl-legend-item.level-2 i { background: #FF7800; }
+#plume.view.active .plume-aegl-legend-item.level-1 i { background: #EEFF41; }
+#plume.view.active .plume-aegl-legend-item.erg { grid-column: 1 / -1; }
+#plume.view.active .plume-aegl-legend-item.erg i { border: 2px dashed #00D4FF; background: transparent; }
 
 @media (max-width: 1300px) and (min-width: 951px) {
   #plume.view.active .plume-v2-map-controls { gap: 8px; }
@@ -455,11 +467,14 @@
     white-space: normal;
   }
   #plume.view.active .plume-map-action-controls { padding-bottom: 0; border-bottom: 0; }
+  #plume.view.active .plume-zone-opacity-control { justify-self: start; }
 }
 
 @media (max-width: 620px) {
   #plume.view.active .plume-v2-map-controls { gap: 5px; padding: 6px; }
   #plume.view.active .plume-map-control-label { width: 100%; margin-right: 0; }
+  #plume.view.active .plume-zone-opacity-control { grid-template-columns: auto minmax(90px, 1fr) auto; width: 100%; min-width: 0; }
+  #plume.view.active .plume-aegl-legend { grid-template-columns: repeat(2, auto); max-width: calc(100% - 58px); }
 }
 #plume.view.active .plume-map-frame { position: absolute; inset: 0; width: 100%; height: 100%; }
 #plume.view.active #plume-gis-map { min-height: 0; }
@@ -539,9 +554,9 @@
   font-size: 18px;
   line-height: 1.5;
 }
-#plume.view.active .plume-zone-result.level-3 { border-color: #d71920; }
-#plume.view.active .plume-zone-result.level-2 { border-color: var(--gold); }
-#plume.view.active .plume-zone-result.level-1 { border-color: var(--gold); }
+#plume.view.active .plume-zone-result.level-3 { border-color: #FF003C; }
+#plume.view.active .plume-zone-result.level-2 { border-color: #FF7800; }
+#plume.view.active .plume-zone-result.level-1 { border-color: #EEFF41; }
 #plume.view.active .plume-zone-result-icon { display: none; }
 #plume.view.active .plume-zone-result > div { min-width: 0; padding: 12px; }
 #plume.view.active .plume-zone-result strong { color: #fff; font-size: 20px; }
