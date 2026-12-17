@@ -179,6 +179,14 @@
 .incident-personnel-btn[hidden] { display: none !important; }
 .incident-join-request-badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: #c8102e; color: #fff; font-size: .72rem; }
 .incident-join-request-badge[hidden] { display: none; }
+#incident .incident-personnel-action-row .incident-personnel-btn {
+  width: auto !important;
+  min-width: max-content;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow: visible;
+}
+#incident .incident-personnel-action-row .incident-personnel-btn > span:first-child { white-space: nowrap; }
 .incident-personnel-dialog { width: min(680px, calc(100vw - 28px)); max-width: calc(100vw - 28px); padding: 0; border: 1px solid #5d8db3; border-radius: 12px; color: #eef7ff; background: #082540; box-shadow: 0 24px 70px rgba(0, 0, 0, .55); }
 .incident-personnel-dialog::backdrop { background: rgba(1, 11, 20, .72); }
 .incident-personnel-dialog-shell { display: grid; gap: 12px; padding: 0 18px 18px; }

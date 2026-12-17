@@ -65,6 +65,40 @@ export function incidentActivity(incident: RecordValue): Array<{ time: string; d
   if (incident.status === 'Completed' && incident.completedAt && !timeline.some((item) => item && typeof item === 'object' && (item as RecordValue).type === 'incident-completed')) {
     timeline.push({ type: 'incident-completed', changedAt: incident.completedAt, label: 'Incident closed', changedBy: incident.completedBy });
   }
+  const notes = Array.isArray(incident.incidentNotes) ? incident.incidentNotes : [];
+  notes.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const note = item as RecordValue;
+    timeline.push({ type: 'incident-note', changedAt: note.createdAt || note.changedAt || note.timestamp, label: text(note.text || note.note || note.message), changedBy: note.createdBy || note.changedBy });
+  });
+  const monitoringActivity = Array.isArray(incident.monitoringActivity) ? incident.monitoringActivity : [];
+  monitoringActivity.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const entry = item as RecordValue;
+    timeline.push({
+      type: 'monitoring-activity',
+      changedAt: entry.dateTime || entry.createdAt || entry.timestamp,
+      label: [entry.deviceName || entry.monitorName, entry.entryType || entry.type, entry.sensor, entry.readingValue, entry.unit, entry.alarmState, entry.actionTaken, entry.notes].map(text).filter(Boolean).join(' | '),
+      changedBy: entry.enteredBy,
+    });
+  });
+  const monitoringReadings = Array.isArray(incident.monitoringReadings) ? incident.monitoringReadings : [];
+  monitoringReadings.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const reading = item as RecordValue;
+    timeline.push({
+      type: 'monitoring-reading',
+      changedAt: reading.dateTime || reading.createdAt || reading.timestamp,
+      label: [reading.monitorName || reading.deviceName, reading.sensor, reading.readingValue, reading.unit, reading.alarmState, reading.notes].map(text).filter(Boolean).join(' | '),
+      changedBy: reading.enteredBy,
+    });
+  });
+  const deconActivity = Array.isArray(incident.deconActivity) ? incident.deconActivity : [];
+  deconActivity.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const entry = item as RecordValue;
+    timeline.push({ type: 'decontamination-activity', changedAt: entry.changedAt || entry.createdAt || entry.timestamp, label: [entry.action, entry.method, entry.location, entry.status, entry.notes].map(text).filter(Boolean).join(' | '), changedBy: entry.changedBy || entry.enteredBy });
+  });
   timeline.sort((a, b) => text((a as RecordValue)?.changedAt).localeCompare(text((b as RecordValue)?.changedAt)));
   const phaseStatus = new Map<string,string>();
   const phaseEvidence = new Map<string,string>();
@@ -87,15 +121,36 @@ export function incidentActivity(incident: RecordValue): Array<{ time: string; d
 
 }
 
-/** Fixed FEMA row limits must not hide later incident activity. */
-export function recordedIcsContinuations(formId: string, incident: RecordValue): Array<{label:string;value:string}> {
+/** Fixed FEMA row limits must not hide recorded activity or roster entries. */
+export function recordedIcsContinuations(formId: string, incident: RecordValue): Array<{ label: string; value: string }> {
   const activity = incidentActivity(incident);
-  const limit = formId === '201' ? 22 : formId === '214' ? 48 : 0;
-  if (!limit) return [];
-  const saved = (incident.icsForms as Record<string,{fields?:RecordValue}> | undefined)?.[formId]?.fields || {};
-  const manualLog = Object.keys(saved).some(name => /^(?:date\s*time|time|actions|notable\s*activities)row/i.test(name));
-  const overflow = manualLog ? activity : activity.slice(limit);
-  return overflow.length ? [{label:manualLog ? 'Recorded incident activity (manual log corrections retained in original fields)' : 'Additional recorded incident activity',value:overflow.map(event => `${event.time} | ${event.detail}`).join('\n')}] : [];
+  const saved = (incident.icsForms as Record<string, { fields?: RecordValue }> | undefined)?.[formId]?.fields || {};
+  const entries: Array<{ label: string; value: string }> = [];
+  const activityLimit = formId === '201' ? 22 : formId === '214' ? 48 : 0;
+  if (activityLimit && activity.length > activityLimit) {
+    entries.push({
+      label: `ICS ${formId} recorded incident activity beyond available rows`,
+      value: activity.slice(activityLimit).map((event) => `${event.time} | ${event.detail}`).join('\n'),
+    });
+  }
+  const assignmentLimits: Record<string, number> = { '201': 17, '203': 6, '204': 10, '205A': 34, '206': 6, '215': 12 };
+  const limit = assignmentLimits[formId];
+  const assignments = incidentAssignments(incident);
+  if (limit && assignments.length > limit) {
+    entries.push({
+      label: `ICS ${formId} personnel/resource assignments beyond available rows`,
+      value: assignments.slice(limit).map((assignment) => [assignment.role, assignment.personnel, assignment.unit, assignment.responsibility, assignment.locationStatus, assignment.status].map(text).filter(Boolean).join(' | ')).join('\n'),
+    });
+  }
+  if (formId === '214' && Object.keys(saved).some((name) => /^(?:date\s*time|time|actions|notable\s*activities)row/i.test(name)) && activity.length) {
+    // A manual activity correction owns the original rows. Preserve the full
+    // recorded activity separately rather than replacing the operator's edit.
+    entries.push({
+      label: 'Recorded activity retained alongside manual ICS 214 corrections',
+      value: activity.map((event) => `${event.time} | ${event.detail}`).join('\n'),
+    });
+  }
+  return entries.filter((entry) => entry.value.trim());
 }
 
 function incidentEquipmentSummary(incident: RecordValue): string {
@@ -259,9 +314,13 @@ export function recordedIcsValue(formId: string, fieldName: string, incident: Re
   if (formId === '205A' && /^namealphabetizedrow/.test(n)) return text(a?.personnel);
   if (formId === '205A' && /^methodsofcontact/.test(n)) return text(a?.contact || a?.radioChannel);
   if ((formId === '201' && /^(?:time|actions)row/.test(n)) || (formId === '214' && /^(?:datetime|notableactivities)row/.test(n))) {
-    // FEMA ICS 214 page 2 repeats Row 1..24 with a _2 suffix.
-    const offset = formId === '214' && /_2$/.test(fieldName) ? 24 : 0;
-    const activity = incidentActivity(incident)[index + offset];
+    // FEMA ICS 214 page 2 repeats Row 1..24 with a _2 suffix; page 3 uses
+    // rows 25..36. Keep the official page order when populating all 60 rows.
+    const rowNumber = Number(/row\s*(\d+)/i.exec(fieldName)?.[1] || 1);
+    const offset = formId === '214'
+      ? (/_2$/.test(fieldName) || rowNumber >= 25 ? 24 : 0)
+      : 0;
+    const activity = incidentActivity(incident)[(formId === '214' ? rowNumber - 1 : index) + offset];
     if (/^(?:datetime|time)row/.test(n)) {
       const timestamp = activity?.time || '';
       const parsed = new Date(timestamp);

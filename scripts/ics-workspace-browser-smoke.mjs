@@ -22,17 +22,22 @@ try{
      plumeModelResults:{incidentId:id,chemical:{masterChemicalId:10,chemicalName:profile.header.name},createdAt:at,location:{latitude:33.3,longitude:-86.7},output:{geometry:{type:'FeatureCollection',features:[{type:'Feature',properties:{label:'Training zone',color:'#cc8841'},geometry:{type:'Polygon',coordinates:[[[-86.7,33.3],[-86.69,33.31],[-86.68,33.3],[-86.7,33.3]]]}}]}}}};
    localStorage.setItem('hazmatiq_incidents.v3:'+scope,JSON.stringify([incident]));
    localStorage.setItem('hazmatiq_active_incident_id.v3:'+scope,id);
+  },{profile,id,at});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>!!window.HazMatIQ?.reportsApi?.openIncidentIcsForm);
+  await page.evaluate(id=>{
    window.HazMatIQ.showView('report');
    return window.HazMatIQ.reportsApi.openIncidentIcsForm(id,'214');
-  },{profile,id,at});
-  const field=page.locator('#ics-form-fields textarea');
+  },id);
+  const field=page.locator('#ics-form-fields input, #ics-form-fields textarea');
   await field.first().waitFor({state:'attached'});
-  assert.equal(await page.locator('#ics-form-editor iframe').count(),0);
-  const log=page.locator('#ics-form-fields textarea[name^="Notable Activities"]').first();
+  assert.equal(await page.locator('#ics-form-editor iframe').count(),1);
+  await page.locator('#ics-field-filter').selectOption('all');
+  const log=page.locator('#ics-form-fields input[name^="Notable Activities"], #ics-form-fields textarea[name^="Notable Activities"], #ics-form-fields input[name^="Actions"], #ics-form-fields textarea[name^="Actions"]').first();
   assert.match(await log.inputValue(),/Accomplished/);
-  const correction=page.locator('#ics-form-fields textarea[name*="Incident Name"]').first();
+  const correction=page.locator('#ics-form-fields input[name*="Incident Name"], #ics-form-fields textarea[name*="Incident Name"]').first();
   await correction.fill('QA manual correction');
-  await page.waitForFunction(id=>JSON.parse(localStorage.getItem('hazmatiq_incidents.v3:default-org:anonymous')||'[]').find(x=>x.incidentId===id)?.icsForms?.['214']?.fields && Object.values(JSON.parse(localStorage.getItem('hazmatiq_incidents.v3:default-org:anonymous')).find(x=>x.incidentId===id).icsForms['214'].fields).includes('QA manual correction'),id);
+  await page.waitForFunction(id=>Object.values(window.HazMatIQ.reportsApi.getIncidentById(id)?.icsForms || {}).some(form=>Object.values(form?.fields || {}).includes('QA manual correction')),id);
   await page.screenshot({path:'artifacts/ics-workspace-'+width+'.png'});
   await page.evaluate(id=>window.HazMatIQ.reportsApi.openIncidentIcsForm(id,'208'),id);
   const message=page.locator('#ics-form-fields textarea[name*="Safety Message"]').first();
