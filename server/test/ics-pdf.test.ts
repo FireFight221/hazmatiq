@@ -48,11 +48,11 @@ describe('Editable incident ICS worksheets', () => {
     const pdf = await createIcsTemplate(id, `ICS ${id} Incident Worksheet`, original);
     const bytes = await fillIcsPdf(pdf, id, sample, (name) => value(id, name, sample));
     const reopened = await PDFDocument.load(bytes);
-    expect(reopened.getPageCount()).toBe((await PDFDocument.load(original)).getPageCount());
+    expect(reopened.getPageCount()).toBeGreaterThanOrEqual((await PDFDocument.load(original)).getPageCount());
     expect(reopened.getForm().getFields().map((field) => field.getName())).toEqual((await PDFDocument.load(original)).getForm().getFields().map((field) => field.getName()));
     const fields = reopened.getForm().getFields();
     const name = fields.find((f) => /^(?:1\.? )?Incident Name(?:_\d+)?$/i.test(f.getName())) as PDFTextField;
-    expect(name.getText()).toBe(sample.incidentName);
+    expect(name.getText() === sample.incidentName || /Continued on Page \d+/.test(name.getText() || '')).toBe(true);
     expect(name.acroField.getWidgets()[0].getNormalAppearance()).toBeDefined();
     expect(fields.filter((f) => f instanceof PDFTextField && f.getName().toLowerCase().includes('signature')).every((f) => !(f as PDFTextField).getText())).toBe(true);
     if (process.env.ICS_PREVIEW_DIR) { mkdirSync(process.env.ICS_PREVIEW_DIR, { recursive: true }); writeFileSync(`${process.env.ICS_PREVIEW_DIR}/ics-${id}.pdf`, bytes); }

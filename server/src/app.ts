@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { createIcsTemplate, fillIcsPdf } from './ics-pdf.js';
 import { commandNotesText, formatNoteTimestamp } from './command-notes.js';
 import { recordedIcsValue } from "./ics-prefill.js";
-import { PDFTextField } from "pdf-lib";
+import { PDFCheckBox, PDFTextField } from "pdf-lib";
 import { getDb } from "./db.js";
 import * as schema from "./schema.js";
 import { NIOSH_IDENTITY_STATUS, queryChemicalProfile, searchCompanionChemicals } from "./chemical-companion.js";
@@ -1013,16 +1013,22 @@ const icsForms = [
   ["214", "ICS 214 Activity Log", "ics-214.pdf"],
   ["215", "ICS 215 Operational Planning Worksheet", "ics-215.pdf"],
   ["215A", "ICS 215A IAP Safety Analysis", "ics-215a.pdf"],
-  // Local EMERGENZ sheet (not a FEMA form): incident header + one notes box.
-  ["NOTES", "Command Notes", "command-notes.pdf"],
 ] as const;
+// Retain the legacy local sheet for existing direct links, but never expose it
+// as an ICS form in Reports or the official FEMA catalog.
+const legacyIcsForms = [["NOTES", "Command Notes", "command-notes.pdf"]] as const;
 
 function getIcsForm(formId: string) {
-  return icsForms.find(([id]) => id.toLowerCase() === formId.toLowerCase());
+  return [...icsForms, ...legacyIcsForms].find(([id]) => id.toLowerCase() === formId.toLowerCase());
 }
 
 function textValue(value: unknown) {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
+}
+
+function checkboxValue(value: unknown) {
+  if (value === true || value === 1) return true;
+  return typeof value === "string" && /^(?:true|yes|checked|on|1)$/i.test(value.trim());
 }
 
 function incidentContainerSummary(incident: Record<string, unknown>, detailed = false) {
@@ -3235,16 +3241,17 @@ app.post("/api/ics-forms/:formId/prepare", async (c) => {
   const fields = loaded.pdf
     .getForm()
     .getFields()
-    .filter((field): field is PDFTextField => field instanceof PDFTextField)
+    .filter((field): field is PDFTextField | PDFCheckBox => field instanceof PDFTextField || field instanceof PDFCheckBox)
     .map((field) => {
       const hasSaved = Object.prototype.hasOwnProperty.call(savedFields, field.getName());
-      const saved = textValue(savedFields[field.getName()]);
-      const automatic = automaticIcsValue(field.getName(), incident, loaded.definition[0]);
+      const saved = field instanceof PDFCheckBox ? checkboxValue(savedFields[field.getName()]) : textValue(savedFields[field.getName()]);
+      const automatic = field instanceof PDFTextField ? automaticIcsValue(field.getName(), incident, loaded.definition[0]) : '';
       return {
         name: field.getName(),
+        type: field instanceof PDFCheckBox ? "checkbox" : "text",
         value: hasSaved ? saved : automatic,
         source: hasSaved ? "manual" : automatic ? "automatic" : "blank",
-        multiline: field.isMultiline(),
+        multiline: field instanceof PDFTextField ? field.isMultiline() : false,
       };
     });
   return c.json({ id: loaded.definition[0], title: loaded.definition[1], pages: loaded.pdf.getPageCount(),

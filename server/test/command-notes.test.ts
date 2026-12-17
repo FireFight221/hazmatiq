@@ -39,6 +39,6 @@ describe('Command Notes autofill', () => {
     const many = { ...incident, incidentNotes: Array.from({ length: 120 }, (_, i) => ({ text: `Progress report ${i + 1}: crews rotating, monitoring continues at the perimeter.`, createdAt: new Date(Date.UTC(2026, 10, 19, 12, i)).toISOString() })) };
     const long = (await run(many)).doc.getForm().getTextField(COMMAND_NOTES_FIELD);
     expect(String(long.acroField.getDefaultAppearance())).toMatch(/ 8 Tf/);
-    expect(long.getText()).toContain('Additional notes continue');
+    expect(long.getText()).toContain('Continued on Page');
   });
 });
