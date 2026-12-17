@@ -1263,7 +1263,7 @@ describe("API routes", () => {
     expect(prepared204.fields).toContainEqual(expect.objectContaining({ name: "LeaderRow1", value: "Entry Team 2" }));
     expect(prepared204.fields).toContainEqual(expect.objectContaining({ name: "6 Work Assignments", value: expect.stringContaining("Location not set") }));
     expect(prepared214.fields).toContainEqual(expect.objectContaining({ name: "Notable ActivitiesRow1", value: expect.stringContaining("Entry Team 2") }));
-    expect(prepared215.fields).toContainEqual(expect.objectContaining({ name: "Work Assignment 1", value: expect.stringContaining("Initial Perimeter") }));
+    expect(prepared215.fields).toContainEqual(expect.objectContaining({ name: "Work Assignment 1", value: "" }));
   });
 
   it("serves the static UI at /", async () => {

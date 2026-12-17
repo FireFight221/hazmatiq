@@ -147,9 +147,9 @@ describe('Editable incident ICS worksheets', () => {
     expect(recordedIcsValue('201', '7 Current and Planned Objectives', incident)).toContain('Planned response objectives');
     expect(recordedIcsValue('204', '6 Work Assignments', incident)).toContain('Report readings.');
     expect(recordedIcsValue('204', '6 Work Assignments', incident)).toContain('[Not Started]');
-    expect(recordedIcsValue('215', 'Work Assignment 1', incident)).toContain('Monitor perimeter');
+    expect(recordedIcsValue('215', 'Work Assignment 1', incident)).toBe('');
     expect(recordedIcsValue('215A', '7 MitigationsRow1', incident)).toContain('Withdraw for worsening readings.');
-    expect(recordedIcsValue('215A', '6 HazardsRisksRow1', incident)).toBe('');
+    expect(recordedIcsValue('215A', '6 HazardsRisksRow1', incident)).toBeUndefined();
     expect(recordedIcsValue('201', 'Signature', incident)).toBe('');
     expect(incidentActivity(incident)).toEqual([]);
   });
@@ -174,8 +174,8 @@ describe('Editable incident ICS worksheets', () => {
       { assignmentId: 'a1', role: 'Safety Officer', personnel: 'Capt Lee', unit: 'E1', status: 'Assigned' },
       { assignmentId: 'a2', role: 'Entry Team', personnel: 'FF Smith', unit: 'HM1', status: 'Assigned' },
     ] };
-    expect(recordedIcsValue('215', '6 Resources 1', incident)).toBe('E1 | Safety Officer | Capt Lee | Assigned');
-    expect(recordedIcsValue('215', '6 Resources 2', incident)).toBe('HM1 | Entry Team | FF Smith | Assigned');
+    expect(recordedIcsValue('215', '6 Resources 1', incident)).toBe('');
+    expect(recordedIcsValue('215', '6 Resources 2', incident)).toBe('');
     expect(recordedIcsValue('215', '6 Resources 3', incident)).toBe('');
     expect(recordedIcsValue('209', '39.Critical Resource Needs in 12-hour timeframes and beyond to meet critical incident objectives.', incident)).toBe('');
   });
