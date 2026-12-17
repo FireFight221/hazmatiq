@@ -72,7 +72,7 @@ describe('secure Platform Owner administrator access code', () => {
     expect(newDeviceLogin.status).toBe(200);
     const loginBody = await newDeviceLogin.json();
     expect(loginBody).toMatchObject({ trustedDevice: false, user: { role: 'owner' } });
-    expect(loginBody.mfaRequired).toBeUndefined();
+    expect(loginBody).not.toHaveProperty('mfaRequired');
     expect(newDeviceLogin.headers.get('set-cookie')).toContain('emergenz_session=');
     expect(newDeviceLogin.headers.get('set-cookie')).toContain('HttpOnly');
     const rejected = await app.request('/api/auth/admin-code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: '0123456789' }) });
